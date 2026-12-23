@@ -127,6 +127,19 @@ impl<'a> SessionRepository<'a> {
         )? > 0)
     }
 
+    pub fn rename_if_title(
+        &self,
+        id: &SessionId,
+        expected: Option<&str>,
+        title: &str,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3 AND title IS ?4",
+            params![title, now, id.as_str(), expected],
+        )? > 0)
+    }
+
     pub fn set_archived(&self, id: &SessionId, archived_at: Option<i64>, now: i64) -> Result<bool, StoreError> {
         Ok(self.conn.execute(
             "UPDATE sessions SET archived_at = ?1, updated_at = ?2 WHERE id = ?3",

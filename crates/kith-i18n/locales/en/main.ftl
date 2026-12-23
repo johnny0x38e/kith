@@ -97,6 +97,7 @@ error-capability-denied = The plugin does not have permission for this capabilit
 error-plugin-unavailable = The plugin is unavailable.
 error-plugin-error = The plugin failed.
 error-internal = Internal server error.
+error-copy = Copy error
 
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
 link-connecting = Connecting…
@@ -131,6 +132,8 @@ toolbar-sidebar-show = Show session sidebar
 toolbar-drawer-hide = Hide side panel
 session-title-placeholder = Session title
 session-rename = Rename
+session-regenerate-title = Regenerate title
+session-regenerating-title = Generating title…
 session-archive = Archive
 session-unarchive = Unarchive
 session-delete = Delete
@@ -161,13 +164,12 @@ sidebar-new-session = New session
 settings-hint = Details
 session-untitled = Untitled session
 settings-language = Interface language
-settings-appearance = Appearance
+settings-appearance = Appearance & layout
 settings-group-app = App
 settings-group-models = Models & usage
 settings-group-projects = Project management
 settings-group-extensions = Tools & extensions
 settings-group-security = Security & access
-settings-tab-preview = Content preview
 settings-conversation = Conversation
 settings-account = Account
 settings-theme = Theme
@@ -184,7 +186,9 @@ settings-default-model-hint = Used when starting a new session.
 settings-model-unconfigured = Configure a provider first
 settings-classifier-model = Auto permission classifier
 settings-classifier-hint = Model that reviews actions in Auto mode. Changes take effect on the next turn.
-settings-classifier-follow = Follow session model (default)
+settings-model-follow-session = Follow session model (default)
+settings-title-model = Session title model
+settings-title-model-hint = Model used to generate short session titles. Choose a fast, inexpensive model for quick, low-cost titles.
 settings-sandbox-hint = Applies to shell commands in new turns.
 settings-provider = Providers
 settings-provider-add = Add custom provider
@@ -487,7 +491,6 @@ prompt-pending = { $count ->
     [one] 1 request waiting
    *[other] { $count } requests waiting
 }
-thinking-done = Thought for { $secs }s
 thinking-done-short = Thought
 run-working = Working
 run-thinking = Thinking
@@ -508,6 +511,9 @@ settings-diff-color = Color only
 settings-diff-signs = +/- only
 workspace-welcome = What can I help you with today?
 conversation-loading = Loading conversation…
+conversation-history-load = Load older messages
+conversation-history-loading = Loading older messages…
+conversation-history-retry = Retry loading older messages
 
 ## CLI strings (`kith run` / `kith service`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:
@@ -624,6 +630,7 @@ server-alert-approval-detail = { $count ->
 }
 server-alert-link = { $service } · Connection failed
 server-alert-link-detail = Connection failed
+server-alert-dismiss = Dismiss
 server-alert-session-error = { $service } · { $count ->
     [one] 1 session error
    *[other] { $count } session errors
@@ -637,7 +644,8 @@ server-manage = Manage connections…
 server-url = Server address
 server-token = Device token
 server-missing-token = Enter a device token issued by this server.
-server-hint = Use HTTPS or HTTP. Plain HTTP outside this machine sends credentials unencrypted. Leave the token blank to reuse the saved token for this address.
+server-url-hint = Use HTTPS or HTTP. Plain HTTP outside this machine sends credentials unencrypted.
+server-token-hint = Leave blank to reuse the saved token for this address.
 server-invalid = Enter an HTTP or HTTPS address without a path.
 server-insecure = Plain HTTP sends the device token and conversation over the network in the clear. Use it only on a trusted local network, or switch to HTTPS or an SSH tunnel.
 server-timeout = Connection timed out. Check the address and network.
@@ -648,6 +656,8 @@ server-name = Name
 server-add = Add remote service
 server-edit-service = Edit remote service
 server-edit = Edit
+server-test-success = Connection successful
+server-test-failed = Connection failed
 server-remove = Remove
 server-connect = Connect
 server-current = Connected

@@ -1,8 +1,13 @@
 use super::app::AppView;
+use super::conversation::{
+    ConversationInputs, ConversationLayout, ConversationRow, RowBody, RowKey, WorkPart, WorkRow,
+};
 use super::i18n::{t, t_args};
 use super::model_picker::ModelPickerPopover;
+use super::prompt_cards::process_elapsed;
+use super::run_status::Phase;
 use super::tooltip::CaptionTooltipExt as _;
-use super::transcript::{PromptCard, stop_notice_key, tool_outcome_key};
+use super::transcript::{stop_notice_key, tool_outcome_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
@@ -14,14 +19,15 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
 use kith_protocol::config::PreviewLayout;
-use kith_protocol::event::{PromptRecord, TodoStatus};
-use kith_protocol::message::{ContentBlock, Role};
+use kith_protocol::event::TodoStatus;
+use kith_protocol::event::timing::ProcessSpan;
+use kith_protocol::message::ContentBlock;
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::reasoning::{Reasoning, ThinkingMode};
 use std::rc::Rc;
@@ -91,15 +97,19 @@ impl AppView {
         if self.link.is_empty() {
             return None;
         }
-        let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().kit().text_muted };
+        let content = if self.link_is_error() {
+            super::error_ui::error_card("link-notice", None, self.link.clone().into(), cx.theme(), None)
+        } else {
+            div().text_ui_small().text_color(cx.theme().kit().text_muted).child(self.link.clone()).into_any_element()
+        };
         Some(
             div()
                 .flex_none()
+                .w_full()
+                .min_w_0()
                 .px(px(tokens::SPACE_4))
-                .py(px(tokens::SPACE_1))
-                .text_ui_small()
-                .text_color(color)
-                .child(self.link.clone())
+                .py(px(tokens::SPACE_1_5))
+                .child(content)
                 .into_any_element(),
         )
     }
@@ -209,7 +219,7 @@ impl AppView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(self.render_conversation(true, cx))
+            .child(self.render_conversation(true, window, cx))
             .child(self.render_composer(window, cx))
     }
 
@@ -370,21 +380,31 @@ impl AppView {
                 if line.name == "shell" { super::transcript::shell_output_body(output) } else { output.clone() };
             if !shown.trim().is_empty() {
                 let output_scroll = self.card_scrolls.entry(format!("tool-output:{tool_ix}")).or_default().clone();
-                body = body.child(gpui_kit::base::ScrollBounce::new(
-                    ("tool-output-bounce", tool_ix),
-                    &output_scroll,
-                    div()
-                        .id(("tool-output", tool_ix))
-                        .track_scroll(&output_scroll)
-                        .w_full()
-                        .min_w_0()
-                        .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .text_code(&theme)
-                        .text_color(tool_outcome_color(line, &theme, theme.kit().text_muted))
-                        .whitespace_normal()
-                        .child(shown),
-                ));
+                let copy_output = line.error().then(|| {
+                    let copy_text = shown.clone();
+                    h_flex().w_full().justify_end().child(crate::tooltip::clipboard_caption_tooltip(
+                        Clipboard::new(("tool-error-copy", tool_ix)).xsmall().value(copy_text),
+                        ("copy-tool-error-tip", tool_ix),
+                        t("error-copy"),
+                    ))
+                });
+                body = body.when_some(copy_output, |body, copy| body.child(copy)).child(
+                    gpui_kit::base::ScrollBounce::new(
+                        ("tool-output-bounce", tool_ix),
+                        &output_scroll,
+                        div()
+                            .id(("tool-output", tool_ix))
+                            .track_scroll(&output_scroll)
+                            .w_full()
+                            .min_w_0()
+                            .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
+                            .overflow_y_scroll()
+                            .text_code(&theme)
+                            .text_color(tool_outcome_color(line, &theme, theme.kit().text_muted))
+                            .whitespace_normal()
+                            .child(shown),
+                    ),
+                );
             }
         }
         body = body.child(
@@ -433,16 +453,26 @@ impl AppView {
             ));
         } else if let Some(key) = tool_outcome_key(line.status) {
             let color = if line.error() { theme.danger } else { theme.kit().text_muted };
+            let copy_btn =
+                (line.error() && line.output.as_deref().is_some_and(|out| !out.trim().is_empty())).then(|| {
+                    let copy_text = line.output.clone().unwrap_or_default();
+                    crate::tooltip::clipboard_caption_tooltip(
+                        Clipboard::new(("file-card-error-copy", tool_ix)).xsmall().value(copy_text),
+                        ("file-card-error-copy-tip", tool_ix),
+                        t("error-copy"),
+                    )
+                });
             card = card.child(
-                div()
+                h_flex()
                     .w_full()
                     .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::SPACE_2))
                     .px(px(tokens::SPACE_3))
                     .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(color)
-                    .whitespace_normal()
-                    .child(t(key)),
+                    .child(div().flex_1().min_w_0().text_ui_small().text_color(color).whitespace_normal().child(t(key)))
+                    .when_some(copy_btn, |row, btn| row.child(div().flex_none().child(btn))),
             );
             if let Some(output) = &line.output {
                 card = card.child(
@@ -485,14 +515,13 @@ impl AppView {
         card.into_any_element()
     }
 
-    fn flush_stream_group(
+    fn render_stream_group(
         &mut self,
         rows: &mut Vec<AnyElement>,
-        tools: &mut Vec<usize>,
+        indices: &[usize],
         hover_only: bool,
         cx: &mut Context<Self>,
     ) {
-        let indices = std::mem::take(tools);
         let Some(&first) = indices.first() else { return };
         let artifact_call_ids: Vec<kith_protocol::ids::ToolCallId> =
             indices.iter().filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone())).collect();
@@ -500,9 +529,9 @@ impl AppView {
             && indices.iter().all(|&ix| super::transcript::is_consult_tool(&self.transcript.tools[ix].name));
         let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
         if consult_group {
-            rows.push(self.render_consult_group(first, &indices, hover_only, cx));
+            rows.push(self.render_consult_group(first, indices, hover_only, cx));
         } else {
-            for ix in indices {
+            for &ix in indices {
                 if let Some(card) = self.render_tool_row(ix, hover_only, cx) {
                     rows.push(card);
                 }
@@ -728,6 +757,7 @@ impl AppView {
         }
 
         let file_count = entries.len();
+        let secs = self.process_seconds(indices.iter().filter_map(|&index| self.tool_process_span(index)));
         let mut card = v_flex()
             .id(("stream-file-card", indices[0]))
             .test_support()
@@ -751,7 +781,8 @@ impl AppView {
                     .text_ui()
                     .text_color(kit.text_muted)
                     .child(t_args("turn-files-changed", &[("count", (file_count as u32).into())])),
-            );
+            )
+            .when_some(secs, |row, secs| row.child(process_elapsed(("file-batch-elapsed", indices[0]), secs, &theme)));
         if !review_tools.is_empty() {
             header = header.child(
                 review_icon_button(("stream-file-diff", indices[0]), hover_only)
@@ -881,47 +912,112 @@ impl AppView {
         card.into_any_element()
     }
 
-    fn push_stream_tool(
-        &mut self,
-        ix: usize,
-        rows: &mut Vec<AnyElement>,
-        tools: &mut Vec<usize>,
-        hover_only: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let is_consult = |this: &Self, ix: usize| super::transcript::is_consult_tool(&this.transcript.tools[ix].name);
-        if tools.first().is_some_and(|&first| is_consult(self, first) != is_consult(self, ix)) {
-            self.flush_stream_group(rows, tools, hover_only, cx);
-        }
-        tools.push(ix);
+    fn message_process_span(&self, index: usize) -> Option<ProcessSpan> {
+        let entry = self.conversation_layout.assistant_entries.get(&index)?;
+        self.transcript.process_timings.messages.get(entry).copied()
     }
 
-    fn pack_work_rows<P: ParentElement>(
+    fn tool_process_span(&self, index: usize) -> Option<ProcessSpan> {
+        let tool = self.transcript.tools.get(index)?;
+        self.transcript.process_timings.tools.get(&tool.id).copied()
+    }
+
+    fn process_seconds(&self, spans: impl IntoIterator<Item = ProcessSpan>) -> Option<u64> {
+        let now = self.transcript.process_timings.now_ms;
+        let mut bounds: Option<(i64, i64)> = None;
+        for span in spans {
+            if span.end_ms.is_none() && !self.run_status.is_running() {
+                continue;
+            }
+            let (start, end) = span.bounds(now);
+            bounds = Some(bounds.map_or((start, end), |(first, last)| (first.min(start), last.max(end))));
+        }
+        bounds.map(|(start, end)| end.saturating_sub(start) as u64 / 1000)
+    }
+
+    fn work_process_seconds(&self, work: &WorkRow) -> Option<u64> {
+        let spans = work
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                WorkPart::Thinking { message, .. } => self.message_process_span(*message),
+                _ => None,
+            })
+            .chain(work.calls.iter().filter_map(|&index| self.tool_process_span(index)))
+            .chain(work.calls.iter().filter_map(|&index| {
+                self.transcript.process_timings.trailing_waits.get(&self.transcript.tools[index].id).copied()
+            }))
+            .chain(work.following_model.and_then(|index| self.message_process_span(index)))
+            .chain(work.live_model.then_some(self.transcript.process_timings.model).flatten());
+        self.process_seconds(spans)
+    }
+
+    fn render_work_parts(&mut self, work: &WorkRow, hover_only: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for part in &work.parts {
+            match part {
+                WorkPart::Tools(indices) => self.render_stream_group(&mut rows, indices, hover_only, cx),
+                WorkPart::Thinking { message, block, key } => {
+                    let text = match &self.transcript.messages[*message].content[*block] {
+                        ContentBlock::Thinking { text, .. } if self.thinking_open.contains(key) => text.clone(),
+                        _ => String::new(),
+                    };
+                    let secs = self.process_seconds(self.message_process_span(*message));
+                    rows.push(self.render_thinking(*key, text, false, secs, hover_only, cx));
+                }
+                WorkPart::LiveThinking => {
+                    let live = self.run_status.phase == Some(Phase::Thinking);
+                    let secs = if live && !work.calls.is_empty() {
+                        None
+                    } else {
+                        self.process_seconds(self.transcript.process_timings.model).or_else(|| {
+                            if live {
+                                Some(self.run_status.elapsed_secs())
+                            } else {
+                                self.run_status.last_thinking_ms.map(|ms| ms / 1000)
+                            }
+                        })
+                    };
+                    rows.push(self.render_thinking(
+                        super::prompt_cards::LIVE_THINKING,
+                        self.transcript.thinking.clone(),
+                        live,
+                        secs,
+                        hover_only,
+                        cx,
+                    ));
+                }
+            }
+        }
+        rows
+    }
+
+    fn render_work_row(
         &mut self,
-        column: P,
-        work: WorkBlock<'_>,
-        live: bool,
+        work: &WorkRow,
+        viewport_height: f32,
         hover_only: bool,
         cx: &mut Context<Self>,
-    ) -> P {
-        if work.rows.is_empty() {
-            work.calls.clear();
-            *work.key = None;
-            return column;
-        }
-        let group_key = work.key.take().unwrap_or_else(|| "work:pending".to_owned());
-        let indices = std::mem::take(work.calls);
+    ) -> AnyElement {
+        let group_key = &work.key;
+        let indices = &work.calls;
         if indices.is_empty() {
-            // Thinking-only stretches render directly so they do not gain a duplicate wrapper row.
-            return pack_tool_rows(column, work.rows);
+            return v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(tokens::TOOL_ROW_GAP))
+                .children(self.render_work_parts(work, hover_only, cx))
+                .into_any_element();
         }
         let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error()).count();
-        let active = self.transcript.active_prompt.is_some()
-            || !self.transcript.thinking.is_empty()
-            || indices.iter().any(|&ix| self.transcript.tools[ix].output.is_none());
-        let live_title = live && active && self.run_status.is_running() && !self.run_status.is_compacting();
+        let live_title = work.live && self.run_status.is_running() && !self.run_status.is_compacting();
+        let secs = self.work_process_seconds(work).or_else(|| live_title.then(|| self.run_status.elapsed_secs()));
         let title = if live_title {
-            if let Some(line) =
+            if self.run_status.phase == Some(Phase::Retrying) {
+                t("run-retrying").to_string()
+            } else if self.run_status.phase == Some(Phase::Thinking) && !self.transcript.thinking.trim().is_empty() {
+                t("run-thinking").to_string()
+            } else if let Some(line) =
                 indices.iter().rev().find_map(|&ix| self.transcript.tools.get(ix).filter(|line| line.output.is_none()))
             {
                 live_tool_label(line)
@@ -931,11 +1027,11 @@ impl AppView {
                 t("run-working").to_string()
             }
         } else {
-            work_summary(&self.transcript.tools, &indices, failed)
+            work_summary(&self.transcript.tools, indices, failed)
         };
         let default_open =
             live_title && self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed;
-        let open = self.work_groups_open.get(&group_key).copied().unwrap_or(default_open);
+        let open = self.work_groups_open.get(group_key).copied().unwrap_or(default_open);
         let toggle = group_key.clone();
         let theme = cx.theme().clone();
         let kit = theme.kit();
@@ -966,6 +1062,9 @@ impl AppView {
                 div().flex_1().min_w_0().truncate().child(title).into_any_element()
             })
             .when(live_title, |row| row.child(div().flex_1()))
+            .when_some(secs, |row, secs| {
+                row.child(process_elapsed(SharedString::from(format!("work-elapsed-{group_key}")), secs, &theme))
+            })
             .child(
                 div()
                     .opacity(if open || !hover_only { 1. } else { 0. })
@@ -982,9 +1081,10 @@ impl AppView {
             }));
         let mut group = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
-            let max_height = work_block_max_height(f32::from(self.chat_scroll.bounds().size.height), hover_only);
+            let max_height = work_block_max_height(viewport_height, hover_only);
+            let rows = self.render_work_parts(work, hover_only, cx);
             let scroll = self.work_scrolls.entry(group_key.clone()).or_default().clone();
-            if live_title && !self.work_scroll_detached.contains(&group_key) {
+            if live_title && !self.work_scroll_detached.contains(group_key) {
                 scroll.scroll_to_bottom();
             }
             let fades = concise_work_fades(f32::from(scroll.offset().y), f32::from(scroll.max_offset().y));
@@ -1023,7 +1123,7 @@ impl AppView {
                                     .min_w_0()
                                     .py(px(tokens::SPACE_1))
                                     .gap(px(tokens::SPACE_1))
-                                    .children(std::mem::take(work.rows)),
+                                    .children(rows),
                             ),
                     )
                     .on_scroll(move |_, cx| {
@@ -1068,17 +1168,14 @@ impl AppView {
                 );
             }
             group = group.child(body);
-        } else {
-            work.rows.clear();
-            if live
-                && self.run_status.phase == Some(super::run_status::Phase::Thinking)
-                && !self.transcript.thinking.trim().is_empty()
-            {
-                let thought = self.transcript.thinking.clone();
-                group = group.child(self.render_thinking_ticker(super::prompt_cards::LIVE_THINKING, thought, cx));
-            }
+        } else if work.live
+            && self.run_status.phase == Some(super::run_status::Phase::Thinking)
+            && !self.transcript.thinking.trim().is_empty()
+        {
+            let thought = self.transcript.thinking.clone();
+            group = group.child(self.render_thinking_ticker(super::prompt_cards::LIVE_THINKING, thought, cx));
         }
-        column.child(group)
+        group.into_any_element()
     }
 
     fn render_turn_metadata(
@@ -1308,432 +1405,335 @@ impl AppView {
         card.into_any_element()
     }
 
-    pub(super) fn render_conversation(&mut self, hover_only: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let kit = theme.kit();
-        let messages = self.transcript.messages.clone();
-        let prompt_indices = super::transcript::prompt_indices(&messages, &self.transcript.entries);
-        let mut turn_by_prompt = std::collections::HashMap::new();
-        if let Some(Ok(turns)) = &self.turn_files {
-            let user_prompts: Vec<usize> = messages
-                .iter()
-                .enumerate()
-                .filter(|(_, message)| {
-                    message.role == Role::User && (!message.text().is_empty() || message.has_images())
-                })
-                .map(|(index, _)| index)
-                .collect();
-            let mut used = std::collections::HashSet::new();
-            let mut unmatched = Vec::new();
-            for turn in turns {
-                if let Some(index) = turn.prompt_entry.as_ref().and_then(|entry| prompt_indices.get(entry)).copied() {
-                    turn_by_prompt.insert(index, turn.clone());
-                    used.insert(index);
-                } else {
-                    unmatched.push(turn.clone());
+    pub(super) fn reset_conversation_layout(&mut self) {
+        self.chat_scroll.reset(0);
+        self.chat_scroll.set_follow_mode(FollowMode::Tail);
+        self.conversation_layout = ConversationLayout::default();
+        self.conversation_inputs = None;
+        self.conversation_metrics = None;
+        self.conversation_focus = None;
+        self.markdown_cache.clear();
+        self.markdown_recency.clear();
+        self.stick_bottom = true;
+        self.scroll_to_bottom = true;
+    }
+
+    fn sync_conversation_layout(&mut self, next: ConversationLayout, cx: &App) {
+        let old = &self.conversation_layout;
+        let prefix = old.rows.iter().zip(&next.rows).take_while(|(a, b)| a.key == b.key).count();
+        let suffix = old.rows[prefix..]
+            .iter()
+            .rev()
+            .zip(next.rows[prefix..].iter().rev())
+            .take_while(|(a, b)| a.key == b.key)
+            .count();
+        let old_end = old.rows.len() - suffix;
+        let new_end = next.rows.len() - suffix;
+        let reset = self.chat_scroll.item_count() != old.rows.len() || old.rows.is_empty();
+        let changed = reset || prefix != old_end || prefix != new_end;
+        let jump = if let Some(target) = self.pending_history_jump.filter(|&target| target >= next.base) {
+            self.pending_history_jump = None;
+            next.history.iter().find_map(|&(local, item_ix)| {
+                (next.base + local == target).then_some(ListOffset { item_ix, offset_in_item: px(0.) })
+            })
+        } else {
+            None
+        };
+        if reset {
+            self.chat_scroll.reset_with_uniform_height(next.rows.len(), px(100.));
+        } else if prefix != old_end || prefix != new_end {
+            let top = self.chat_scroll.logical_scroll_top();
+            let anchor = if jump.is_none() && !self.chat_scroll.is_following_tail() && !self.scroll_to_bottom {
+                let mut offset = top.offset_in_item;
+                let mut index = top.item_ix;
+                // The load button moves to the new beginning when a page is prepended.
+                if next.base < old.base && old.rows.get(index).is_some_and(|row| matches!(row.body, RowBody::History)) {
+                    index += 1;
+                    offset = px(0.);
+                }
+                old.rows
+                    .get(index)
+                    .and_then(|row| next.rows.iter().position(|next_row| next_row.key == row.key))
+                    .map(|item_ix| ListOffset { item_ix, offset_in_item: offset })
+            } else {
+                None
+            };
+            self.chat_scroll.splice(prefix..old_end, new_end - prefix);
+            if new_end - prefix > old_end - prefix
+                && (!self.chat_scroll.is_following_tail() || next.base < old.base || new_end - old_end > 8)
+            {
+                let _ = self.chat_scroll.clone().with_uniform_item_height(px(100.));
+            }
+            // First and last rows have different padding from rows in the middle.
+            for index in [prefix.saturating_sub(1), new_end, next.rows.len().saturating_sub(1)] {
+                if index < next.rows.len() {
+                    self.chat_scroll.remeasure_items(index..index + 1);
                 }
             }
-            let mut free = user_prompts.into_iter().filter(|index| !used.contains(index));
-            for turn in unmatched {
-                if let Some(index) = free.next() {
-                    turn_by_prompt.insert(index, turn);
+            if let Some(anchor) = anchor {
+                self.chat_scroll.scroll_to(anchor);
+            }
+        }
+        if let Some(offset) = jump {
+            self.chat_scroll.pause_following_tail();
+            self.stick_bottom = false;
+            self.scroll_to_bottom = false;
+            self.chat_scroll.scroll_to(offset);
+            if offset.item_ix <= 1 {
+                self.history_autoload_paused = true;
+            }
+        }
+        // Existing rows can grow when a live tool stretch acquires more calls or a reply completes.
+        // The indices alone shift when older history is prepended; the existing measurements still apply.
+        if old.base == next.base {
+            for index in 0..prefix {
+                if old.rows[index].body != next.rows[index].body {
+                    self.chat_scroll.remeasure_items(index..index + 1);
+                }
+            }
+            for offset in 0..suffix {
+                if old.rows[old_end + offset].body != next.rows[new_end + offset].body {
+                    let index = new_end + offset;
+                    self.chat_scroll.remeasure_items(index..index + 1);
                 }
             }
         }
-        let mut active_result = None;
-        let live_prompt_index =
-            self.transcript.active_prompt.as_ref().and_then(|entry| prompt_indices.get(entry)).copied();
-        let turn_starts: Vec<_> = turn_by_prompt.iter().map(|(&index, result)| (index, result.turn)).collect();
-        let action_indices = super::transcript::turn_action_indices(&messages, &turn_starts, live_prompt_index);
-        let results_for_actions: std::collections::HashMap<_, _> = action_indices
-            .iter()
-            .filter_map(|(turn, &index)| {
-                turn_by_prompt.values().find(|result| result.turn == *turn).map(|result| (index, result.clone()))
+        self.conversation_layout = next;
+        self.sync_conversation_focus(changed, cx);
+    }
+
+    fn sync_conversation_focus(&mut self, changed: bool, cx: &App) {
+        // GPUI can keep a focused inline form mounted even when its row is outside the viewport.
+        let focus = self
+            .approval
+            .as_ref()
+            .map(|form| {
+                let form = form.read(cx);
+                (RowKey::Prompt(format!("p:{}", form.request.id)), form.conversation_focus())
             })
-            .collect();
-        let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
-        let mut shown = std::collections::HashSet::new();
-        let show_draft = !self.transcript.draft.is_empty();
-        let notice: Option<(SharedString, bool)> = if let Some((text, error)) = &self.compact_notice {
+            .or_else(|| {
+                self.question.as_ref().map(|form| {
+                    let form = form.read(cx);
+                    (RowKey::Prompt(format!("q:{}", form.question.id)), form.conversation_focus(cx))
+                })
+            });
+        if changed || focus != self.conversation_focus {
+            let top = self.chat_scroll.logical_scroll_top();
+            let following = self.chat_scroll.is_following_tail();
+            if let Some((key, _)) = &self.conversation_focus
+                && focus.as_ref().is_none_or(|(next_key, _)| next_key != key)
+                && let Some(index) = self.conversation_layout.rows.iter().position(|row| &row.key == key)
+            {
+                self.chat_scroll.splice_focusable(index..index + 1, [None]);
+            }
+            if let Some((key, handle)) = &focus
+                && let Some(index) = self.conversation_layout.rows.iter().position(|row| &row.key == key)
+            {
+                self.chat_scroll.splice_focusable(index..index + 1, [Some(handle.clone())]);
+            }
+            if !following && self.chat_scroll.logical_scroll_top() != top {
+                self.chat_scroll.scroll_to(top);
+            }
+            self.conversation_focus = focus;
+        }
+    }
+
+    fn conversation_notice(&self) -> Option<(SharedString, bool)> {
+        if let Some((text, error)) = &self.compact_notice {
             Some((text.clone().into(), *error))
         } else if !self.transcript.notice.is_empty() {
             Some((self.transcript.notice.clone().into(), true))
         } else {
             self.transcript.stop_reason.and_then(stop_notice_key).map(|key| (t(key), true))
-        };
-        let side = tokens::CONVERSATION_PAD_X;
-        let mut column = v_flex()
-            .id("conversation-column")
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .pt(px(tokens::CONVERSATION_TOP_PAD))
-            .pb(px(tokens::CONVERSATION_BOTTOM_PAD))
-            .gap(px(tokens::RHYTHM_S));
-        if self.conversation_full() {
-            column = column.px(px(side));
-        } else {
-            column = column.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto().px(px(side));
         }
+    }
 
-        let mut history = Vec::new();
-        let mut tool_rows: Vec<AnyElement> = Vec::new();
-        let mut pending_tools = Vec::new();
-        let mut pending_file_tools = Vec::new();
-        let mut work_calls = Vec::new();
-        let mut work_key = None;
-        let mut extra_thinking = 0;
-        for (index, message) in messages.iter().enumerate() {
-            match message.role {
-                Role::User => {
-                    let text = message.text();
-                    let images = message
-                        .content
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, block)| matches!(block, ContentBlock::Image { .. }).then_some(index))
-                        .collect::<Vec<_>>();
-                    if !text.is_empty() || !images.is_empty() {
-                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                        column = self.pack_work_rows(
-                            column,
-                            WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-                            false,
-                            hover_only,
-                            cx,
-                        );
-                        if !pending_file_tools.is_empty() {
-                            column = column.child(self.render_file_batch(
-                                &std::mem::take(&mut pending_file_tools),
-                                hover_only,
-                                cx,
-                            ));
-                        }
-                        if let Some(result) = active_result.take() {
-                            column = column.children(self.render_turn_result(&result, hover_only, cx));
-                        }
-                        if turn_by_prompt.contains_key(&index) || live_prompt_index == Some(index) {
-                            active_result = turn_by_prompt.get(&index).cloned();
-                        }
-                        let content = self.user_message(index, &text, &images, hover_only, cx);
-                        let bubble = div()
-                            .w_full()
-                            .py(px(tokens::RHYTHM_S))
-                            .child(div().id(("history-message", index)).test_support().w_full().child(content));
-                        let row = self.history.anchor(history.len(), self.chat_scroll.clone(), bubble);
-                        history.push(index);
-                        column = column.child(row);
-                    }
-                }
-                Role::Assistant => {
-                    let mut first_thinking = true;
-                    let last_text = message
-                        .content
-                        .iter()
-                        .rposition(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()));
-                    for (block_index, block) in message.content.iter().enumerate() {
-                        match block {
-                            ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
-                                if !pending_file_tools.is_empty() {
-                                    column = column.child(self.render_file_batch(
-                                        &std::mem::take(&mut pending_file_tools),
-                                        hover_only,
-                                        cx,
-                                    ));
-                                }
-                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                                let key = if first_thinking {
-                                    first_thinking = false;
-                                    index
-                                } else {
-                                    extra_thinking += 1;
-                                    usize::MAX - extra_thinking
-                                };
-                                let secs = self.thinking_secs.get(&index).copied();
-                                let thought = self.render_thinking(key, text.clone(), false, secs, hover_only, cx);
-                                work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
-                                tool_rows.push(thought);
-                            }
-                            ContentBlock::Text { text } if !text.is_empty() => {
-                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                                column = self.pack_work_rows(
-                                    column,
-                                    WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-                                    false,
-                                    hover_only,
-                                    cx,
-                                );
-                                if !pending_file_tools.is_empty() {
-                                    column = column.child(self.render_file_batch(
-                                        &std::mem::take(&mut pending_file_tools),
-                                        hover_only,
-                                        cx,
-                                    ));
-                                }
-                                let reply = div().w_full().min_w_0().child(reply_text(
-                                    format!("msg-{index}-{block_index}"),
-                                    text.clone(),
-                                    &theme,
-                                    &kit,
-                                ));
-                                let link_artifacts =
-                                    super::artifacts::artifacts_for_message_text(&self.session_artifacts, text);
-                                if last_text == Some(block_index) {
-                                    let group: SharedString = format!("message-hover-{index}").into();
-                                    let mut message_row = v_flex()
-                                        .id(("assistant-reply", index))
-                                        .test_support()
-                                        .w_full()
-                                        .min_w_0()
-                                        .group(group.clone())
-                                        .gap(px(tokens::SPACE_2))
-                                        .child(
-                                            div()
-                                                .id(("assistant-reply-body", index))
-                                                .test_support()
-                                                .w_full()
-                                                .child(reply),
-                                        );
-                                    if !link_artifacts.is_empty() {
-                                        message_row = message_row.child(self.render_in_chat_artifacts(
-                                            &link_artifacts,
-                                            &theme,
-                                            &kit,
-                                            cx,
-                                        ));
-                                    }
-                                    if let Some(result) = results_for_actions.get(&index) {
-                                        let hover_group = hover_only.then_some(group);
-                                        message_row = message_row.child(self.render_turn_metadata(
-                                            result,
-                                            Some((index, message.text())),
-                                            hover_group,
-                                            cx,
-                                        ));
-                                    } else {
-                                        let actions = self.message_actions(index, message.text(), cx);
-                                        message_row = message_row.child(
-                                            div()
-                                                .id(("message-toolbar", index))
-                                                .test_support()
-                                                .when(hover_only, |row| {
-                                                    row.opacity(0.).group_hover(group, |style| style.opacity(1.))
-                                                })
-                                                .child(actions),
-                                        );
-                                    }
-                                    column = column.child(message_row);
-                                } else {
-                                    column = column.child(reply);
-                                    if !link_artifacts.is_empty() {
-                                        column = column.child(self.render_in_chat_artifacts(
-                                            &link_artifacts,
-                                            &theme,
-                                            &kit,
-                                            cx,
-                                        ));
-                                    }
-                                }
-                            }
-                            ContentBlock::ToolUse { id, .. } => {
-                                if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| &line.id == id)
-                                    && shown.insert(tool_ix)
-                                {
-                                    if super::transcript::is_file_tool(&self.transcript.tools[tool_ix].name) {
-                                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                                        column = self.pack_work_rows(
-                                            column,
-                                            WorkBlock {
-                                                rows: &mut tool_rows,
-                                                calls: &mut work_calls,
-                                                key: &mut work_key,
-                                            },
-                                            false,
-                                            hover_only,
-                                            cx,
-                                        );
-                                        pending_file_tools.push(tool_ix);
-                                    } else {
-                                        if !pending_file_tools.is_empty() {
-                                            column = column.child(self.render_file_batch(
-                                                &std::mem::take(&mut pending_file_tools),
-                                                hover_only,
-                                                cx,
-                                            ));
-                                        }
-                                        work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
-                                        work_calls.push(tool_ix);
-                                        self.push_stream_tool(
-                                            tool_ix,
-                                            &mut tool_rows,
-                                            &mut pending_tools,
-                                            hover_only,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        for (card_ix, anchor) in anchors.iter().enumerate() {
-                            if *anchor == Some((index, block_index))
-                                && let Some(card) = self.render_prompt_card(card_ix, hover_only, cx)
-                            {
-                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                                column = self.pack_work_rows(
-                                    column,
-                                    WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-                                    false,
-                                    hover_only,
-                                    cx,
-                                );
-                                if !pending_file_tools.is_empty() {
-                                    column = column.child(self.render_file_batch(
-                                        &std::mem::take(&mut pending_file_tools),
-                                        hover_only,
-                                        cx,
-                                    ));
-                                }
-                                column = column.child(div().w_full().child(card));
-                            }
-                        }
-                    }
-                }
-            }
-            if message.role == Role::User {
-                for (card_ix, anchor) in anchors.iter().enumerate() {
-                    if anchor.is_some_and(|(message_index, _)| message_index == index)
-                        && let Some(card) = self.render_prompt_card(card_ix, hover_only, cx)
-                    {
-                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                        column = self.pack_work_rows(
-                            column,
-                            WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-                            false,
-                            hover_only,
-                            cx,
-                        );
-                        if !pending_file_tools.is_empty() {
-                            column = column.child(self.render_file_batch(
-                                &std::mem::take(&mut pending_file_tools),
-                                hover_only,
-                                cx,
-                            ));
-                        }
-                        column = column.child(div().w_full().child(card));
-                    }
-                }
-            }
+    fn turn_result_at(&self, index: usize) -> Option<&kith_protocol::files::TurnFileResult> {
+        self.turn_files.as_ref()?.as_ref().ok()?.get(index)
+    }
+
+    fn render_reply_row(
+        &mut self,
+        index: usize,
+        block_index: usize,
+        last: bool,
+        result: Option<usize>,
+        hover_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let message = &self.transcript.messages[index];
+        let ContentBlock::Text { text } = &message.content[block_index] else { return div().into_any_element() };
+        let key = (self.conversation_layout.base + index, block_index);
+        let state = if let Some(state) = self.markdown_cache.get(&key) {
+            state.clone()
+        } else {
+            let state = cx.new(|cx| TextViewState::markdown(text, cx));
+            self.markdown_cache.insert(key, state.clone());
+            state
+        };
+        // Keep recently seen parsed documents, with a bounded number of retained entities.
+        self.markdown_recency.retain(|cached| *cached != key);
+        self.markdown_recency.push_back(key);
+        if self.markdown_recency.len() > 128
+            && let Some(evicted) = self.markdown_recency.pop_front()
+        {
+            self.markdown_cache.remove(&evicted);
         }
-        // Calls that started live before their assistant message landed.
-        for tool_ix in 0..self.transcript.tools.len() {
-            if !shown.contains(&tool_ix) {
-                if super::transcript::is_file_tool(&self.transcript.tools[tool_ix].name) {
-                    self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                    column = self.pack_work_rows(
-                        column,
-                        WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-                        false,
-                        hover_only,
-                        cx,
-                    );
-                    pending_file_tools.push(tool_ix);
-                } else {
-                    if !pending_file_tools.is_empty() {
-                        column = column.child(self.render_file_batch(
-                            &std::mem::take(&mut pending_file_tools),
-                            hover_only,
-                            cx,
-                        ));
-                    }
-                    work_key.get_or_insert_with(|| format!("work:tool:{}", self.transcript.tools[tool_ix].id));
-                    work_calls.push(tool_ix);
-                    self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, hover_only, cx);
-                }
-            }
-        }
-        for (card_ix, anchor) in anchors.iter().enumerate() {
-            let prompt = &self.transcript.prompts[card_ix];
-            if anchor.is_none()
-                && (prompt.is_pending() || matches!(prompt, PromptCard::Resolved(PromptRecord::Memory { .. })))
-                && let Some(card) = self.render_prompt_card(card_ix, hover_only, cx)
-            {
-                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-                column = self.pack_work_rows(
-                    column,
-                    WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-                    false,
-                    hover_only,
+        let reply = div().w_full().min_w_0().child(reply_with_code_actions(
+            TextView::new(&state).text_body().text_color(theme.foreground).style(reply_style(&kit)),
+        ));
+        if last {
+            let group: SharedString = format!("message-hover-{index}").into();
+            let message_text = message.text();
+            let mut message_row = v_flex()
+                .id(("assistant-reply", index))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .group(group.clone())
+                .gap(px(tokens::SPACE_2))
+                .child(div().id(("assistant-reply-body", index)).test_support().w_full().child(reply));
+            if let Some(result) = result.and_then(|index| self.turn_result_at(index)).cloned() {
+                message_row = message_row.child(self.render_turn_metadata(
+                    &result,
+                    Some((index, message_text)),
+                    hover_only.then_some(group),
                     cx,
+                ));
+            } else {
+                let actions = self.message_actions(index, message_text, cx);
+                message_row = message_row.child(
+                    div()
+                        .id(("message-toolbar", index))
+                        .test_support()
+                        .when(hover_only, |row| row.opacity(0.).group_hover(group, |style| style.opacity(1.)))
+                        .child(actions),
                 );
-                if !pending_file_tools.is_empty() {
-                    column =
-                        column.child(self.render_file_batch(&std::mem::take(&mut pending_file_tools), hover_only, cx));
+            }
+            message_row.into_any_element()
+        } else {
+            v_flex().w_full().min_w_0().gap(px(tokens::RHYTHM_S)).child(reply).into_any_element()
+        }
+    }
+
+    fn render_conversation_row(
+        &mut self,
+        row: &ConversationRow,
+        viewport_height: f32,
+        hover_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        match &row.body {
+            RowBody::History => {
+                let mut row = h_flex()
+                    .id("conversation-history-page")
+                    .test_support()
+                    .w_full()
+                    .justify_center()
+                    .gap(px(tokens::SPACE_2));
+                if self.history_loading {
+                    row = row.h(px(tokens::COMPOSER_TRIGGER_HEIGHT));
+                } else {
+                    let label = if self.history_failed {
+                        t("conversation-history-retry")
+                    } else {
+                        t("conversation-history-load")
+                    };
+                    row = row.child(
+                        Button::new("load-older-history")
+                            .ghost()
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(|this, _, window, cx| this.load_older_history(window, cx))),
+                    );
                 }
-                column = column.child(div().w_full().child(card));
+                row.text_ui_small().text_color(kit.text_muted).into_any_element()
             }
-        }
-        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
-        if !self.transcript.thinking.trim().is_empty() {
-            if !pending_file_tools.is_empty() {
-                column = column.child(self.render_file_batch(&std::mem::take(&mut pending_file_tools), hover_only, cx));
+            RowBody::User(index) => {
+                let message = &self.transcript.messages[*index];
+                let text = message.text();
+                let images: Vec<_> = message
+                    .content
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, block)| matches!(block, ContentBlock::Image { .. }).then_some(index))
+                    .collect();
+                let content = self.user_message(*index, &text, &images, hover_only, cx);
+                div()
+                    .w_full()
+                    .py(px(tokens::RHYTHM_S))
+                    .child(div().id(("history-message", *index)).test_support().w_full().child(content))
+                    .into_any_element()
             }
-            let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
-            let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
-            let thought = self.transcript.thinking.clone();
-            let thought = self.render_thinking(super::prompt_cards::LIVE_THINKING, thought, live, secs, hover_only, cx);
-            work_key.get_or_insert_with(|| "work:live".to_owned());
-            tool_rows.push(thought);
-        }
-        column = self.pack_work_rows(
-            column,
-            WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
-            true,
-            hover_only,
-            cx,
-        );
-        if !pending_file_tools.is_empty() {
-            column = column.child(self.render_file_batch(&std::mem::take(&mut pending_file_tools), hover_only, cx));
-        }
-        if show_draft {
-            column = column.child(
-                div().w_full().min_w_0().child(reply_with_code_actions(
+            RowBody::Reply { message, block, last, result } => {
+                self.render_reply_row(*message, *block, *last, *result, hover_only, cx)
+            }
+            RowBody::Work(work) => self.render_work_row(work, viewport_height, hover_only, cx),
+            RowBody::Files(indices) => self.render_file_batch(indices, hover_only, cx),
+            RowBody::Prompt(index) => {
+                div().w_full().children(self.render_prompt_card(*index, hover_only, cx)).into_any_element()
+            }
+            RowBody::Turn(index) => {
+                let result = self.turn_result_at(*index).cloned();
+                div()
+                    .w_full()
+                    .children(result.as_ref().and_then(|result| self.render_turn_result(result, hover_only, cx)))
+                    .into_any_element()
+            }
+            RowBody::Draft => div()
+                .w_full()
+                .min_w_0()
+                .child(reply_with_code_actions(
                     TextView::new(&self.live)
                         .text_body()
                         .text_color(theme.foreground)
                         .style(reply_style(&kit))
                         .stream_fade(true),
-                )),
-            );
+                ))
+                .into_any_element(),
+            RowBody::Activity => {
+                div().w_full().children(self.render_process_activity(hover_only, cx)).into_any_element()
+            }
+            RowBody::Notice => {
+                let (notice, error) = self.conversation_notice().unwrap_or_default();
+                let danger =
+                    error && self.transcript.stop_reason != Some(kith_protocol::event::StopReason::Interrupted);
+                if danger {
+                    super::error_ui::error_card("conversation-notice", None, notice, &theme, None)
+                } else {
+                    div()
+                        .id("conversation-notice")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .text_ui()
+                        .text_color(kit.text_muted)
+                        .whitespace_normal()
+                        .child(notice)
+                        .into_any_element()
+                }
+            }
         }
-        if let Some(result) = active_result {
-            column = column.children(self.render_turn_result(&result, hover_only, cx));
-        }
-        if let Some((notice, error)) = notice {
-            // A stopped turn is an expected outcome, not an error (K-261).
-            let danger = error && self.transcript.stop_reason != Some(kith_protocol::event::StopReason::Interrupted);
-            let color = if danger { theme.danger } else { theme.kit().text_muted };
-            column = column.child(
-                div()
-                    .id("conversation-notice")
-                    .test_support()
-                    .w_full()
-                    .min_w_0()
-                    .text_ui()
-                    .text_color(color)
-                    .whitespace_normal()
-                    .child(notice),
-            );
-        }
+    }
 
+    pub(super) fn render_conversation(
+        &mut self,
+        hover_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let side = tokens::CONVERSATION_PAD_X;
         if self.transcript.messages.is_empty()
             && self.queued.is_empty()
-            && !show_draft
-            && self.transcript.notice.is_empty()
-            && self.transcript.stop_reason.and_then(stop_notice_key).is_none()
+            && self.transcript.draft.is_empty()
+            && self.conversation_notice().is_none()
             && self.transcript.prompts.is_empty()
             && self.transcript.thinking.is_empty()
-            && self.compact_notice.is_none()
             && !self.run_status.is_running()
         {
             if self.current.is_some() && self.session_loading == self.current {
@@ -1771,63 +1771,125 @@ impl AppView {
                 .child(super::app_icon::mark(self.ui_prefs.app_icon, theme.is_dark(), 48.))
                 .child(div().text_heading_1().child(t("workspace-welcome")));
         }
-        let offset_y = f32::from(self.chat_scroll.offset().y);
-        let max_y = f32::from(self.chat_scroll.max_offset().y);
-        let jumped = std::mem::take(&mut self.scroll_to_bottom);
-        let scrolled_up = !jumped
-            && max_y > super::transcript::SCROLL_BOTTOM_SLACK
-            && !super::transcript::near_bottom(offset_y, max_y);
-        if jumped {
-            self.stick_bottom = true;
-            self.chat_scroll.scroll_to_bottom();
-        } else if self.stick_bottom {
-            if max_y > super::transcript::SCROLL_BOTTOM_SLACK && !super::transcript::near_bottom(offset_y, max_y) {
-                self.stick_bottom = false;
-            } else {
-                self.chat_scroll.scroll_to_bottom();
-            }
-        } else if super::transcript::near_bottom(offset_y, max_y) {
-            self.stick_bottom = true;
+        let turns = self.turn_files.as_ref().and_then(|result| result.as_ref().ok()).map_or(&[][..], Vec::as_slice);
+        let notice = self.conversation_notice().is_some();
+        let inputs = ConversationInputs::new(&self.transcript, turns.len(), notice, self.run_status.phase.as_ref());
+        if self.conversation_inputs.as_ref() != Some(&inputs) {
+            let next = ConversationLayout::build(&self.transcript, turns, notice, self.run_status.phase.as_ref());
+            self.sync_conversation_layout(next, cx);
+            self.conversation_inputs = Some(inputs);
+        } else {
+            self.sync_conversation_focus(false, cx);
         }
-        let chat_fades =
-            concise_work_fades(f32::from(self.chat_scroll.offset().y), f32::from(self.chat_scroll.max_offset().y));
+        if let Some(target) = self.pending_history_jump.filter(|&target| target >= self.conversation_layout.base) {
+            self.pending_history_jump = None;
+            let base = self.conversation_layout.base;
+            if let Some(item_ix) = self
+                .conversation_layout
+                .history
+                .iter()
+                .find_map(|&(local, row)| (base + local == target).then_some(row))
+            {
+                self.chat_scroll.pause_following_tail();
+                self.stick_bottom = false;
+                self.scroll_to_bottom = false;
+                self.chat_scroll.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+                if item_ix <= 1 {
+                    self.history_autoload_paused = true;
+                }
+            }
+        }
+        let full = self.conversation_full();
+        let metrics = (theme.kit().ui_scale, hover_only, full);
+        if self.conversation_metrics.replace(metrics).is_some_and(|previous| previous != metrics) {
+            self.chat_scroll.remeasure();
+        }
+        if std::mem::take(&mut self.scroll_to_bottom)
+            || (!self.chat_scroll.is_following_tail()
+                && self.chat_scroll.is_scrolled_to_end().is_some()
+                && super::transcript::near_bottom(
+                    f32::from(self.chat_scroll.scroll_px_offset_for_scrollbar().y),
+                    f32::from(self.chat_scroll.max_offset_for_scrollbar().y),
+                ))
+        {
+            self.chat_scroll.set_follow_mode(FollowMode::Tail);
+        }
+        self.stick_bottom = self.chat_scroll.is_following_tail();
+        let top = self.chat_scroll.logical_scroll_top();
+        if !self.stick_bottom
+            && !self.history_autoload_paused
+            && top.item_ix <= 1
+            && top.offset_in_item <= px(80.)
+            && self.transcript.history_cursor.is_some()
+            && !self.history_failed
+        {
+            self.load_older_history(window, cx);
+        }
+        let scrolled_up = !self.stick_bottom && self.chat_scroll.max_offset_for_scrollbar().y > px(0.);
+        let chat_fades = conversation_fades(&self.chat_scroll);
         let (show_top_fade, show_bottom_fade) = chat_fades;
+        let viewport = self.chat_scroll.viewport_bounds();
+        let viewport_height = f32::from(viewport.size.height);
+        let row_count = self.conversation_layout.rows.len();
+        let view = cx.weak_entity();
+        let list = list(self.chat_scroll.clone(), move |index, _, cx| {
+            view.update(cx, |this, cx| {
+                let Some(row) = this.conversation_layout.rows.get(index).cloned() else {
+                    return div().into_any_element();
+                };
+                let content = this.render_conversation_row(&row, viewport_height, hover_only, cx);
+                div()
+                    .w_full()
+                    .when(index == 0, |row| row.pt(px(tokens::CONVERSATION_TOP_PAD)))
+                    .when(index + 1 == row_count, |row| row.pb(px(tokens::CONVERSATION_BOTTOM_PAD)))
+                    .when(index + 1 < row_count, |row| row.pb(px(tokens::RHYTHM_S)))
+                    .child(div().w_full().min_w_0().px(px(side)).child(content))
+                    .into_any_element()
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full()
+        .min_h_0();
+        let chat_view = cx.weak_entity();
         let chat_scroll_check = self.chat_scroll.clone();
-        let chat_view = cx.entity().downgrade();
+        let column = div()
+            .id("conversation-column")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .when(!full, |column| column.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto())
+            .child(list);
         let mut root = div().relative().flex_1().min_h_0().w_full().child(
             gpui_kit::base::ScrollBounce::new(
                 "chat-bounce",
                 &self.chat_scroll,
-                div()
-                    .id("chat-scroll")
-                    .track_scroll(&self.chat_scroll)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                        this.stick_bottom = false;
-                        cx.notify();
-                    }))
-                    .child(column),
+                div().id("chat-scroll").size_full().min_h_0().child(column),
             )
             .on_scroll(move |_, cx| {
                 let _ = chat_view.update(cx, |this, cx| {
-                    this.stick_bottom = false;
+                    this.history_autoload_paused = false;
+                    this.stick_bottom = this.chat_scroll.is_following_tail();
                     cx.notify();
                 });
             }),
         );
+        let history = self.conversation_layout.history.clone();
         let rail = self.render_history(&history, cx);
-        let has_history = history.len() >= 2;
+        let has_history = self.transcript.history_outline.len() + history.len() >= 2;
         let visible = rail.is_some();
-        // The scroll handle reports the preceding layout until prepaint.
+        let following = self.stick_bottom;
         root = root.on_children_prepainted(move |bounds, window, cx| {
             let rail_changed = has_history
                 && bounds.first().is_some_and(|pane| (pane.size.width >= px(tokens::HISTORY_MIN_WIDTH)) != visible);
-            let next_fades = concise_work_fades(
-                f32::from(chat_scroll_check.offset().y),
-                f32::from(chat_scroll_check.max_offset().y),
-            );
-            if rail_changed || next_fades != chat_fades {
+            if chat_scroll_check.viewport_bounds().size.width != viewport.size.width {
+                // GPUI discards previous height estimates when the list width changes.
+                let _ = chat_scroll_check.clone().with_uniform_item_height(px(100.));
+            }
+            if rail_changed
+                || conversation_fades(&chat_scroll_check) != chat_fades
+                || chat_scroll_check.is_following_tail() != following
+                || chat_scroll_check.viewport_bounds().size != viewport.size
+            {
                 window.defer(cx, |window, _| window.refresh());
             }
         });
@@ -1871,6 +1933,29 @@ impl AppView {
             );
         }
         root = root.children(rail);
+        if self.history_loading {
+            let kit = theme.kit();
+            root = root.child(
+                h_flex().absolute().left_0().w_full().justify_center().top(px(tokens::SPACE_3)).child(
+                    h_flex()
+                        .id("history-jump-loading")
+                        .test_support()
+                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                        .px(px(tokens::SPACE_3))
+                        .gap(px(tokens::SPACE_2))
+                        .items_center()
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .border_1()
+                        .border_color(kit.border_muted)
+                        .bg(kit.composer_fill)
+                        .shadow_sm()
+                        .text_ui_small()
+                        .text_color(theme.foreground)
+                        .child(Spinner::new().small().color(kit.text_muted))
+                        .child(t("conversation-history-loading")),
+                ),
+            );
+        }
         if let Some(indicator) = self.render_chat_indicator(scrolled_up, cx) {
             root = root.child(
                 h_flex().absolute().left_0().w_full().justify_center().bottom_0().child(
@@ -1940,12 +2025,12 @@ impl AppView {
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                     let view = view.clone();
                     let id = session_id.clone();
-                    let on_select: PermissionModeSelectHandler = Rc::new(move |mode, _, _, cx| {
+                    let on_select: PermissionModeSelectHandler = Rc::new(move |mode, _, window, cx| {
                         let id = id.clone();
                         let _ = view.update(cx, |view, cx| match id {
                             Some(id) => {
                                 if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
-                                    view.link = t("settings-link-closed").to_string();
+                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                     cx.notify();
                                 }
                             }
@@ -2025,11 +2110,10 @@ impl AppView {
                         Anchor::BottomRight,
                         trigger,
                         groups,
-                        move |chosen, _, cx| {
+                        move |chosen, window, cx| {
                             let Some((provider, model)) = chosen else { return };
                             let session_id = session_id.clone();
                             let _ = view.update(cx, |view, cx| {
-                                view.attachment_error = None;
                                 match session_id {
                                     Some(id) => {
                                         if view
@@ -2037,7 +2121,7 @@ impl AppView {
                                             .unbounded_send(super::live::UiCmd::SelectModel { id, provider, model })
                                             .is_err()
                                         {
-                                            view.link = t("settings-link-closed").to_string();
+                                            super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                         }
                                     }
                                     None => {
@@ -2075,10 +2159,10 @@ impl AppView {
                 button.small().icon(IconName::Square)
             };
             button
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     let Some(id) = id.clone() else { return };
                     if this.cmd_tx.unbounded_send(super::live::UiCmd::Interrupt { id }).is_err() {
-                        this.link = t("settings-link-closed").to_string();
+                        super::error_ui::push_error(t("settings-link-closed"), window, cx);
                         cx.notify();
                     }
                 }))
@@ -2102,10 +2186,10 @@ impl AppView {
         }
     }
 
-    fn queue_action(&mut self, row: i64, action: QueueAction, cx: &mut Context<Self>) {
+    fn queue_action(&mut self, row: i64, action: QueueAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
         if self.cmd_tx.unbounded_send(super::live::UiCmd::Queue(id, row, action)).is_err() {
-            self.link = t("settings-link-closed").to_string();
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         } else if self.queue_editor.as_ref().is_some_and(|(key, _)| *key == row) {
             self.queue_editor = None;
         }
@@ -2147,8 +2231,8 @@ impl AppView {
                         .text_color(kit.text_faint)
                         .label(t(label))
                         .caption_tooltip(t(hint))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.queue_action(id, QueueAction::SetKind { kind: target }, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.queue_action(id, QueueAction::SetKind { kind: target }, window, cx);
                         })),
                 );
             if let Some((_, editor)) = self.queue_editor.as_ref().filter(|(row, _)| *row == id) {
@@ -2169,12 +2253,12 @@ impl AppView {
                             .primary()
                             .icon(IconName::Check)
                             .caption_tooltip(t("queue-save"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 let text = input.read(cx).value().trim().to_string();
                                 let has_images =
                                     this.queued.iter().any(|message| message.id == id && !message.images.is_empty());
                                 if !text.is_empty() || has_images {
-                                    this.queue_action(id, QueueAction::Edit { text }, cx);
+                                    this.queue_action(id, QueueAction::Edit { text }, window, cx);
                                 }
                             })),
                     )
@@ -2230,9 +2314,9 @@ impl AppView {
                             .ghost()
                             .icon(IconName::ArrowUp)
                             .caption_tooltip(t("queue-now-hint"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.queue_action(id, QueueAction::SendNow, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.queue_action(id, QueueAction::SendNow, window, cx)
+                            })),
                     )
                     .child(
                         Button::new(("queue-withdraw", key))
@@ -2243,9 +2327,9 @@ impl AppView {
                             .ghost()
                             .icon(IconName::Close)
                             .caption_tooltip(t("queue-withdraw"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.queue_action(id, QueueAction::Withdraw, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.queue_action(id, QueueAction::Withdraw, window, cx)
+                            })),
                     );
             }
             rows = rows.child(row);
@@ -2745,8 +2829,8 @@ impl AppView {
                 .bordered(false)
                 .appearance(false)
                 .max_h(px(tokens::COMPOSER_MAX_HEIGHT))
-                .on_paste(move |item, _, cx| {
-                    paste_view.update(cx, |this, cx| this.paste_images(item, cx)).unwrap_or(false)
+                .on_paste(move |item, window, cx| {
+                    paste_view.update(cx, |this, cx| this.paste_images(item, window, cx)).unwrap_or(false)
                 }),
         );
         let toolbar = h_flex()
@@ -2842,7 +2926,7 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.attachments.is_empty() && self.attachment_error.is_none() {
+        if self.attachments.is_empty() {
             return None;
         }
         let mut row = h_flex().w_full().min_w_0().flex_wrap().items_center().gap(px(tokens::SPACE_2));
@@ -2878,10 +2962,7 @@ impl AppView {
                 );
             }
         }
-        let mut strip = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1_5)).child(row);
-        if let Some(error) = &self.attachment_error {
-            strip = strip.child(div().text_ui_small().text_color(theme.danger).child(error.clone()));
-        }
+        let strip = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1_5)).child(row);
         Some(strip.into_any_element())
     }
 
@@ -2971,13 +3052,6 @@ impl AppView {
     }
 }
 
-/// Buffered process rows for one collapsible work block.
-struct WorkBlock<'a> {
-    rows: &'a mut Vec<AnyElement>,
-    calls: &'a mut Vec<usize>,
-    key: &'a mut Option<String>,
-}
-
 fn row_height(hover_only: bool) -> f32 {
     if hover_only { tokens::TOOL_ROW_HEIGHT } else { tokens::MOBILE_SMALL_BUTTON }
 }
@@ -3018,6 +3092,13 @@ fn concise_work_fades(offset_y: f32, max_y: f32) -> (bool, bool) {
     (scrolled > 1., scrolled < max_y - 1.)
 }
 
+fn conversation_fades(scroll: &ListState) -> (bool, bool) {
+    let top = scroll.logical_scroll_top();
+    let top_fade = top.item_ix > 0 || top.offset_in_item > px(1.);
+    let bottom_fade = !scroll.is_following_tail() && scroll.max_offset_for_scrollbar().y > px(1.);
+    (top_fade, bottom_fade)
+}
+
 /// Shared inline diff box used by both edit/write file cards and turn summary cards.
 fn render_inline_diff_box(
     id: ElementId,
@@ -3040,15 +3121,6 @@ fn render_inline_diff_box(
             ),
         )
         .into_any_element()
-}
-
-/// Packs buffered tool rows into one tight stack so the stream gap only separates it from other blocks.
-fn pack_tool_rows<P: ParentElement>(column: P, rows: &mut Vec<AnyElement>) -> P {
-    if rows.is_empty() {
-        return column;
-    }
-    let group = v_flex().w_full().min_w_0().gap(px(tokens::TOOL_ROW_GAP)).children(std::mem::take(rows));
-    column.child(group)
 }
 
 fn image_preview(
@@ -3113,7 +3185,14 @@ struct EffortSliderSlot {
     _subscription: Subscription,
 }
 
-fn apply_thinking_choice(view: &WeakEntity<AppView>, spec: &str, mode: ThinkingMode, save: bool, cx: &mut App) {
+fn apply_thinking_choice(
+    view: &WeakEntity<AppView>,
+    spec: &str,
+    mode: ThinkingMode,
+    save: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some((provider, model)) = spec.split_once('/') else { return };
     let provider = provider.to_string();
     let model = model.to_string();
@@ -3124,7 +3203,7 @@ fn apply_thinking_choice(view: &WeakEntity<AppView>, spec: &str, mode: ThinkingM
             entry.insert(model, mode);
         }
         if save {
-            view.save_config(false, cx);
+            view.save_config(false, window, cx);
         }
         if changed || save {
             cx.notify();
@@ -3158,14 +3237,14 @@ fn effort_slider_panel(
     let slot = window.use_keyed_state(slot_key, cx, |window, cx| {
         let slider =
             cx.new(|_| SliderState::new().min(0.).max(max_index as f32).step(1.).default_value(selected_ix as f32));
-        let _subscription = window.subscribe(&slider, cx, move |_, event: &SliderEvent, _, cx| {
+        let _subscription = window.subscribe(&slider, cx, move |_, event: &SliderEvent, window, cx| {
             let (val, save) = match event {
                 SliderEvent::Change(value) => (value.end(), false),
                 SliderEvent::Release(value) => (value.end(), true),
             };
             let ix = (val.round().max(0.) as usize).min(choices_for_sub.len().saturating_sub(1));
             if let Some((mode, _)) = choices_for_sub.get(ix) {
-                apply_thinking_choice(&view_for_sub, &spec_for_sub, *mode, save, cx);
+                apply_thinking_choice(&view_for_sub, &spec_for_sub, *mode, save, window, cx);
             }
         });
         EffortSliderSlot { slider, _subscription }
@@ -3194,7 +3273,7 @@ fn effort_slider_panel(
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     slider.update(cx, |state, cx| state.set_value(ix as f32, window, cx));
-                    apply_thinking_choice(&view, &spec, mode, true, cx);
+                    apply_thinking_choice(&view, &spec, mode, true, window, cx);
                 })
                 .child(div().size(px(if active { 6. } else { 4. })).rounded_full().bg(if reached {
                     theme.primary
@@ -3274,15 +3353,6 @@ fn reply_with_code_actions(view: TextView) -> TextView {
                 copy,
             ))
     })
-}
-
-fn reply_text(id: String, text: String, theme: &Theme, kit: &KithTokens) -> TextView {
-    reply_with_code_actions(
-        TextView::markdown(SharedString::from(id), text)
-            .text_body()
-            .text_color(theme.foreground)
-            .style(reply_style(kit)),
-    )
 }
 
 pub(super) const PERMISSION_MODES: [PermissionMode; 3] =
@@ -3465,11 +3535,67 @@ mod tests {
     use crate::live::UiUpdate;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
     use kith_client::{SessionSnapshot, SessionSummary};
     use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
     use kith_protocol::message::{ContentBlock, Message, Role};
+
+    #[gpui::test]
+    fn reply_links_do_not_render_duplicate_artifact_chips(cx: &mut TestAppContext) {
+        use kith_protocol::artifact::{Artifact, ArtifactKind, ArtifactSource};
+        use kith_protocol::ids::ArtifactId;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                let sid = SessionId::new("s-links");
+                view.current = Some(sid.clone());
+                view.transcript.messages = vec![
+                    Message::user_text("Show sources"),
+                    Message::assistant(vec![
+                        ContentBlock::Text { text: "See [first](https://example.com/first).".into() },
+                        ContentBlock::Text { text: "See [second](https://example.com/second).".into() },
+                    ]),
+                ];
+                view.session_artifacts = ["first", "second"]
+                    .into_iter()
+                    .map(|name| Artifact {
+                        id: ArtifactId::new(name),
+                        session_id: sid.clone(),
+                        project_id: None,
+                        kind: ArtifactKind::Link,
+                        source: ArtifactSource::Message,
+                        target: format!("https://example.com/{name}"),
+                        title: name.into(),
+                        absolute_path: None,
+                        tool_call_id: None,
+                        entry_id: None,
+                        size_bytes: None,
+                        created_at: 1,
+                        updated_at: 1,
+                    })
+                    .collect();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("assistant-reply-body", 1usize)).is_some());
+            assert!(window.try_find("chat-artifact-first").is_none());
+            assert!(window.try_find("chat-artifact-second").is_none());
+            assert_eq!(app.read(cx).session_artifacts.len(), 2);
+        });
+    }
 
     #[gpui::test]
     fn turn_metadata_shares_row_with_actions_and_user_actions_clear_bubble(cx: &mut TestAppContext) {
@@ -3557,13 +3683,13 @@ mod tests {
             app.update(cx, |view, cx| {
                 view.current = Some(id.clone());
                 view.run_status = crate::run_status::RunStatus::from_status("running");
-                view.send_text("same".into(), cx);
+                view.send_text("same".into(), window, cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::Steer))));
                 view.ui_prefs.busy_mode = BusyMode::FollowUp;
-                view.send_text("same".into(), cx);
+                view.send_text("same".into(), window, cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::FollowUp))));
                 view.ui_prefs.busy_mode = BusyMode::SendNow;
-                view.send_text("urgent".into(), cx);
+                view.send_text("urgent".into(), window, cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::SendNow))));
                 view.composer.update(cx, |state, cx| state.set_value("draft", window, cx));
                 view.apply_update(
@@ -3627,6 +3753,7 @@ mod tests {
             id: SessionId::new("s1"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -3640,12 +3767,18 @@ mod tests {
             id: SessionId::new("s1"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::assistant(vec![ContentBlock::ToolUse {
                     id: call.clone(),
@@ -3665,9 +3798,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -3709,6 +3843,7 @@ mod tests {
             id: SessionId::new("s-consult"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -3722,12 +3857,18 @@ mod tests {
             id: SessionId::new("s-consult"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 4,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::assistant(vec![
                     ContentBlock::ToolUse {
@@ -3761,9 +3902,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -3825,6 +3967,7 @@ mod tests {
             id: SessionId::new("s-placeholder"),
             project_id: Some(ProjectId::new("p-placeholder")),
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -3838,12 +3981,18 @@ mod tests {
             id: SessionId::new("s-placeholder"),
             project_id: Some(ProjectId::new("p-placeholder")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -3853,9 +4002,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -3907,6 +4057,7 @@ mod tests {
             id: session_id.clone(),
             project_id: Some(project_id.clone()),
             title: Some("Effort".into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: Some("deepseek/r1".into()),
@@ -3920,12 +4071,18 @@ mod tests {
             id: session_id,
             project_id: Some(project_id),
             title: Some("Effort".into()),
+            title_generating: false,
             cwd: None,
             model: Some("deepseek/r1".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -3935,9 +4092,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -4030,6 +4188,7 @@ mod tests {
             id: session_id.clone(),
             project_id: Some(project_id.clone()),
             title: Some("Image".into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: Some("deepseek/vision".into()),
@@ -4043,12 +4202,18 @@ mod tests {
             id: session_id.clone(),
             project_id: Some(project_id),
             title: Some("Image".into()),
+            title_generating: false,
             cwd: None,
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -4058,9 +4223,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
 
         let dir = tempfile::tempdir().unwrap();
@@ -4122,11 +4288,11 @@ mod tests {
             window.render_frame(cx);
             app.update(cx, |view, cx| {
                 assert_eq!(view.attachments.len(), 1);
-                assert!(view.attachment_error.is_none());
                 while commands.try_recv().is_ok() {}
                 view.send_message(window, cx);
                 assert!(view.attachments.is_empty());
             });
+            assert!(window.notifications(cx).is_empty());
         });
         match commands.try_recv().unwrap() {
             UiCmd::Send(id, text, images, _) => {
@@ -4138,7 +4304,7 @@ mod tests {
             other => panic!("expected Send, got {other:?}"),
         }
 
-        // A model without the image capability blocks the picker and shows a notice.
+        // A model without the image capability blocks the picker and shows an error toast.
         cx.update(|window, cx| {
             app.update(cx, |view, cx| {
                 view.sessions[0].model = Some("deepseek/missing".into());
@@ -4148,13 +4314,9 @@ mod tests {
             window.click("attach", cx);
         });
         assert!(!cx.did_prompt_for_paths());
-        cx.update(|_, cx| {
-            assert!(
-                app.read(cx)
-                    .attachment_error
-                    .as_deref()
-                    .is_some_and(|message| message == crate::i18n::t("chat-images-unsupported").as_ref())
-            );
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.notifications(cx).is_empty());
         });
     }
 
@@ -4179,6 +4341,7 @@ mod tests {
             id: session_id.clone(),
             project_id: Some(project_id.clone()),
             title: Some("Paste".into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: Some("deepseek/vision".into()),
@@ -4192,12 +4355,18 @@ mod tests {
             id: session_id,
             project_id: Some(project_id),
             title: Some("Paste".into()),
+            title_generating: false,
             cwd: None,
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -4207,9 +4376,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -4271,9 +4441,9 @@ mod tests {
             app.update(cx, |view, cx| {
                 assert_eq!(view.attachments.len(), 1);
                 assert_eq!(view.attachments[0].media_type, "image/png");
-                assert!(view.attachment_error.is_none());
                 assert!(view.composer.read(cx).value().is_empty());
             });
+            assert!(window.notifications(cx).is_empty());
         });
 
         // Plain text pastes still go into the composer.
@@ -4307,12 +4477,8 @@ mod tests {
             app.update(cx, |view, cx| {
                 assert_eq!(view.attachments.len(), 1);
                 assert!(view.composer.read(cx).value().is_empty());
-                assert!(
-                    view.attachment_error
-                        .as_deref()
-                        .is_some_and(|message| message == crate::i18n::t("chat-images-unsupported").as_ref())
-                );
             });
+            assert!(!window.notifications(cx).is_empty());
         });
     }
 
@@ -4338,6 +4504,7 @@ mod tests {
             id: SessionId::new("s-clf"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -4351,12 +4518,18 @@ mod tests {
             id: SessionId::new("s-clf"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: kith_protocol::permission::PermissionMode::Auto,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::assistant(vec![
                     ContentBlock::ToolUse {
@@ -4386,9 +4559,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: BTreeMap::from([(call_a, true)]),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -4619,6 +4793,7 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: Some("Tray".into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -4632,12 +4807,18 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: Some("Tray".into()),
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -4647,9 +4828,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
 
         cx.update(|window, cx| {
@@ -4737,6 +4919,7 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -4751,12 +4934,18 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![Message::user_text(long_text)],
             entries: vec![],
             usage: Default::default(),
@@ -4766,9 +4955,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
 
         // Desktop width and a narrow phone-width viewport both keep the bubble inside the column.
@@ -4827,6 +5017,7 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: Some(dir.path().to_string_lossy().into_owned()),
             model: None,
@@ -4843,12 +5034,18 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: summary.cwd.clone(),
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::user_text("update docs"),
                 Message::assistant(vec![
@@ -4893,6 +5090,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         let make_artifact = |id: &str, call: &ToolCallId, source: ArtifactSource, target: &str, title: &str| Artifact {
             id: ArtifactId::new(id),
@@ -4910,7 +5108,7 @@ mod tests {
             updated_at: 1,
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         update_tx
             .unbounded_send((
                 0,
@@ -4998,6 +5196,7 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -5012,12 +5211,18 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::user_text("edit files"),
                 Message::assistant(vec![ContentBlock::Text { text: "done".into() }]),
@@ -5035,6 +5240,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         let turn_result = TurnFileResult {
             turn: 1,
@@ -5061,7 +5267,7 @@ mod tests {
             ],
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::TurnFiles(sid.clone(), Ok(vec![turn_result])))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
@@ -5186,6 +5392,7 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -5208,20 +5415,26 @@ mod tests {
         }
         let pending_id = ToolCallId::new("call-pending");
         calls.push(ContentBlock::ToolUse {
-            id: pending_id,
+            id: pending_id.clone(),
             name: "shell".into(),
             input: serde_json::json!({ "command": "echo running" }),
         });
-        let snapshot = SessionSnapshot {
+        let mut snapshot = SessionSnapshot {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::user_text("run steps"),
                 Message::assistant(calls),
@@ -5235,9 +5448,19 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
+        snapshot.process_timings.now_ms = 6000;
+        snapshot.process_timings.tools.insert(
+            ToolCallId::new("call-0"),
+            kith_protocol::event::timing::ProcessSpan { start_ms: 1000, end_ms: Some(2000) },
+        );
+        snapshot
+            .process_timings
+            .tools
+            .insert(pending_id, kith_protocol::event::timing::ProcessSpan { start_ms: 4000, end_ms: None });
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
 
         // Detailed mode defaults expanded while the work stretch is active, leaves top/bottom
@@ -5248,7 +5471,8 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            let viewport_h = f32::from(app.read(cx).chat_scroll.bounds().size.height);
+            let viewport_h = f32::from(app.read(cx).chat_scroll.viewport_bounds().size.height);
+            assert!(window.try_find("work-elapsed-work:1:0").is_some());
             let body = window.find("work-body-work:1:0").bounds();
             let expected_cap = (viewport_h - 132.).max(160.);
             assert!(
@@ -5262,14 +5486,14 @@ mod tests {
                 "expected detailed work body to overflow and scroll rather than shrink rows",
             );
             let chat_scroll = app.read(cx).chat_scroll.clone();
-            let chat_max = chat_scroll.max_offset().y;
+            let chat_max = chat_scroll.max_offset_for_scrollbar().y;
             if chat_max > px(0.) {
-                chat_scroll.set_offset(point(px(0.), -chat_max));
+                chat_scroll.set_offset_from_scrollbar(point(px(0.), -chat_max));
             }
             let work_max = work_scroll.max_offset().y;
             work_scroll.set_offset(point(px(0.), -work_max));
             window.render_frame(cx);
-            chat_before_up = chat_scroll.offset().y;
+            chat_before_up = chat_scroll.scroll_px_offset_for_scrollbar().y;
             work_before_up = work_scroll.offset().y;
             work_center = body.center();
         });
@@ -5283,7 +5507,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             let work_after = app.read(cx).work_scrolls.get("work:1:0").expect("work scroll").offset().y;
-            let chat_after = app.read(cx).chat_scroll.offset().y;
+            let chat_after = app.read(cx).chat_scroll.scroll_px_offset_for_scrollbar().y;
             assert!(
                 work_after > work_before_up,
                 "expected upward scroll to move work body up: before={work_before_up:?}, after={work_after:?}",
@@ -5298,7 +5522,7 @@ mod tests {
                 UiUpdate::Event(EventEnvelope {
                     session_id: sid.clone(),
                     seq: 2,
-                    ts: 0,
+                    ts: 7000,
                     event: AgentEvent::ItemCompleted {
                         item_id: ItemId::new("call-pending"),
                         item: ItemDone::ToolCall {
@@ -5317,7 +5541,7 @@ mod tests {
                 UiUpdate::Event(EventEnvelope {
                     session_id: sid.clone(),
                     seq: 3,
-                    ts: 0,
+                    ts: 8000,
                     event: AgentEvent::ItemDelta {
                         item_id: ItemId::new("reply-1"),
                         delta: ItemDelta::Text { text: "Done.".into() },
@@ -5331,7 +5555,7 @@ mod tests {
                 UiUpdate::Event(EventEnvelope {
                     session_id: sid,
                     seq: 4,
-                    ts: 0,
+                    ts: 9000,
                     event: AgentEvent::TurnFinished { reason: StopReason::EndTurn },
                 }),
             ))
@@ -5340,6 +5564,18 @@ mod tests {
 
         cx.update(|window, cx| {
             window.render_frame(cx);
+            let view = app.read(cx);
+            let work = view
+                .conversation_layout
+                .rows
+                .iter()
+                .find_map(|row| match &row.body {
+                    crate::conversation::RowBody::Work(work) => Some(work),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(view.work_process_seconds(work), Some(7));
+            assert!(window.try_find("work-elapsed-work:1:0").is_some());
             assert!(
                 window.try_find("work-body-work:1:0").is_none(),
                 "expected detailed work block to auto-collapse once finished",
@@ -5365,7 +5601,7 @@ mod tests {
             assert!(window.try_find("work-body-work:1:0").is_none());
             window.click("work:1:0", cx);
             window.render_frame(cx);
-            let viewport_h = f32::from(app.read(cx).chat_scroll.bounds().size.height);
+            let viewport_h = f32::from(app.read(cx).chat_scroll.viewport_bounds().size.height);
             let expected_cap = (viewport_h - 132.).max(160.);
             let body = window.find("work-body-work:1:0").bounds();
             assert!(
@@ -5393,7 +5629,7 @@ mod tests {
             window.render_frame(cx);
             window.click("work:1:0", cx);
             window.render_frame(cx);
-            let viewport_h = f32::from(app.read(cx).chat_scroll.bounds().size.height);
+            let viewport_h = f32::from(app.read(cx).chat_scroll.viewport_bounds().size.height);
             let expected_cap = (viewport_h - 120.).max(140.);
             let body = window.find("work-body-work:1:0").bounds();
             assert!(
@@ -5431,12 +5667,18 @@ mod tests {
             id: sid.clone(),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::user_text("check"),
                 Message::assistant(vec![ContentBlock::ToolUse {
@@ -5457,8 +5699,9 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
 
         cx.update(|window, cx| {
@@ -5540,12 +5783,18 @@ mod tests {
             id: SessionId::new("s-chat-fades"),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: (0..40).map(|i| Message::user_text(format!("message line {i}"))).collect(),
             entries: vec![],
             usage: Default::default(),
@@ -5555,15 +5804,16 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
 
         // Bottom: only top fade is shown.
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            let max_y = app.read(cx).chat_scroll.max_offset().y;
+            let max_y = app.read(cx).chat_scroll.max_offset_for_scrollbar().y;
             assert!(max_y > px(0.), "expected conversation to overflow vertically");
             assert!(window.try_find("chat-top-fade").is_some());
             assert!(window.try_find("chat-bottom-fade").is_none());
@@ -5571,7 +5821,7 @@ mod tests {
             // Top: only bottom fade is shown.
             app.update(cx, |view, cx| {
                 view.stick_bottom = false;
-                view.chat_scroll.set_offset(point(px(0.), px(0.)));
+                view.chat_scroll.set_offset_from_scrollbar(point(px(0.), px(0.)));
                 cx.notify();
             });
             window.render_frame(cx);
@@ -5580,12 +5830,224 @@ mod tests {
 
             // Middle: both fades are shown.
             app.update(cx, |view, cx| {
-                view.chat_scroll.set_offset(point(px(0.), -max_y * 0.5));
+                view.chat_scroll.set_offset_from_scrollbar(point(px(0.), -max_y * 0.5));
                 cx.notify();
             });
             window.render_frame(cx);
             assert!(window.try_find("chat-top-fade").is_some());
             assert!(window.try_find("chat-bottom-fade").is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn scrolling_loads_older_history_and_reopening_resumes_the_cached_transcript(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use gpui_kit::{ListOffset, px};
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone};
+        use kith_protocol::history::{HistoryCursor, HistoryPage};
+        use kith_protocol::ids::{EntryId, ItemId};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let id = SessionId::new("cached-conversation");
+        let cursor = HistoryCursor { leaf: EntryId::new("leaf"), before: 20, skipped_questions: 0 };
+        let snapshot = SessionSnapshot {
+            id: id.clone(),
+            project_id: None,
+            title: None,
+            title_generating: false,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: Some(cursor.leaf.clone()),
+            last_event_seq: 1,
+            generation: None,
+            truncated: true,
+            history_cursor: Some(cursor.clone()),
+            history_outline: vec![],
+            todo_items: None,
+            messages: (20..60).map(|index| Message::user_text(format!("message {index}"))).collect(),
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+            process_timings: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
+        cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                view.stick_bottom = false;
+                view.chat_scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("history-jump-loading").is_some());
+        });
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(UiCmd::LoadHistory { session, cursor: before, from: None }) if session == id && before == cursor
+        ));
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::HistoryPage {
+                    session: id.clone(),
+                    cursor,
+                    result: Ok(HistoryPage {
+                        messages: (0..20).map(|index| Message::user_text(format!("message {index}"))).collect(),
+                        truncated: false,
+                        history_cursor: None,
+                    }),
+                },
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("history-jump-loading").is_none());
+            let view = app.read(cx);
+            assert_eq!(view.transcript.messages.len(), 60);
+            assert_eq!(view.transcript.messages[20].text(), "message 20");
+            let top = view.chat_scroll.logical_scroll_top();
+            assert_eq!(view.conversation_layout.rows[top.item_ix].key, crate::conversation::RowKey::User(20));
+        });
+
+        let item_id = ItemId::new("latest");
+        for (seq, event) in [
+            (
+                2,
+                AgentEvent::ItemCompleted {
+                    item_id: item_id.clone(),
+                    item: ItemDone::Message {
+                        entry: EntryId::new("latest-entry"),
+                        message: Message::user_text("new message"),
+                    },
+                },
+            ),
+            (3, AgentEvent::ItemDelta { item_id, delta: ItemDelta::Text { text: "partial reply".into() } }),
+        ] {
+            update_tx
+                .unbounded_send((0, UiUpdate::Event(EventEnvelope { session_id: id.clone(), seq, ts: 0, event })))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            app.update(cx, |view, cx| {
+                view.open_session(SessionId::new("other"), cx);
+                view.open_session(id.clone(), cx);
+                assert_eq!(view.transcript.messages.len(), 61);
+                assert_eq!(view.transcript.messages.last().unwrap().text(), "new message");
+                assert!(view.transcript.draft.is_empty());
+            });
+        });
+        assert!(std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
+            matches!(cmd, UiCmd::Open { id: session, after: Some(resume), .. } if session == id && resume.seq == 2)
+        }));
+    }
+
+    #[gpui::test]
+    fn long_conversations_render_visible_rows_and_reuse_parsed_markdown(cx: &mut TestAppContext) {
+        use gpui_kit::{ListOffset, px};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let mut messages = Vec::new();
+        for index in 0..334 {
+            messages.push(Message::user_text(format!("Question {index}")));
+            messages.push(Message::assistant(vec![
+                ContentBlock::Thinking {
+                    text: "reasoning ".repeat(512),
+                    origin: None,
+                    signature: None,
+                    encrypted: None,
+                },
+                ContentBlock::Text { text: format!("## Reply {index}\n\n`example`\n\n- one\n- two") },
+            ]));
+        }
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("long-conversation"),
+            project_id: None,
+            title: None,
+            title_generating: false,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
+            messages,
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+            process_timings: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let view = app.read(cx);
+            assert_eq!(view.transcript.messages.len(), 668);
+            assert_eq!(view.chat_scroll.item_count(), 1002);
+            assert!(view.markdown_cache.len() < 32, "initial render parsed too many replies");
+            assert!(window.try_find(("assistant-reply", 1usize)).is_none());
+            assert!(window.try_find(("assistant-reply", 667usize)).is_some());
+
+            app.update(cx, |view, cx| {
+                view.chat_scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("assistant-reply", 1usize)).is_some());
+            assert!(window.try_find(("assistant-reply", 667usize)).is_none());
+            let parsed = app.read(cx).markdown_cache[&(1, 1)].clone();
+            app.update(cx, |view, cx| {
+                view.scroll_to_bottom = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                view.chat_scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).markdown_cache[&(1, 1)].entity_id(), parsed.entity_id());
+            assert!(app.read(cx).markdown_cache.len() < 64);
         });
     }
 }

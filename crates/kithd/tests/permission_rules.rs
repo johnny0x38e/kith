@@ -20,7 +20,7 @@ fn manager(
     home: &std::path::Path,
     outcomes: Vec<FakeOutcome>,
 ) -> SessionManager {
-    let mut config = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
+    let mut config = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes))).without_model_titles();
     config.default_cwd = work.to_path_buf();
     config.data_layout = Some(DataLayout::new(home));
     SessionManager::new(store, config)

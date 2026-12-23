@@ -39,7 +39,7 @@ impl AuthTestEnv {
             assert_eq!(mode, 0o600);
         }
 
-        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes))).without_model_titles();
         cfg.default_cwd = tmp.path().to_path_buf();
         let sessions = SessionManager::new(store, cfg);
         let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
@@ -159,7 +159,7 @@ async fn remote_mode_allows_ip_hosts_and_blocks_unlisted_domains() {
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
     let store = StoreHandle::spawn(Store { conn }).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.default_cwd = tmp.path().to_path_buf();
     let sessions = SessionManager::new(store, cfg);
     let mut auth = AuthConfig::local("remote-token");

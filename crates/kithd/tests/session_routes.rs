@@ -34,7 +34,7 @@ impl RouteTestEnv {
         let handle = StoreHandle::spawn(store).unwrap();
 
         let work = tmp.path().to_path_buf();
-        let mut cfg = SessionManagerConfig::new(provider);
+        let mut cfg = SessionManagerConfig::new(provider).without_model_titles();
         cfg.default_cwd = work.clone();
         let sessions = SessionManager::new(handle, cfg);
 
@@ -160,7 +160,7 @@ async fn image_message_larger_than_the_default_body_limit_is_accepted() {
 async fn config_is_authenticated_and_reads_current_file() {
     let temp = tempfile::tempdir().unwrap();
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
     let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
     let (status, _) = send_json(&app, Method::GET, "/v1/config", None, Some(false)).await;
@@ -217,7 +217,7 @@ async fn system_prompt_is_english_and_follows_the_user_language() {
     let temp = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("done")]));
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::new(provider.clone());
+    let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
     cfg.default_cwd = temp.path().to_path_buf();
     let sessions = SessionManager::new(handle, cfg);
@@ -572,7 +572,7 @@ async fn create_session_routes_to_selected_provider_and_rejects_unknown_provider
     let registry = kith_core::provider::ProviderRegistry::single(Arc::clone(&p_primary) as Arc<dyn Provider>, "m1")
         .with_provider("secondary", Arc::clone(&p_secondary) as Arc<dyn Provider>);
 
-    let mut cfg = SessionManagerConfig::with_providers(registry);
+    let mut cfg = SessionManagerConfig::with_providers(registry).without_model_titles();
     cfg.default_cwd = tmp.path().to_path_buf();
     let sessions = SessionManager::new(store, cfg);
     let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
@@ -748,7 +748,8 @@ async fn daemon_restart_reconciles_running_session_and_resumes_via_http() {
     // Boot 1: create session, finish turn 1, then simulate a crash mid-tool-call while Running.
     {
         let store = kithd::open_and_reconcile_store(tmp.path()).unwrap();
-        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![FakeOutcome::text("reply-1")])));
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![FakeOutcome::text("reply-1")])))
+            .without_model_titles();
         cfg.default_cwd = tmp.path().to_path_buf();
         let sessions = SessionManager::new(store.clone(), cfg);
         let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
@@ -795,7 +796,7 @@ async fn daemon_restart_reconciles_running_session_and_resumes_via_http() {
     // Boot 2 (simulated daemon restart): reconcile marks the session Interrupted, and HTTP resume works.
     let store2 = kithd::open_and_reconcile_store(tmp.path()).unwrap();
     let provider2 = Arc::new(FakeProvider::new(vec![FakeOutcome::text("resumed-reply")]));
-    let mut cfg2 = SessionManagerConfig::new(Arc::clone(&provider2) as Arc<dyn Provider>);
+    let mut cfg2 = SessionManagerConfig::new(Arc::clone(&provider2) as Arc<dyn Provider>).without_model_titles();
     cfg2.default_cwd = tmp.path().to_path_buf();
     let sessions2 = SessionManager::new(store2, cfg2);
     let app2 = api_router_with_auth(AppState::new(sessions2.clone()), AuthConfig::local("test-token"));
@@ -1189,7 +1190,7 @@ async fn stored_rules_require_owner_authentication_and_can_be_deleted() {
 async fn provider_settings_require_owner_and_store_the_key_outside_providers_toml() {
     let temp = tempfile::tempdir().unwrap();
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
     let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
     let (status, _) = send_json(&app, Method::GET, "/v1/providers", None, Some(false)).await;
@@ -1257,7 +1258,7 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
 async fn openai_oauth_routes_require_owner_auth_and_cancel_pending_login() {
     let temp = tempfile::tempdir().unwrap();
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
     let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
 
@@ -1357,7 +1358,7 @@ async fn usage_totals_are_persisted_and_exposed() {
 
 #[tokio::test]
 async fn session_title_archive_and_delete_routes() {
-    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("done")]));
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("done"), FakeOutcome::text("Parser bug repair")]));
     let env = RouteTestEnv::new(provider);
     let app = env.app();
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
@@ -1382,6 +1383,12 @@ async fn session_title_archive_and_delete_routes() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(title, "Fix the parser bug");
+
+    let (status, _) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{}/regenerate-title", created.id), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(serde_json::from_value::<SessionSnapshot>(body).unwrap().title.as_deref(), Some("Parser bug repair"));
 
     let (status, _) = send_json(
         &app,
@@ -1874,7 +1881,7 @@ async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
     ]));
 
     let store = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::new(provider.clone());
+    let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.default_cwd = work.path().to_path_buf();
     cfg.data_layout = Some(DataLayout::new(home.path()));
     let sessions = SessionManager::new(store, cfg);
@@ -1994,7 +2001,7 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
     let registry = kithd::load_provider_registry(temp.path()).unwrap();
     assert_eq!(registry.default_spec(), "unconfigured/unconfigured");
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::with_providers(registry);
+    let mut cfg = SessionManagerConfig::with_providers(registry).without_model_titles();
     cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
     cfg.default_cwd = work;
     let sessions = SessionManager::new(handle, cfg);
@@ -2329,7 +2336,7 @@ async fn web_search_registers_from_api_keys_toml_and_respects_toolset() {
     // Default toolset includes `web_fetch`, so `web_search` is registered and the key stays out of context.
     let store = Store::open_in_memory().unwrap();
     let handle = StoreHandle::spawn(store).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.default_cwd = work.clone();
     cfg.data_layout = Some(DataLayout::new(home.clone()));
     let sessions = SessionManager::new(handle, cfg);
@@ -2349,7 +2356,7 @@ async fn web_search_registers_from_api_keys_toml_and_respects_toolset() {
     // A custom toolset without `web_fetch` must not inject `web_search` even when a key exists.
     let store = Store::open_in_memory().unwrap();
     let handle = StoreHandle::spawn(store).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.default_cwd = work.clone();
     cfg.data_layout = Some(DataLayout::new(home.clone()));
     cfg.tools = kith_tools::ToolRegistry::new();
@@ -2371,7 +2378,7 @@ async fn web_search_registers_from_api_keys_toml_and_respects_toolset() {
         std::fs::write(home.join(kith_paths::API_KEYS), "[keys]\nTAVILY_API_KEY = \"   \"\n").unwrap();
         let store = Store::open_in_memory().unwrap();
         let handle = StoreHandle::spawn(store).unwrap();
-        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
         cfg.default_cwd = work.clone();
         cfg.data_layout = Some(DataLayout::new(home));
         let sessions = SessionManager::new(handle, cfg);
@@ -2398,7 +2405,7 @@ async fn web_search_config_routes_save_and_clear_key_without_returning_secret() 
 
     let store = Store::open_in_memory().unwrap();
     let handle = StoreHandle::spawn(store).unwrap();
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     cfg.data_layout = Some(DataLayout::new(home.clone()));
     let sessions = SessionManager::new(handle, cfg);
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local("test-token"));

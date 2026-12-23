@@ -19,6 +19,7 @@ struct LiveDaemon {
     base_url: String,
     token: String,
     work_dir: std::path::PathBuf,
+    store: kith_store::StoreHandle,
     _tmp: tempfile::TempDir,
     handle: tokio::task::JoinHandle<()>,
 }
@@ -42,11 +43,11 @@ impl LiveDaemon {
         let store = open_and_reconcile_store(tmp.path()).unwrap();
         let token = load_or_create_token(tmp.path()).unwrap();
 
-        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes))).without_model_titles();
         cfg.default_cwd = work_dir.clone();
         cfg.user_home = Some(tmp.path().to_path_buf());
         cfg.event_channel_capacity = event_channel_capacity;
-        let sessions = SessionManager::new(store, cfg);
+        let sessions = SessionManager::new(store.clone(), cfg);
         let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -55,12 +56,109 @@ impl LiveDaemon {
             let _ = axum::serve(listener, app).await;
         });
 
-        Self { base_url: format!("http://{addr}"), token, work_dir, _tmp: tmp, handle }
+        Self { base_url: format!("http://{addr}"), token, work_dir, store, _tmp: tmp, handle }
     }
 
     fn client(&self) -> HttpSseTransport {
         HttpSseTransport::new(Endpoint { base_url: self.base_url.clone(), token: Some(self.token.clone()) })
     }
+}
+
+#[tokio::test]
+async fn history_pages_reconstruct_snapshot_at_the_original_leaf() {
+    use kith_core::session::{Entry, EntryKind};
+    use kith_protocol::ids::EntryId;
+    use kith_protocol::message::{ContentBlock, Message, Role};
+
+    let daemon = LiveDaemon::start(vec![]).await;
+    let client = daemon.client();
+    let session = client.create_session(CreateSessionOpts::default()).await.unwrap().id;
+    let sid = session.clone();
+    daemon
+        .store
+        .call(move |store| {
+            let mut parent = None;
+            for index in 0..130 {
+                let message = if index % 2 == 0 {
+                    Message::user_text(format!("prompt {index}"))
+                } else {
+                    Message::assistant(vec![ContentBlock::Text { text: format!("reply {index}") }])
+                };
+                let id = EntryId::new(format!("entry-{index}"));
+                store.append_entry(
+                    &sid,
+                    &Entry { id: id.clone(), parent, kind: EntryKind::Message(message) },
+                    index,
+                )?;
+                parent = Some(id);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let full = client.get_session(&session).await.unwrap();
+    let tail = client.get_session_tail(&session).await.unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.messages.len(), 130);
+    assert_eq!(tail.messages.len(), 50);
+    assert!(tail.truncated);
+    assert_eq!(tail.entries, full.entries);
+    let mut resume = tail.resume_cursor();
+    assert!(resume.generation.is_some());
+    resume.generation = Some("previous-service".into());
+    let mut stream = client.subscribe_from(&session, &resume).await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), stream.next()).await.unwrap(),
+        Some(Err(ClientError::ResyncRequired { .. }))
+    ));
+
+    let sid = session.clone();
+    let parent = full.leaf_entry_id.clone();
+    daemon
+        .store
+        .call(move |store| {
+            store.append_entry(
+                &sid,
+                &Entry {
+                    id: EntryId::new("new-message"),
+                    parent,
+                    kind: EntryKind::Message(Message::user_text("new prompt")),
+                },
+                200,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut messages = tail.messages;
+    let mut cursor = tail.history_cursor.clone();
+    let expected_outline: Vec<usize> = full
+        .messages
+        .iter()
+        .take(cursor.as_ref().map_or(0, |c| c.before))
+        .enumerate()
+        .filter(|(_, message)| kith_protocol::history::is_user_prompt(message))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(tail.history_outline.iter().map(|entry| entry.message_index).collect::<Vec<_>>(), expected_outline);
+    while let Some(before) = cursor {
+        let mut page = client.get_history(&session, &before, None).await.unwrap();
+        assert_eq!(page.messages.first().unwrap().role, Role::User);
+        assert_eq!(page.truncated, page.history_cursor.is_some());
+        page.messages.append(&mut messages);
+        messages = page.messages;
+        cursor = page.history_cursor;
+    }
+    assert_eq!(messages, full.messages);
+    if let Some(before) = tail.history_cursor {
+        let all_older = client.get_history(&session, &before, Some(0)).await.unwrap();
+        assert!(!all_older.truncated);
+        assert_eq!(all_older.messages, full.messages[..before.before]);
+        assert!(client.get_history(&session, &before, Some(before.before)).await.is_err());
+    }
+    assert_eq!(client.get_session(&session).await.unwrap().messages.len(), 131);
 }
 
 #[tokio::test]
@@ -88,7 +186,7 @@ async fn http_client_manages_global_and_project_mcp_documents() {
     std::fs::create_dir_all(&project_dir).unwrap();
     let store = open_and_reconcile_store(temp.path()).unwrap();
     let token = load_or_create_token(temp.path()).unwrap();
-    let mut config = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    let mut config = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))).without_model_titles();
     config.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
     config.plugin_config.watch_dir = false;
     let app = api_router_with_auth(AppState::new(SessionManager::new(store, config)), AuthConfig::local(token.clone()));

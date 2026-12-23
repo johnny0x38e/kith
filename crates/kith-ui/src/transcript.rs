@@ -183,33 +183,34 @@ const ASK_TOOL: &str = "ask_user";
 /// For each card, the message and content block containing its tool call. Questions match the
 /// n-th `ask_user` call in order. Memory proposals have no tool-call anchor. They appear at the
 /// end of the conversation along with unmatched pending cards.
-pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Vec<Option<(usize, usize)>> {
+pub(super) fn prompt_anchors(
+    messages: &[Message],
+    prompts: &[PromptCard],
+    skipped_questions: usize,
+) -> Vec<Option<(usize, usize)>> {
     let mut ask_calls = Vec::new();
+    let mut tool_anchors = std::collections::HashMap::new();
     for (index, message) in messages.iter().enumerate() {
         for (block_index, block) in message.content.iter().enumerate() {
-            if let ContentBlock::ToolUse { name, .. } = block
-                && name == ASK_TOOL
-            {
-                ask_calls.push((index, block_index));
+            if let ContentBlock::ToolUse { id, name, .. } = block {
+                tool_anchors.entry(id).or_insert((index, block_index));
+                if name == ASK_TOOL {
+                    ask_calls.push((index, block_index));
+                }
             }
         }
     }
-    let mut questions = 0;
+    let mut questions = 0usize;
     prompts
         .iter()
         .map(|card| {
             if let Some(call) = card.tool_call() {
-                return messages.iter().enumerate().find_map(|(index, message)| {
-                    message
-                        .content
-                        .iter()
-                        .position(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == call))
-                        .map(|block_index| (index, block_index))
-                });
+                return tool_anchors.get(call).copied();
             }
             if card.is_question() {
+                let anchor = questions.checked_sub(skipped_questions).and_then(|index| ask_calls.get(index)).copied();
                 questions += 1;
-                return ask_calls.get(questions - 1).copied();
+                return anchor;
             }
             None
         })
@@ -219,8 +220,10 @@ pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Ve
 #[derive(Debug, Default)]
 pub(super) struct Transcript {
     pub messages: Vec<Message>,
+    pub history_cursor: Option<kith_protocol::history::HistoryCursor>,
+    pub history_outline: Vec<kith_protocol::history::HistoryPrompt>,
     pub active_prompt: Option<kith_protocol::ids::EntryId>,
-    await_turn_prompt: bool,
+    pub(super) await_turn_prompt: bool,
     pub entries: Vec<EntrySummary>,
     pub draft: String,
     pub pending: Vec<PermissionRequest>,
@@ -234,7 +237,9 @@ pub(super) struct Transcript {
     pub prompts: Vec<PromptCard>,
     /// Thinking text of the reply being written, cleared when that reply completes.
     pub thinking: String,
+    pub process_timings: kith_protocol::event::timing::ProcessTimings,
     pub last_seq: u64,
+    pub generation: Option<String>,
     pub notice: String,
     /// Stop reason from the most recent finished turn in this live stream.
     pub stop_reason: Option<StopReason>,
@@ -243,6 +248,8 @@ pub(super) struct Transcript {
 impl Transcript {
     pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
         self.messages = snap.messages.clone();
+        self.history_cursor.clone_from(&snap.history_cursor);
+        self.history_outline.clone_from(&snap.history_outline);
         self.active_prompt = None;
         self.await_turn_prompt = false;
         self.entries = snap.entries.clone();
@@ -250,6 +257,7 @@ impl Transcript {
         self.pending_questions = snap.pending_questions.clone();
         self.pending_memory_proposals = snap.pending_memory_proposals.clone();
         self.last_seq = snap.last_event_seq;
+        self.generation.clone_from(&snap.generation);
         self.prompts = snap.resolved_prompts.iter().cloned().map(PromptCard::Resolved).collect();
         self.prompts.extend(snap.pending_permissions.iter().cloned().map(PromptCard::Permission));
         self.prompts.extend(snap.pending_questions.iter().cloned().map(PromptCard::Question));
@@ -259,6 +267,7 @@ impl Transcript {
         self.tools.clear();
         self.todos.clear();
         self.classifier_decisions = snap.classifier_decisions.clone();
+        self.process_timings.clone_from(&snap.process_timings);
         for message in &snap.messages {
             self.record_tools(message);
         }
@@ -272,12 +281,18 @@ impl Transcript {
         {
             self.todos = items;
         }
+        if let Some(items) = &snap.todo_items {
+            self.todos.clone_from(items);
+        }
         self.notice.clear();
         self.stop_reason = None;
     }
 
     pub(super) fn apply_event(&mut self, env: &EventEnvelope) {
-        if env.seq > 0 {
+        if !env.event.is_durable() || env.seq == 0 || env.seq > self.last_seq {
+            self.process_timings.apply(env);
+        }
+        if env.event.is_durable() && env.seq > 0 {
             self.last_seq = self.last_seq.max(env.seq);
         }
         match &env.event {
@@ -406,6 +421,22 @@ impl Transcript {
             AgentEvent::Error { message } => self.notice = message.clone(),
             _ => {}
         }
+    }
+
+    pub(super) fn prepend_history(&mut self, page: kith_protocol::history::HistoryPage) {
+        // Rebuild only the older tools, preserving the current turn and all live tool state.
+        let mut older = Transcript { classifier_decisions: self.classifier_decisions.clone(), ..Default::default() };
+        for message in &page.messages {
+            older.record_tools(message);
+        }
+        older.tools.append(&mut self.tools);
+        self.tools = older.tools;
+        let mut messages = page.messages;
+        messages.append(&mut self.messages);
+        self.messages = messages;
+        self.history_cursor = page.history_cursor;
+        let new_before = self.history_cursor.as_ref().map_or(0, |cursor| cursor.before);
+        self.history_outline.retain(|entry| entry.message_index < new_before);
     }
 
     pub(super) fn tool_by_id(&self, id: &ToolCallId) -> Option<&ToolLine> {
@@ -636,10 +667,13 @@ pub(super) fn prompt_indices(
     let mut indices = BTreeMap::new();
     let mut end = entries.len();
     for (index, message) in messages.iter().enumerate().rev() {
-        if message.role != Role::User || (message.text().is_empty() && !message.has_images()) {
+        if message.role != Role::User {
             continue;
         }
         let text = message.text();
+        if text.is_empty() && !message.has_images() {
+            continue;
+        }
         if let Some(found) = entries[..end].iter().rposition(|entry| {
             entry.kind == "user" && entry.text == text && (!text.is_empty() || entry.preview == "[image]")
         }) {
@@ -663,10 +697,13 @@ pub(super) fn turn_action_indices(
         .iter()
         .filter_map(|&(start, turn)| {
             let end = boundaries.iter().copied().find(|&index| index > start).unwrap_or(messages.len());
-            let message = messages
-                .get(start.saturating_add(1)..end)?
-                .iter()
-                .rposition(|message| message.role == Role::Assistant && !message.text().is_empty())?;
+            let message = messages.get(start.saturating_add(1)..end)?.iter().rposition(|message| {
+                message.role == Role::Assistant
+                    && message
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()))
+            })?;
             Some((turn, start + 1 + message))
         })
         .collect()
@@ -879,12 +916,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![call, result],
             entries: vec![],
             usage: Default::default(),
@@ -894,6 +937,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         for resync in [false, true] {
             if resync {
@@ -927,12 +971,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: None,
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages,
             entries: vec![],
             usage: Default::default(),
@@ -942,6 +992,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap(vec![call.clone(), stopped.clone()]));
         assert_eq!(transcript.tools[0].status, Some(ToolResultStatus::Interrupted));
@@ -1070,12 +1121,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 9,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![Message::user_text("hi"), assistant("there")],
             entries: vec![],
             usage: Default::default(),
@@ -1085,6 +1142,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert!(transcript.draft.is_empty());
@@ -1109,12 +1167,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![Message::assistant(vec![ContentBlock::ToolUse {
                 id: ToolCallId::new("t-todo"),
                 name: "todo".into(),
@@ -1134,6 +1198,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 2);
@@ -1173,12 +1238,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 4,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -1188,6 +1259,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.pending_questions, [q1]);
@@ -1204,12 +1276,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "idle".into(),
             leaf_entry_id: Some(EntryId::new("e1")),
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![Message::user_text("hi")],
             entries: vec![EntrySummary {
                 id: EntryId::new("e1"),
@@ -1224,6 +1302,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.entries.len(), 1);
@@ -1320,12 +1399,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "waiting_permission".into(),
             leaf_entry_id: None,
             last_event_seq: 9,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -1335,6 +1420,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![PromptRecord::Question { question: ask("q1"), answer: None }],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         let mut transcript = Transcript::default();
         transcript.thinking.push_str("stale");
@@ -1410,8 +1496,12 @@ mod tests {
             PromptCard::Permission(permission("p9", "missing")),
         ];
         assert_eq!(
-            prompt_anchors(&messages, &prompts),
+            prompt_anchors(&messages, &prompts, 0),
             vec![Some((2, 0)), Some((0, 0)), Some((2, 1)), Some((2, 2)), None, None]
+        );
+        assert_eq!(
+            prompt_anchors(&messages[2..], &prompts, 1),
+            vec![Some((0, 0)), None, Some((0, 1)), Some((0, 2)), None, None]
         );
     }
 
@@ -1481,12 +1571,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 4,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![ok_call, ok_res, err_call, err_res],
             entries: vec![],
             usage: Default::default(),
@@ -1496,6 +1592,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 1);
@@ -1560,12 +1657,18 @@ mod tests {
             id: SessionId::new("s"),
             project_id: Some(ProjectId::new("p")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Auto,
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 4,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![Message::assistant(vec![ContentBlock::ToolUse {
                 id: c1.clone(),
                 name: "web_fetch".into(),
@@ -1579,6 +1682,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: BTreeMap::from([(c1.clone(), true)]),
+            process_timings: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.tool_by_id(&c1).and_then(|line| line.classifier), Some(true));

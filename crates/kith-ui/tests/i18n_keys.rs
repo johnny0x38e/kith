@@ -55,6 +55,9 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("mobile_settings_button(")
             || s.ends_with("render_inline_diff_box(")
             || s.ends_with("render_memory_change_row(")
+            || s.ends_with("process_elapsed(")
+            || s.ends_with("error_card(")
+            || s.ends_with("error_inline_note(")
     };
     let mut s = before.trim_end();
     // Tuple id `("id", index)` (including `Some(("id", index))`): strip the tuple paren first
@@ -349,6 +352,7 @@ fn scan_finds_literal_and_helper_keys() {
         "tool-shimmer",
         "memory-change",
         "turn-inline-diff-view",
+        "thinking-elapsed",
     ] {
         assert!(!found.contains(id), "element id was mistaken for a translation key: {id}");
     }
@@ -372,6 +376,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         tool_shimmer(("tool-shimmer", tool_ix), label, color, highlight);
         render_inline_diff_box(("turn-inline-diff-view", i), diff);
         render_memory_change_row(Some(("memory-change", i)), change);
+        process_elapsed(("thinking-elapsed", key), secs, &theme);
         Some("mode-ask");
     "##;
     let lits = string_literals(src);
@@ -393,6 +398,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             "tool-shimmer",
             "turn-inline-diff-view",
             "memory-change",
+            "thinking-elapsed",
             "mode-ask"
         ]
     );
@@ -411,6 +417,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             && lits[11].element_id
             && lits[12].element_id
             && lits[13].element_id
-            && !lits[14].element_id
+            && lits[14].element_id
+            && !lits[15].element_id
     );
 }

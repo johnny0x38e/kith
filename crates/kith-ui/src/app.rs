@@ -1,5 +1,6 @@
 use super::approval::{ApprovalDiff, ApprovalForm, ApprovalFormParams};
 use super::diff;
+use super::error_ui;
 use super::file_tree::FileTree;
 use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
@@ -27,7 +28,7 @@ use kith_protocol::model::Project;
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +56,32 @@ pub(super) enum CachedGitDiff {
     Binary,
     Empty,
     Unavailable,
+}
+
+const SESSION_CACHE_CAPACITY: usize = 8;
+const SESSION_CACHE_TTL_MS: f64 = 600_000.;
+
+fn cache_now_ms() -> f64 {
+    #[cfg(feature = "gpui")]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0., |elapsed| elapsed.as_secs_f64() * 1000.)
+    }
+    #[cfg(not(feature = "gpui"))]
+    {
+        js_sys::Date::now()
+    }
+}
+
+struct CachedConversation {
+    id: SessionId,
+    saved_at: f64,
+    transcript: Transcript,
+    run_status: super::run_status::RunStatus,
+    usage: UsageSummary,
+    project_usage: UsageSummary,
+    has_project: bool,
 }
 
 pub struct AppView {
@@ -86,10 +113,15 @@ pub struct AppView {
     pub(super) composer: Entity<TextareaState>,
     /// Images picked for the next message, cleared after sending.
     pub(super) attachments: Vec<ImageAttachment>,
-    pub(super) attachment_error: Option<String>,
     /// Decoded images for composer previews and transcripts, keyed by content hash.
     pub(super) image_cache: HashMap<u64, Arc<gpui_kit::Image>>,
-    pub(super) chat_scroll: ScrollHandle,
+    pub(super) chat_scroll: ListState,
+    pub(super) conversation_layout: super::conversation::ConversationLayout,
+    pub(super) conversation_inputs: Option<super::conversation::ConversationInputs>,
+    pub(super) conversation_metrics: Option<(f32, bool, bool)>,
+    pub(super) conversation_focus: Option<(super::conversation::RowKey, FocusHandle)>,
+    pub(super) markdown_cache: HashMap<(usize, usize), Entity<TextViewState>>,
+    pub(super) markdown_recency: VecDeque<(usize, usize)>,
     pub(super) history: super::history::History,
     pub(super) preview_scroll: ScrollHandle,
     pub(super) drawer_scroll: ScrollHandle,
@@ -153,10 +185,17 @@ pub struct AppView {
     pub(super) extensions: kith_protocol::extensions::SessionExtensions,
     pub(super) memory_edit: Entity<TextareaState>,
     pub(super) editing_memory: Option<String>,
-    pub(super) memory_error: Option<String>,
     pub(super) current: Option<SessionId>,
     /// Session whose snapshot is being fetched (K-260); drives the conversation loading state.
     pub(super) session_loading: Option<SessionId>,
+    snapshot_ready: bool,
+    session_cache: VecDeque<CachedConversation>,
+    pub(super) history_loading: bool,
+    pub(super) history_failed: bool,
+    pub(super) pending_history_jump: Option<usize>,
+    pub(super) history_autoload_paused: bool,
+    #[cfg(feature = "gpui")]
+    pub(super) dismissed_link_alerts: HashSet<String>,
     pub(super) draft_project: Option<Project>,
     pub(super) draft_git_branch: Option<String>,
     pub(super) draft_permission_mode: kith_protocol::permission::PermissionMode,
@@ -186,6 +225,10 @@ pub struct AppView {
     pub(super) compact_notice: Option<(String, bool)>,
     /// Sessions whose manual compact is still in flight, including ones that are not open.
     pub(super) compacting: HashSet<SessionId>,
+    /// Sessions whose manual title regeneration request is still in flight.
+    pub(super) regenerating_titles: HashSet<SessionId>,
+    /// Sessions whose server reported an active title generation request.
+    pub(super) server_title_generating: HashSet<SessionId>,
     /// Session status before a manual compact, restored when that compact ends.
     compact_restore: HashMap<SessionId, String>,
     pub(super) has_project: bool,
@@ -223,7 +266,6 @@ pub struct AppView {
     /// Resolved permission cards the owner expanded by hand; all start folded.
     pub(super) resolved_prompts_open: HashSet<String>,
     /// How long each reply thought, by message index, when measured live.
-    pub(super) thinking_secs: HashMap<usize, u64>,
     pub(super) epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
     pub(super) settings_focus: FocusHandle,
@@ -363,9 +405,9 @@ impl AppView {
         #[cfg(target_family = "wasm")]
         {
             let (paste_tx, mut paste_rx) = futures::channel::mpsc::unbounded();
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 while let Some(result) = paste_rx.next().await {
-                    let _ = this.update(cx, |this, cx| this.receive_pasted_images(result, cx));
+                    let _ = this.update_in(cx, |this, window, cx| this.receive_pasted_images(result, window, cx));
                 }
             })
             .detach();
@@ -409,9 +451,14 @@ impl AppView {
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
             attachments: Vec::new(),
-            attachment_error: None,
             image_cache: HashMap::new(),
-            chat_scroll: ScrollHandle::new(),
+            chat_scroll: ListState::new(0, ListAlignment::Top, px(600.)),
+            conversation_layout: Default::default(),
+            conversation_inputs: None,
+            conversation_metrics: None,
+            conversation_focus: None,
+            markdown_cache: HashMap::new(),
+            markdown_recency: VecDeque::new(),
             history: Default::default(),
             preview_scroll: ScrollHandle::new(),
             drawer_scroll: ScrollHandle::new(),
@@ -466,7 +513,6 @@ impl AppView {
             extensions: kith_protocol::extensions::SessionExtensions::default(),
             memory_edit,
             editing_memory: None,
-            memory_error: None,
             current: None,
             session_loading: None,
             draft_project: None,
@@ -478,6 +524,14 @@ impl AppView {
             tray_tab: None,
             tray_expanded: None,
             transcript: Transcript::default(),
+            snapshot_ready: false,
+            session_cache: VecDeque::new(),
+            history_loading: false,
+            history_failed: false,
+            pending_history_jump: None,
+            history_autoload_paused: false,
+            #[cfg(feature = "gpui")]
+            dismissed_link_alerts: HashSet::new(),
             tool_diffs: HashMap::new(),
             inline_diffs: HashMap::new(),
             tabs: HashMap::new(),
@@ -490,6 +544,8 @@ impl AppView {
             run_status: Default::default(),
             compact_notice: None,
             compacting: HashSet::new(),
+            regenerating_titles: HashSet::new(),
+            server_title_generating: HashSet::new(),
             compact_restore: HashMap::new(),
             has_project: false,
             git_status: None,
@@ -517,7 +573,6 @@ impl AppView {
             work_scroll_detached: HashSet::new(),
             card_scrolls: HashMap::new(),
             resolved_prompts_open: HashSet::new(),
-            thinking_secs: HashMap::new(),
             settings: None,
             settings_focus,
             epoch: 0,
@@ -531,12 +586,10 @@ impl AppView {
         view
     }
 
-    /// Persist this device's interface preferences. A failed write is shown in the settings page.
-    pub(super) fn save_ui_prefs(&mut self) {
-        if let Err(message) = super::ui_prefs::save(&self.ui_prefs)
-            && let Some(page) = &mut self.settings
-        {
-            page.error = Some(message);
+    /// Persist this device's interface preferences. A failed write is reported via the error toast.
+    pub(super) fn save_ui_prefs(&mut self, window: &mut Window, cx: &mut App) {
+        if let Err(message) = super::ui_prefs::save(&self.ui_prefs) {
+            error_ui::push_error(message, window, cx);
         }
     }
 
@@ -692,7 +745,7 @@ impl AppView {
         self.theme_env = None;
         self.ui_prefs.color_mode = mode;
         self.paint_saved_theme(window, cx);
-        self.save_ui_prefs();
+        self.save_ui_prefs(window, cx);
     }
 
     pub(super) fn set_accent_color(
@@ -703,7 +756,7 @@ impl AppView {
     ) {
         self.ui_prefs.accent_color = accent;
         self.paint_saved_theme(window, cx);
-        self.save_ui_prefs();
+        self.save_ui_prefs(window, cx);
     }
 
     pub(super) fn set_editor_theme(
@@ -714,7 +767,7 @@ impl AppView {
     ) {
         self.ui_prefs.display.editor_theme = editor_theme;
         self.paint_saved_theme(window, cx);
-        self.save_ui_prefs();
+        self.save_ui_prefs(window, cx);
     }
 
     /// Cache key for a file preview on the shown service.
@@ -789,6 +842,8 @@ impl AppView {
     ) -> Option<kith_protocol::ids::SessionId> {
         let resume = view.current.clone().filter(|id| view.sessions.iter().any(|session| &session.id == id));
         self.sessions = view.sessions;
+        self.server_title_generating =
+            self.sessions.iter().filter(|session| session.title_generating).map(|session| session.id.clone()).collect();
         self.projects = view.projects;
         self.link = view.link;
         self.tabs = view.tabs;
@@ -882,10 +937,15 @@ impl AppView {
         self.conversation_width == ConversationWidth::Full
     }
 
-    pub(super) fn set_conversation_width(&mut self, width: ConversationWidth, cx: &mut Context<Self>) {
+    pub(super) fn set_conversation_width(
+        &mut self,
+        width: ConversationWidth,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.conversation_width = width;
         self.ui_prefs.conversation_width = width;
-        self.save_ui_prefs();
+        self.save_ui_prefs(window, cx);
         cx.notify();
     }
 
@@ -970,14 +1030,14 @@ impl AppView {
         self.set_color_mode(next, window, cx);
     }
 
-    pub(super) fn save_config(&mut self, dismiss: bool, cx: &mut Context<Self>) {
+    pub(super) fn save_config(&mut self, dismiss: bool, window: &mut Window, cx: &mut Context<Self>) {
         let cmd = UiCmd::SaveConfig {
             previous: Box::new(self.config_base.clone()),
             config: Box::new(self.config.clone()),
             dismiss,
         };
         if self.cmd_tx.unbounded_send(cmd).is_err() {
-            self.link = t("settings-link-closed").to_string();
+            error_ui::push_error(t("settings-link-closed"), window, cx);
             cx.notify();
         }
     }
@@ -1026,15 +1086,105 @@ impl AppView {
         if self.current.as_ref() == Some(&id) {
             return;
         }
+        self.cache_current_session();
         self.epoch = self.epoch.saturating_add(1);
         self.current = Some(id.clone());
         self.reveal_tab();
         self.reset_transcript(cx);
+        let after = self.restore_cached_session(&id);
+        self.session_cache.truncate(SESSION_CACHE_CAPACITY);
+        let resumed = after.is_some();
         if self.file_tree.remote {
             self.file_tree.set_root(None);
         }
-        let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id: id.clone(), epoch: self.epoch, after });
         self.sync_file_tree_from_session();
+        if resumed {
+            self.refresh_session_context();
+            self.refresh_git();
+            self.refresh_turn_files();
+            let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(id));
+            if self.drawer_artifacts_project
+                && let Some(project) = self.current_project_id()
+            {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(project));
+            }
+        }
+        cx.notify();
+    }
+
+    fn cache_current_session(&mut self) {
+        let Some(id) = self.current.clone().filter(|_| self.snapshot_ready) else { return };
+        let mut transcript = std::mem::take(&mut self.transcript);
+        // Partial streaming text cannot be replayed after a client disconnects.
+        transcript.draft.clear();
+        transcript.thinking.clear();
+        self.session_cache.retain(|cached| cached.id != id);
+        self.session_cache.push_front(CachedConversation {
+            id,
+            saved_at: cache_now_ms(),
+            transcript,
+            run_status: self.run_status.clone(),
+            usage: self.current_usage.clone(),
+            project_usage: self.current_project_usage.clone(),
+            has_project: self.has_project,
+        });
+    }
+
+    fn restore_cached_session(&mut self, id: &SessionId) -> Option<kith_client::SessionResume> {
+        let now = cache_now_ms();
+        self.session_cache.retain(|cached| (0.0..SESSION_CACHE_TTL_MS).contains(&(now - cached.saved_at)));
+        let index = self.session_cache.iter().position(|cached| &cached.id == id)?;
+        let cached = self.session_cache.remove(index)?;
+        self.transcript = cached.transcript;
+        self.run_status = cached.run_status;
+        if self.run_status.is_running() {
+            self.transcript.process_timings.tick((now - cached.saved_at).max(0.) as i64);
+        }
+        self.current_usage = cached.usage;
+        self.current_project_usage = cached.project_usage;
+        self.has_project = cached.has_project;
+        self.snapshot_ready = true;
+        Some(kith_client::SessionResume {
+            seq: self.transcript.last_seq,
+            generation: self.transcript.generation.clone(),
+        })
+    }
+
+    pub(super) fn clear_session_cache(&mut self) {
+        self.session_cache.clear();
+        self.snapshot_ready = false;
+    }
+
+    pub(super) fn load_older_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_autoload_paused = false;
+        self.pending_history_jump = None;
+        self.request_history(None, window, cx);
+    }
+
+    pub(super) fn jump_to_history(&mut self, message_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.stick_bottom = false;
+        self.scroll_to_bottom = false;
+        self.history_autoload_paused = false;
+        self.pending_history_jump = Some(message_index);
+        self.history_failed = false;
+        self.history.clear_hover();
+        self.request_history(Some(message_index), window, cx);
+    }
+
+    fn request_history(&mut self, from: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_loading || !self.snapshot_ready || self.session_loading.is_some() {
+            return;
+        }
+        let (Some(session), Some(cursor)) = (self.current.clone(), self.transcript.history_cursor.clone()) else {
+            return;
+        };
+        let from = from.filter(|&target| target < cursor.before);
+        self.history_loading = self.cmd_tx.unbounded_send(UiCmd::LoadHistory { session, cursor, from }).is_ok();
+        self.history_failed = !self.history_loading;
+        if self.history_failed {
+            error_ui::push_error(t("settings-link-closed"), window, cx);
+        }
         cx.notify();
     }
 
@@ -1049,6 +1199,8 @@ impl AppView {
         self.settings = None;
         self.artifacts_page = None;
         self.mobile.dismiss_overlay();
+        self.cache_current_session();
+        self.session_cache.truncate(SESSION_CACHE_CAPACITY);
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.session_context = None;
@@ -1074,6 +1226,19 @@ impl AppView {
 
     pub(super) fn reset_transcript(&mut self, cx: &mut Context<Self>) {
         self.session_loading = None;
+        self.snapshot_ready = false;
+        self.history_loading = false;
+        self.history_failed = false;
+        self.pending_history_jump = None;
+        self.history_autoload_paused = false;
+        self.reset_conversation_layout();
+        self.run_status = Default::default();
+        self.current_usage = Default::default();
+        self.current_project_usage = Default::default();
+        self.session_context = None;
+        self.session_artifacts.clear();
+        self.approval = None;
+        self.question = None;
         self.has_project = false;
         self.git_status = None;
         self.turn_files = None;
@@ -1091,7 +1256,6 @@ impl AppView {
         self.tray_tab = None;
         self.tray_expanded = None;
         self.attachments.clear();
-        self.attachment_error = None;
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.compact_notice = None;
         self.resolved_prompts_open.clear();
@@ -1100,6 +1264,8 @@ impl AppView {
         self.work_scrolls.clear();
         self.work_scroll_detached.clear();
         self.card_scrolls.clear();
+        self.thinking_open.clear();
+        self.thinking_ticker = None;
         self.stick_bottom = true;
         self.scroll_to_bottom = true;
     }
@@ -1296,7 +1462,42 @@ impl AppView {
         cx.notify();
     }
 
-    fn apply_compact_finished(&mut self, session: SessionId, result: Result<kith_client::CompactResult, String>) {
+    /// Show the loading animation on `id`'s title until regeneration finishes or is replaced.
+    pub(super) fn begin_title_regeneration(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.regenerating_titles.insert(id.clone());
+        cx.notify();
+    }
+
+    pub(super) fn is_session_title_generating(&self, id: &SessionId) -> bool {
+        self.regenerating_titles.contains(id)
+            || self.server_title_generating.contains(id)
+            || self.sessions.iter().any(|s| &s.id == id && s.title_generating)
+    }
+
+    pub(super) fn is_summary_title_generating(&self, session: &SessionSummary) -> bool {
+        session.title_generating
+            || self.regenerating_titles.contains(&session.id)
+            || self.server_title_generating.contains(&session.id)
+    }
+
+    pub(super) fn set_server_title_generating(&mut self, id: &SessionId, generating: bool) {
+        if generating {
+            self.server_title_generating.insert(id.clone());
+        } else {
+            self.server_title_generating.remove(id);
+        }
+        if let Some(row) = self.sessions.iter_mut().find(|row| &row.id == id) {
+            row.title_generating = generating;
+        }
+    }
+
+    fn apply_compact_finished(
+        &mut self,
+        session: SessionId,
+        result: Result<kith_client::CompactResult, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.compacting.remove(&session);
         if let Some(previous) = self.compact_restore.remove(&session)
             && let Some(row) = self.sessions.iter_mut().find(|row| row.id == session)
@@ -1320,11 +1521,14 @@ impl AppView {
                 false,
             ),
             Ok(_) => (t("session-compact-empty").to_string(), false),
-            Err(message) => (message, true),
+            Err(message) => {
+                error_ui::push_error(message.clone(), window, cx);
+                (message, true)
+            }
         });
     }
 
-    /// Count the status line's seconds while a turn runs.
+    /// Advance the live process clock while a turn runs.
     fn sync_run_ticker(&mut self, cx: &mut Context<Self>) {
         if !self.run_status.is_running() {
             self.run_ticker = None;
@@ -1339,6 +1543,7 @@ impl AppView {
                 let running = this
                     .update(cx, |view, cx| {
                         view.run_status.tick(1000);
+                        view.transcript.process_timings.tick(1000);
                         cx.notify();
                         view.run_status.is_running()
                     })
@@ -1368,13 +1573,12 @@ impl AppView {
             return;
         }
         if !self.attachments.is_empty() && !self.current_model_supports_images() {
-            self.attachment_error = Some(t("chat-images-unsupported").to_string());
+            error_ui::push_error(t("chat-images-unsupported"), window, cx);
             cx.notify();
             return;
         }
         let images = std::mem::take(&mut self.attachments);
-        self.attachment_error = None;
-        self.send_text_with_images(text, images, cx);
+        self.send_text_with_images(text, images, window, cx);
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
         if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
             window.blur(cx);
@@ -1382,11 +1586,17 @@ impl AppView {
         }
     }
 
-    pub(super) fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.send_text_with_images(text, Vec::new(), cx);
+    pub(super) fn send_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_text_with_images(text, Vec::new(), window, cx);
     }
 
-    pub(super) fn send_text_with_images(&mut self, text: String, images: Vec<ImageAttachment>, cx: &mut Context<Self>) {
+    pub(super) fn send_text_with_images(
+        &mut self,
+        text: String,
+        images: Vec<ImageAttachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if text.trim().is_empty() && images.is_empty() {
             return;
         }
@@ -1405,7 +1615,7 @@ impl AppView {
             }
         };
         if self.cmd_tx.unbounded_send(cmd).is_err() {
-            self.link = t("settings-link-closed").to_string();
+            error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         self.compact_notice = None;
         self.stick_bottom = true;
@@ -1509,6 +1719,9 @@ impl AppView {
                 self.compacting.remove(&session);
                 self.compact_restore.remove(&session);
             }
+            UiUpdate::TitleRegenerated { session, .. } => {
+                self.regenerating_titles.remove(&session);
+            }
             _ => {}
         }
         cx.notify();
@@ -1526,6 +1739,7 @@ impl AppView {
             UiUpdate::Sessions(_)
                 | UiUpdate::Projects(_)
                 | UiUpdate::Link(_)
+                | UiUpdate::Error(_)
                 | UiUpdate::Config(_)
                 | UiUpdate::ProviderSettings(_)
                 | UiUpdate::Rules(_)
@@ -1538,6 +1752,7 @@ impl AppView {
                 | UiUpdate::Version(_)
                 | UiUpdate::CompactStarted(_)
                 | UiUpdate::CompactFinished { .. }
+                | UiUpdate::TitleRegenerated { .. }
                 | UiUpdate::ArchivedSessions(_)
         );
         let service_update = service_update || matches!(update, UiUpdate::HostInfo { .. });
@@ -1554,7 +1769,7 @@ impl AppView {
                 update,
                 UiUpdate::Services(_)
                     | UiUpdate::ServicesForbidden
-                    | UiUpdate::ServiceSaved(_)
+                    | UiUpdate::ServiceSaved { .. }
                     | UiUpdate::ServiceDeleted(_)
                     | UiUpdate::ServiceTested { .. }
             );
@@ -1573,7 +1788,9 @@ impl AppView {
                     if let Some(form) = &self.approval
                         && form.read(cx).request.id == id
                     {
-                        form.update(cx, |form, cx| form.failed(error, cx));
+                        form.update(cx, |form, cx| form.failed(error, window, cx));
+                    } else {
+                        error_ui::push_error(error, window, cx);
                     }
                 }
             },
@@ -1583,7 +1800,9 @@ impl AppView {
                     if let Some(form) = &self.question
                         && form.read(cx).question.id == id
                     {
-                        form.update(cx, |form, cx| form.failed(error, cx));
+                        form.update(cx, |form, cx| form.failed(error, window, cx));
+                    } else {
+                        error_ui::push_error(error, window, cx);
                     }
                 }
             },
@@ -1624,6 +1843,8 @@ impl AppView {
                     let incoming = result.as_ref().ok().and_then(|turns| turns.last()).map(|turn| turn.turn);
                     if previous.is_none() || incoming.is_some_and(|turn| Some(turn) >= previous) {
                         self.turn_files = Some(result);
+                        self.conversation_inputs = None;
+                        self.chat_scroll.remeasure();
                         cx.notify();
                     }
                 }
@@ -1705,6 +1926,7 @@ impl AppView {
             UiUpdate::SessionArtifacts(id, items) => {
                 if self.current.as_ref() == Some(&id) {
                     self.session_artifacts = items;
+                    self.chat_scroll.remeasure();
                     cx.notify();
                 }
                 return;
@@ -1805,9 +2027,16 @@ impl AppView {
                 self.record_service_link_status(live::service_key(&self.server), &message);
                 self.link = message;
             }
+            UiUpdate::Error(message) => {
+                error_ui::push_error(message, window, cx);
+            }
             UiUpdate::SessionLoading(id) => {
                 if self.current.as_ref() == Some(&id) {
                     self.session_loading = Some(id);
+                    self.snapshot_ready = false;
+                    self.history_loading = false;
+                    self.pending_history_jump = None;
+                    self.history_autoload_paused = false;
                     cx.notify();
                 }
                 return;
@@ -1819,10 +2048,13 @@ impl AppView {
                 }
                 return;
             }
-            UiUpdate::Created(id) => self.current = Some(id),
+            UiUpdate::Created(id) => {
+                self.snapshot_ready = false;
+                self.current = Some(id);
+            }
             UiUpdate::ComposerPrefill(text) => self.prefill_composer(text, window, cx),
             UiUpdate::StartFailed { text, images, error } => {
-                self.link = error;
+                error_ui::push_error(error, window, cx);
                 if self.current.is_none() {
                     if self.composer.read(cx).value().trim().is_empty() && !text.is_empty() {
                         self.composer.update(cx, |state, cx| state.set_value(&text, window, cx));
@@ -1851,6 +2083,9 @@ impl AppView {
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Skills(skills) => self.skills = skills,
             UiUpdate::McpDocument { project, result } => {
+                if let Err(err) = &result {
+                    error_ui::push_error(err.clone(), window, cx);
+                }
                 if let Some(page) = &mut self.settings
                     && page.mcp.project == project
                 {
@@ -1875,47 +2110,52 @@ impl AppView {
                 }
             }
             UiUpdate::Rules(rules) => self.rules = rules,
-            UiUpdate::RuleSaved(result) => {
-                if let Some(page) = &mut self.settings {
-                    match result {
-                        Ok(()) => {
-                            page.rule_editor = None;
-                            page.error = None;
-                        }
-                        Err(message) => {
-                            if let Some(editor) = &mut page.rule_editor {
-                                editor.saving = false;
-                            }
-                            page.error = Some(message);
-                        }
+            UiUpdate::RuleSaved(result) => match result {
+                Ok(()) => {
+                    if let Some(page) = &mut self.settings {
+                        page.rule_editor = None;
                     }
                 }
-            }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings
+                        && let Some(editor) = &mut page.rule_editor
+                    {
+                        editor.saving = false;
+                    }
+                    error_ui::push_error(message, window, cx);
+                }
+            },
             UiUpdate::LoginLink(origin, result) => {
                 if let Some(page) = &mut self.settings
                     && page.login_link_pending
                     && page.login_link_origin.as_deref() == Some(origin.as_str())
                 {
                     page.login_link_pending = false;
-                    if let Ok(link) = &result {
-                        let link = link.clone();
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_secs(link.expires_in_seconds))
-                                .await;
-                            let _ = this.update(cx, |view, cx| {
-                                if let Some(page) = &mut view.settings
-                                    && page.login_link.as_ref().and_then(|r| r.as_ref().ok()) == Some(&link)
-                                {
-                                    page.login_link = None;
-                                    page.login_link_origin = None;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
+                    match result {
+                        Ok(link) => {
+                            let expires_in = link.expires_in_seconds;
+                            let expiring = link.clone();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(std::time::Duration::from_secs(expires_in)).await;
+                                let _ = this.update(cx, |view, cx| {
+                                    if let Some(page) = &mut view.settings
+                                        && page.login_link.as_ref() == Some(&expiring)
+                                    {
+                                        page.login_link = None;
+                                        page.login_link_origin = None;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                            page.login_link = Some(link);
+                        }
+                        Err(message) => {
+                            page.login_link = None;
+                            page.login_link_origin = None;
+                            error_ui::push_error(message, window, cx);
+                        }
                     }
-                    page.login_link = Some(result);
                 }
             }
             UiUpdate::RemoteAccess(result) => {
@@ -1936,7 +2176,7 @@ impl AppView {
             UiUpdate::Devices(devices) => {
                 self.devices_forbidden = false;
                 if let Some(page) = &mut self.settings
-                    && let Some(Ok(issued)) = &page.device_result
+                    && let Some(issued) = &page.device_result
                     && devices.iter().any(|d| d.id == issued.device.id && d.revoked_at.is_some())
                 {
                     page.device_result = None;
@@ -1950,7 +2190,6 @@ impl AppView {
                 self.owner_password_enabled = None;
                 if let Some(page) = &mut self.settings {
                     page.device_result = None;
-                    page.owner_password_status = None;
                 }
             }
             UiUpdate::AuthMethods(password_enabled) => {
@@ -1961,47 +2200,49 @@ impl AppView {
                     self.owner_password_enabled = Some(enabled);
                     if let Some(page) = &mut self.settings {
                         page.owner_password.update(cx, |state, cx| state.set_value("", window, cx));
-                        let key = if enabled { "settings-password-saved" } else { "settings-password-cleared" };
-                        page.owner_password_status = Some((t(key).to_string(), false));
+                    }
+                    let key = if enabled { "settings-password-saved" } else { "settings-password-cleared" };
+                    error_ui::push_success_toast(t(key), None, window, cx);
+                }
+                Err(message) => {
+                    error_ui::push_error(message, window, cx);
+                }
+            },
+            UiUpdate::DeviceIssued(result) => match result {
+                Ok(issued) => {
+                    if let Some(page) = &mut self.settings {
+                        page.device_label.update(cx, |state, cx| state.set_value("", window, cx));
+                        page.device_result = Some(issued);
                     }
                 }
                 Err(message) => {
-                    if let Some(page) = &mut self.settings {
-                        page.owner_password_status = Some((message, true));
-                    }
+                    error_ui::push_error(message, window, cx);
                 }
             },
-            UiUpdate::DeviceIssued(result) => {
-                if let Some(page) = &mut self.settings {
-                    if result.is_ok() {
-                        page.device_label.update(cx, |state, cx| state.set_value("", window, cx));
+            UiUpdate::PlanChanged(result) => match result {
+                Ok((settings, key)) => {
+                    self.providers = settings;
+                    if let Some(page) = &mut self.settings
+                        && let Some(option) = self.providers.providers.iter().find(|p| p.id == "openai")
+                    {
+                        page.models.openai_auth = if option.plan_account.is_some() {
+                            super::model_settings::OpenAiAuthTab::Plan
+                        } else {
+                            super::model_settings::OpenAiAuthTab::ApiKey
+                        };
                     }
-                    page.device_result = Some(result);
-                }
-            }
-            UiUpdate::PlanChanged(result) => {
-                let (message, is_error) = match result {
-                    Ok((settings, key)) => {
-                        self.providers = settings;
-                        if let Some(page) = &mut self.settings
-                            && let Some(option) = self.providers.providers.iter().find(|p| p.id == "openai")
-                        {
-                            page.models.openai_auth = if option.plan_account.is_some() {
-                                super::model_settings::OpenAiAuthTab::Plan
-                            } else {
-                                super::model_settings::OpenAiAuthTab::ApiKey
-                            };
-                        }
-                        (t(key).to_string(), false)
+                    if let Some(page) = &mut self.settings {
+                        page.models.clear_status();
                     }
-                    Err(message) => (message, true),
-                };
-                if let Some(page) = &mut self.settings {
-                    page.models.set_status(message, is_error);
-                } else {
-                    self.link = message;
+                    error_ui::push_success_toast(t(key), None, window, cx);
                 }
-            }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.models.clear_status();
+                    }
+                    error_ui::push_error(message, window, cx);
+                }
+            },
             UiUpdate::ProviderSettings(settings) => {
                 self.providers = settings;
                 if let Some(page) = &mut self.settings
@@ -2020,8 +2261,9 @@ impl AppView {
                 }
                 Err(message) => {
                     if let Some(page) = &mut self.settings {
-                        page.models.set_status(message, true);
+                        page.models.clear_status();
                     }
+                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::ProviderSaved(result) => match result {
@@ -2034,21 +2276,23 @@ impl AppView {
                         let should_refresh = option.supports_discovery && option.has_key;
                         if let Some(page) = &mut self.settings {
                             page.models.open_provider_detail(&option, window, cx);
-                            page.models.set_status(t("settings-provider-saved").to_string(), false);
+                            page.models.clear_status();
                         }
                         if should_refresh {
                             let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(option.id));
                         }
                     } else if let Some(page) = &mut self.settings {
-                        page.models.set_status(t("settings-provider-saved").to_string(), false);
+                        page.models.clear_status();
                         page.models.api_key.update(cx, |state, cx| state.set_value("", window, cx));
                     }
+                    error_ui::push_success_toast(t("settings-provider-saved"), None, window, cx);
                 }
                 Err(message) => {
                     if let Some(page) = &mut self.settings {
                         page.models.pending_open_provider = None;
-                        page.models.set_status(message, true);
+                        page.models.clear_status();
                     }
+                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::ProviderDeleted(result) => match result {
@@ -2059,12 +2303,13 @@ impl AppView {
                     }
                 }
                 Err(message) => {
-                    if let Some(page) = &mut self.settings {
-                        page.models.set_status(message, true);
-                    }
+                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::SessionDeleted(id) => {
+                self.session_cache.retain(|cached| cached.id != id);
+                self.regenerating_titles.remove(&id);
+                self.server_title_generating.remove(&id);
                 self.tabs.remove(&id);
                 self.sessions.retain(|s| s.id != id);
                 if self.current.as_ref() == Some(&id) {
@@ -2091,6 +2336,8 @@ impl AppView {
                     page.project_tab = super::settings::ProjectDetailTab::General;
                 }
                 self.sessions.retain(|s| s.project_id.as_ref() != Some(&id));
+                self.regenerating_titles.retain(|sid| self.sessions.iter().any(|s| &s.id == sid));
+                self.server_title_generating.retain(|sid| self.sessions.iter().any(|s| &s.id == sid));
                 self.tabs.retain(|sid, _| self.sessions.iter().any(|s| &s.id == sid));
                 if let Some(cur) = &self.current
                     && !self.sessions.iter().any(|s| &s.id == cur)
@@ -2145,32 +2392,31 @@ impl AppView {
             UiUpdate::MemoryAction(result) => match result {
                 Ok(()) => {
                     self.editing_memory = None;
-                    self.memory_error = None;
                 }
-                Err(message) => self.memory_error = Some(message),
+                Err(message) => error_ui::push_error(message, window, cx),
             },
             UiUpdate::ProviderTest(result) => {
                 if let Some(page) = &mut self.settings {
-                    let (msg, is_err) = match result {
-                        Ok(result) if result.ok => (t("settings-provider-connected").to_string(), false),
-                        Ok(result) => (
-                            t_args(
-                                "settings-provider-failed",
-                                &[("message", kith_i18n::FluentValue::from(result.message.as_str()))],
-                            )
-                            .to_string(),
-                            true,
-                        ),
-                        Err(message) => (
-                            t_args(
-                                "settings-provider-failed",
-                                &[("message", kith_i18n::FluentValue::from(message.as_str()))],
-                            )
-                            .to_string(),
-                            true,
-                        ),
-                    };
-                    page.models.set_status(msg, is_err);
+                    page.models.clear_status();
+                }
+                match result {
+                    Ok(result) if result.ok => {
+                        error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
+                    }
+                    Ok(result) => {
+                        let msg = t_args(
+                            "settings-provider-failed",
+                            &[("message", kith_i18n::FluentValue::from(result.message.as_str()))],
+                        );
+                        error_ui::push_error(msg, window, cx);
+                    }
+                    Err(message) => {
+                        let msg = t_args(
+                            "settings-provider-failed",
+                            &[("message", kith_i18n::FluentValue::from(message.as_str()))],
+                        );
+                        error_ui::push_error(msg, window, cx);
+                    }
                 }
             }
             UiUpdate::Config(config) => {
@@ -2186,34 +2432,23 @@ impl AppView {
                     self.refresh_web_search_placeholder(window, cx);
                     if let Some(page) = &mut self.settings {
                         page.search_api_key.update(cx, |state, cx| state.set_value("", window, cx));
-                        let key = if cleared { "settings-web-search-cleared" } else { "settings-web-search-saved" };
-                        page.search_status = Some((t(key).to_string(), false));
                     }
+                    let key = if cleared { "settings-web-search-cleared" } else { "settings-web-search-saved" };
+                    error_ui::push_success_toast(t(key), None, window, cx);
                 }
                 Err(message) => {
-                    if let Some(page) = &mut self.settings {
-                        page.search_status = Some((message, true));
-                    } else {
-                        self.link = message;
-                    }
+                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::ConfigSaved { result, dismiss } => match result {
                 Ok(config) => {
                     self.apply_config(config, window, cx);
-                    if let Some(page) = &mut self.settings {
-                        page.error = None;
-                    }
                     if dismiss {
                         self.settings = None;
                     }
                 }
                 Err(message) => {
-                    if let Some(page) = &mut self.settings {
-                        page.error = Some(message);
-                    } else {
-                        self.link = message;
-                    }
+                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::Sessions(rows) => {
@@ -2222,6 +2457,12 @@ impl AppView {
                 #[cfg(feature = "gpui")]
                 self.notify_status_changes(&rows, window, cx);
                 self.sessions = rows;
+                self.server_title_generating = self
+                    .sessions
+                    .iter()
+                    .filter(|session| session.title_generating)
+                    .map(|session| session.id.clone())
+                    .collect();
                 self.sync_file_tree_from_session();
                 self.refresh_session_context();
             }
@@ -2245,10 +2486,12 @@ impl AppView {
                 if let Some(row) = self.sessions.iter_mut().find(|session| session.id == snap.id) {
                     row.model.clone_from(&snap.model);
                     row.title.clone_from(&snap.title);
+                    row.title_generating = snap.title_generating;
                     row.cwd.clone_from(&snap.cwd);
                     row.permission_mode = snap.permission_mode;
                     row.status.clone_from(&snap.status);
                 }
+                self.set_server_title_generating(&snap.id, snap.title_generating);
                 self.current_usage = snap.usage.clone();
                 self.current_project_usage = snap.project_usage.clone();
                 self.refresh_session_context();
@@ -2267,6 +2510,10 @@ impl AppView {
                 self.queue_editor = None;
                 self.clear_tool_diffs();
                 self.session_loading = None;
+                self.snapshot_ready = true;
+                self.history_loading = false;
+                self.history_failed = false;
+                self.reset_conversation_layout();
                 self.transcript.apply_snapshot(&snap);
                 if self.file_tree.remote {
                     self.approval = None;
@@ -2285,23 +2532,63 @@ impl AppView {
                 self.card_scrolls.clear();
                 self.thinking_ticker = None;
                 self.resolved_prompts_open.clear();
-                self.thinking_secs.clear();
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
+            }
+            UiUpdate::HistoryPage { session, cursor, result } => {
+                if self.current.as_ref() != Some(&session)
+                    || self.transcript.history_cursor.as_ref() != Some(&cursor)
+                    || !self.snapshot_ready
+                    || !self.history_loading
+                {
+                    return;
+                }
+                self.history_loading = false;
+                match result {
+                    Ok(page) => {
+                        let added = page.messages.len();
+                        self.chat_scroll.pause_following_tail();
+                        self.stick_bottom = false;
+                        self.transcript.prepend_history(page);
+                        self.thinking_open =
+                            self.thinking_open.drain().map(|index| index.saturating_add(added)).collect();
+                        if let Some(target) = self.pending_history_jump {
+                            let base = self.transcript.history_cursor.as_ref().map_or(0, |c| c.before);
+                            if target < base && self.transcript.history_cursor.is_some() {
+                                self.request_history(Some(target), window, cx);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.pending_history_jump.take();
+                        error_ui::push_error(error, window, cx);
+                        self.history_failed = true;
+                    }
+                }
             }
             UiUpdate::Event(env) => {
                 if self.current.as_ref() != Some(&env.session_id) {
                     return;
+                }
+                if let kith_protocol::event::AgentEvent::Error { message } = &env.event {
+                    error_ui::push_titled_error(t("notification-turn-error"), message.clone(), window, cx);
                 }
                 if let kith_protocol::event::AgentEvent::SessionTitleUpdated { title } = &env.event
                     && let Some(row) = self.sessions.iter_mut().find(|row| row.id == env.session_id)
                 {
                     row.title = Some(title.clone());
                 }
+                if let kith_protocol::event::AgentEvent::SessionTitleGenerating { generating } = &env.event {
+                    self.set_server_title_generating(&env.session_id, *generating);
+                }
                 if matches!(env.event, kith_protocol::event::AgentEvent::TurnStarted { .. }) {
                     self.thinking_ticker = None;
                 }
                 self.transcript.apply_event(&env);
+                if env.event.is_durable() {
+                    self.conversation_inputs = None;
+                    self.chat_scroll.remeasure();
+                }
                 if matches!(env.event, kith_protocol::event::AgentEvent::TurnFilesReady { .. }) {
                     self.refresh_turn_files();
                 }
@@ -2355,12 +2642,7 @@ impl AppView {
                     if thought {
                         self.thinking_ticker = None;
                     }
-                    if let Some(ms) = self.run_status.last_thinking_ms.take()
-                        && thought
-                    {
-                        let index = self.transcript.messages.len().saturating_sub(1);
-                        self.thinking_secs.insert(index, ms / 1000);
-                    }
+                    self.run_status.last_thinking_ms = None;
                     self.thinking_open.remove(&usize::MAX);
                 }
                 if let kith_protocol::event::AgentEvent::ItemStarted {
@@ -2387,12 +2669,22 @@ impl AppView {
             }
             UiUpdate::ArchivedSessions(rows) => self.archived_sessions = rows,
             UiUpdate::CompactStarted(session) => self.begin_session_compact(&session, cx),
+            UiUpdate::TitleRegenerated { session, result } => {
+                self.regenerating_titles.remove(&session);
+                if let Err(error) = result {
+                    error_ui::push_error(error, window, cx);
+                }
+            }
             UiUpdate::CompactFinished { session, result } => {
                 let reload =
                     self.current.as_ref() == Some(&session) && matches!(&result, Ok(outcome) if outcome.compacted);
-                self.apply_compact_finished(session.clone(), result);
+                if matches!(&result, Ok(outcome) if outcome.compacted) {
+                    self.session_cache.retain(|cached| cached.id != session);
+                }
+                self.apply_compact_finished(session.clone(), result, window, cx);
                 if reload {
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id: session, epoch: self.epoch });
+                    self.snapshot_ready = false;
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id: session, epoch: self.epoch, after: None });
                 }
             }
             #[cfg(feature = "gpui")]
@@ -2408,20 +2700,31 @@ impl AppView {
                 self.web_services.clear();
             }
             #[cfg(not(feature = "gpui"))]
-            UiUpdate::ServiceSaved(result) => match result {
-                Ok(saved) => {
-                    self.web_service_status.insert(saved.id.clone(), super::connection::ServiceStatus::Connected);
-                    self.edit_service(None, window, cx);
-                    if let Some(page) = self.settings.as_mut() {
-                        page.connection.message = t("settings-provider-connected").to_string();
+            UiUpdate::ServiceSaved { revision, result } => {
+                match result {
+                    Ok(saved) => {
+                        if self.web_active_service.as_deref() == Some(saved.id.as_str()) {
+                            self.clear_session_cache();
+                        }
+                        self.web_service_status.insert(saved.id.clone(), super::connection::ServiceStatus::Connected);
+                        if self.settings.as_ref().is_some_and(|page| {
+                            page.connection.revision == revision && page.connection.dialog.is_some()
+                        }) {
+                            self.close_service_dialog(window, cx);
+                            error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(page) = self.settings.as_mut()
+                            && page.connection.revision == revision
+                            && page.connection.dialog.is_some()
+                        {
+                            page.connection.busy = false;
+                            error_ui::push_error(error, window, cx);
+                        }
                     }
                 }
-                Err(error) => {
-                    if let Some(page) = self.settings.as_mut() {
-                        page.connection.message = error;
-                    }
-                }
-            },
+            }
             #[cfg(not(feature = "gpui"))]
             UiUpdate::ServiceDeleted(result) => match result {
                 Ok(id) => {
@@ -2433,28 +2736,50 @@ impl AppView {
                         .as_ref()
                         .is_some_and(|page| page.connection.editing.as_deref() == Some(id.as_str()))
                     {
-                        self.edit_service(None, window, cx);
+                        self.close_service_dialog(window, cx);
                     }
                 }
                 Err(error) => {
-                    if let Some(page) = self.settings.as_mut() {
-                        page.connection.message = error;
-                    }
+                    error_ui::push_error(error, window, cx);
                 }
             },
             #[cfg(not(feature = "gpui"))]
             UiUpdate::ServiceTested { key, result } => {
-                if key == "__form__" {
-                    if let Some(page) = self.settings.as_mut() {
-                        page.connection.message = match result {
-                            Ok(()) => t("settings-provider-connected").to_string(),
-                            Err(err) => err,
-                        };
+                if let Some(revision) = key.strip_prefix("__form__").and_then(|v| v.parse::<u64>().ok()) {
+                    if let Some(page) = self.settings.as_mut()
+                        && page.connection.revision == revision
+                        && page.connection.dialog.is_some()
+                    {
+                        page.connection.busy = false;
+                        match result {
+                            Ok(()) => {
+                                error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
+                            }
+                            Err(err) => {
+                                error_ui::push_error(err, window, cx);
+                            }
+                        }
                     }
                 } else {
+                    let label = self
+                        .web_services
+                        .iter()
+                        .find(|s| s.id == key)
+                        .map_or_else(|| self.web_local_service_label(), |s| s.label());
                     let status = match result {
-                        Ok(()) => super::connection::ServiceStatus::Connected,
-                        Err(err) => super::connection::ServiceStatus::Failed(err),
+                        Ok(()) => {
+                            error_ui::push_success_toast(t("server-test-success"), Some(label.into()), window, cx);
+                            super::connection::ServiceStatus::Connected
+                        }
+                        Err(err) => {
+                            error_ui::push_titled_error(
+                                format!("{}: {label}", t("server-test-failed")),
+                                err.clone(),
+                                window,
+                                cx,
+                            );
+                            super::connection::ServiceStatus::Failed(err)
+                        }
                     };
                     self.web_service_status.insert(key, status);
                 }

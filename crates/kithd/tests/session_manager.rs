@@ -38,7 +38,7 @@ impl TestEnv {
     }
 
     fn manager(&self, provider: Arc<dyn Provider>) -> SessionManager {
-        let mut cfg = SessionManagerConfig::new(provider);
+        let mut cfg = SessionManagerConfig::new(provider).without_model_titles();
         cfg.default_cwd = self.work_dir.clone();
         cfg.data_layout = Some(kith_store::layout::DataLayout::new(self._tmp.path()));
         SessionManager::new(self.store.clone(), cfg)
@@ -286,7 +286,8 @@ async fn slow_subscriber_receives_resync_required() {
         (0..20).map(|i| Ok(ProviderEvent::TextDelta(format!("chunk-{i} ")))).collect();
     stream_events.push(Ok(ProviderEvent::Done(ProviderStop::EndTurn)));
 
-    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![FakeOutcome::Stream(stream_events)])));
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![FakeOutcome::Stream(stream_events)])))
+        .without_model_titles();
     cfg.default_cwd = env.work_dir.clone();
     cfg.event_channel_capacity = 2;
     let mgr = SessionManager::new(env.store.clone(), cfg);
@@ -705,7 +706,8 @@ async fn thinking_is_resolved_again_for_each_turn() {
         FakeOutcome::text("second"),
         FakeOutcome::text("third"),
     ]));
-    let mut config = SessionManagerConfig::with_providers(ProviderRegistry::single(provider.clone(), model));
+    let mut config =
+        SessionManagerConfig::with_providers(ProviderRegistry::single(provider.clone(), model)).without_model_titles();
     config.default_cwd = env.work_dir.clone();
     config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
     let manager = SessionManager::new(env.store.clone(), config);
@@ -761,7 +763,7 @@ async fn auto_classifier_uses_configured_provider_or_session_model() {
         let main = Arc::new(FakeProvider::new(main_script));
         let cheap = Arc::new(FakeProvider::new(vec![FakeOutcome::text("ALLOW")]));
         let registry = ProviderRegistry::single(main.clone(), "main-model").with_provider("cheap", cheap.clone());
-        let mut config = SessionManagerConfig::with_providers(registry);
+        let mut config = SessionManagerConfig::with_providers(registry).without_model_titles();
         config.default_cwd = env.work_dir.clone();
         config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
         let manager = SessionManager::new(env.store.clone(), config);
@@ -806,7 +808,7 @@ async fn auto_classifier_tracks_settings_and_model_switches_in_one_session() {
     let registry = ProviderRegistry::single(main.clone(), "main-model")
         .with_provider("cheap", reviewer.clone())
         .with_provider("other", other.clone());
-    let mut config = SessionManagerConfig::with_providers(registry);
+    let mut config = SessionManagerConfig::with_providers(registry).without_model_titles();
     config.default_cwd = env.work_dir.clone();
     config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
     let manager = SessionManager::new(env.store.clone(), config);
@@ -932,7 +934,7 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
 
     let registry =
         ProviderRegistry::single(main_provider.clone(), "main-1").with_provider("cheap", cheap_provider.clone());
-    let mut cfg = SessionManagerConfig::with_providers(registry);
+    let mut cfg = SessionManagerConfig::with_providers(registry).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.compaction_policy = CompactionPolicy { keep_recent_tokens: 20, ..CompactionPolicy::default() };
     let mgr = SessionManager::new(store.clone(), cfg);

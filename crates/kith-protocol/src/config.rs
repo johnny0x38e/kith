@@ -27,8 +27,7 @@ pub struct ModelPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(with = "crate::provider::identity")]
     pub compaction_model: Option<String>,
-    /// Optional cheap `provider/model` used to title new sessions. Titles fall back to the first
-    /// user sentence when unset.
+    /// Optional `provider/model` used for session titles. `None` = use the active session model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(with = "crate::provider::identity")]
     pub title_model: Option<String>,

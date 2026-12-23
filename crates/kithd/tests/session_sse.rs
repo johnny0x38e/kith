@@ -147,7 +147,7 @@ impl SseTestEnv {
         let store = Store::open_in_memory().unwrap();
         let handle = StoreHandle::spawn(store).unwrap();
 
-        let mut cfg = SessionManagerConfig::new(provider);
+        let mut cfg = SessionManagerConfig::new(provider).without_model_titles();
         cfg.default_cwd = tmp.path().to_path_buf();
         cfg.event_channel_capacity = capacity;
         let sessions = SessionManager::new(handle, cfg);

@@ -112,15 +112,6 @@ case "$platform" in
         ;;
 esac
 
-expected_bindgen=$(awk -F'"' '/^name = "wasm-bindgen"$/ { found = 1; next } found && /^version = / { print $2; exit }' Cargo.lock)
-if ! command -v wasm-bindgen >/dev/null 2>&1; then
-    die "wasm-bindgen not found; install with: cargo install wasm-bindgen-cli --version ${expected_bindgen:-0.2.130} --locked"
-fi
-actual_bindgen=$(wasm-bindgen --version 2>/dev/null | awk '{ print $2 }')
-if [[ -n $expected_bindgen && $actual_bindgen != "$expected_bindgen" ]]; then
-    die "wasm-bindgen-cli $expected_bindgen required (found ${actual_bindgen:-unknown}); install with: cargo install wasm-bindgen-cli --version $expected_bindgen --locked"
-fi
-
 version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
 [[ -n $version ]] || die "could not read workspace version from Cargo.toml"
 
@@ -129,11 +120,7 @@ export CARGO_PROFILE_RELEASE_STRIP=debuginfo
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 
 echo "==> Building Web assets"
-mkdir -p crates/kith-web/www/assets
-cp assets/icons/flying.svg assets/icons/perched.svg crates/kith-web/www/assets/
-cargo build --release --locked -p kith-web --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
-cargo run --release --locked -p kith-core --example precompress -- crates/kith-web/www/pkg
+bash packaging/build-web.sh --locked
 
 target_dir=target/release
 target_triple=

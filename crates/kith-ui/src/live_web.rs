@@ -7,7 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 
 /// How often the session list is refreshed for sidebar status badges, in milliseconds.
 const STATUS_POLL_MS: u32 = 3000;
-use kith_client::{ClientError, CompactResult, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
+use kith_client::{ClientError, CompactResult, Endpoint, FetchSse, SessionResume, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::config::{Config, SaveWebSearchRequest, WebSearchSettings};
@@ -116,6 +116,12 @@ pub(super) enum UiCmd {
     Open {
         id: SessionId,
         epoch: u64,
+        after: Option<SessionResume>,
+    },
+    LoadHistory {
+        session: SessionId,
+        cursor: kith_protocol::history::HistoryCursor,
+        from: Option<usize>,
     },
     Resolve {
         session: SessionId,
@@ -169,6 +175,7 @@ pub(super) enum UiCmd {
         id: SessionId,
         title: String,
     },
+    RegenerateSessionTitle(SessionId),
     ArchiveSession {
         id: SessionId,
         archived: bool,
@@ -206,6 +213,7 @@ pub(super) enum UiCmd {
     SaveService {
         id: Option<String>,
         request: kith_protocol::services::SaveServiceRequest,
+        revision: u64,
     },
     DeleteService(String),
     TestService {
@@ -272,6 +280,7 @@ pub(super) enum UiUpdate {
         result: Result<String, String>,
     },
     Link(String),
+    Error(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     Config(Config),
@@ -315,9 +324,18 @@ pub(super) enum UiUpdate {
     SessionLoading(SessionId),
     /// The snapshot request gave up after its retries.
     SessionLoadFailed(SessionId),
-    Snapshot(SessionSnapshot),
+    Snapshot(Box<SessionSnapshot>),
+    HistoryPage {
+        session: SessionId,
+        cursor: kith_protocol::history::HistoryCursor,
+        result: Result<kith_protocol::history::HistoryPage, String>,
+    },
     Event(EventEnvelope),
     CompactStarted(SessionId),
+    TitleRegenerated {
+        session: SessionId,
+        result: Result<(), String>,
+    },
     CompactFinished {
         session: SessionId,
         result: Result<CompactResult, String>,
@@ -325,7 +343,10 @@ pub(super) enum UiUpdate {
     ArchivedSessions(Vec<SessionSummary>),
     Services(Vec<kith_protocol::services::SavedServiceSummary>),
     ServicesForbidden,
-    ServiceSaved(Result<kith_protocol::services::SavedServiceSummary, String>),
+    ServiceSaved {
+        revision: u64,
+        result: Result<kith_protocol::services::SavedServiceSummary, String>,
+    },
     ServiceDeleted(Result<String, String>),
     ServiceTested {
         key: String,
@@ -354,7 +375,7 @@ fn report_error(out: &LinkOut, error: ClientError) {
     if matches!(error, ClientError::Unauthorized) {
         reload_login();
     } else {
-        out.send(UiUpdate::Link(super::i18n::localize_client_error(&error)));
+        out.send(UiUpdate::Error(super::i18n::localize_client_error(&error)));
     }
 }
 
@@ -440,38 +461,37 @@ async fn connect(client: &FetchSse, out: &LinkOut) -> Result<Option<SessionId>, 
     Ok(None)
 }
 
-/// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
+/// Returns the snapshot's last durable event sequence.
 ///
 /// A slow or flaky connection retries with an exponential backoff while the UI shows a loading
 /// state, so a 5G link that drops the first request still opens the session (K-260).
-async fn open_and_publish(client: &FetchSse, id: &SessionId, out: &LinkOut) -> Option<u64> {
+async fn open_and_publish(client: &FetchSse, id: &SessionId, out: &LinkOut) -> Result<SessionResume, ClientError> {
     out.send(UiUpdate::SessionLoading(id.clone()));
     let policy = kith_client::RetryPolicy::default();
     let loaded = kith_client::retry_async(
         policy,
-        || async { client.get_session(id).await },
+        || async { client.get_session_tail(id).await },
         |ms| TimeoutFuture::new(ms.min(u64::from(u32::MAX)) as u32),
     )
     .await;
     match loaded {
         Ok(snap) => {
-            let seq = snap.last_event_seq;
-            out.send(UiUpdate::Snapshot(snap));
+            let resume = snap.resume_cursor();
+            out.send(UiUpdate::Snapshot(Box::new(snap)));
             publish_queue(client, id, out).await;
             publish_extensions(client, id, out).await;
-            Some(seq)
+            Ok(resume)
         }
         Err(err) => {
             out.send(UiUpdate::SessionLoadFailed(id.clone()));
-            report_error(out, err);
-            None
+            Err(err)
         }
     }
 }
 
 enum CmdEffect {
     Stay,
-    Reopen,
+    Reopen(Option<SessionResume>),
     SwitchService(Option<String>),
 }
 
@@ -503,6 +523,18 @@ async fn apply_cmd(
     cmd: UiCmd,
 ) -> CmdEffect {
     match cmd {
+        UiCmd::LoadHistory { session, cursor, from } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = client
+                    .get_history(&session, &cursor, from)
+                    .await
+                    .map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::HistoryPage { session, cursor, result });
+            });
+            CmdEffect::Stay
+        }
         UiCmd::Browse(req, tool) => {
             let client = client.clone();
             let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
@@ -531,7 +563,7 @@ async fn apply_cmd(
             publish_services(local_client, out).await;
             CmdEffect::Stay
         }
-        UiCmd::SaveService { id, request } => {
+        UiCmd::SaveService { id, request, revision } => {
             let test_req = kith_protocol::services::TestServiceRequest {
                 id: id.clone(),
                 url: request.url.clone(),
@@ -540,13 +572,16 @@ async fn apply_cmd(
             match local_client.test_service(&test_req).await {
                 Ok(test) if !test.ok => {
                     let msg = test.error.unwrap_or_else(|| super::i18n::t("server-invalid").to_string());
-                    out.send(UiUpdate::ServiceSaved(Err(msg)));
+                    out.send(UiUpdate::ServiceSaved { revision, result: Err(msg) });
                 }
                 Err(err) => {
                     if matches!(err, ClientError::Unauthorized) {
                         reload_login();
                     }
-                    out.send(UiUpdate::ServiceSaved(Err(super::i18n::localize_client_error(&err))));
+                    out.send(UiUpdate::ServiceSaved {
+                        revision,
+                        result: Err(super::i18n::localize_client_error(&err)),
+                    });
                 }
                 Ok(_) => {
                     let saved = match id {
@@ -556,13 +591,16 @@ async fn apply_cmd(
                     match saved {
                         Ok(summary) => {
                             publish_services(local_client, out).await;
-                            out.send(UiUpdate::ServiceSaved(Ok(summary)));
+                            out.send(UiUpdate::ServiceSaved { revision, result: Ok(summary) });
                         }
                         Err(err) => {
                             if matches!(err, ClientError::Unauthorized) {
                                 reload_login();
                             }
-                            out.send(UiUpdate::ServiceSaved(Err(super::i18n::localize_client_error(&err))));
+                            out.send(UiUpdate::ServiceSaved {
+                                revision,
+                                result: Err(super::i18n::localize_client_error(&err)),
+                            });
                         }
                     }
                 }
@@ -886,7 +924,7 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
         UiCmd::ResolveMemoryProposal { session, id, accepted } => {
             let result = client.resolve_memory_proposal(&session, &id, accepted).await;
@@ -894,7 +932,7 @@ async fn apply_cmd(
             if matches!(result, Err(ClientError::Unauthorized)) {
                 reload_login();
             }
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
         UiCmd::AnswerQuestion { session, id, answer } => {
             let result = client.answer_question(&session, &id, answer).await;
@@ -906,7 +944,7 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
         UiCmd::CancelQuestion { session, id } => {
             let result = client.interrupt(&session).await.map(|_| ());
@@ -918,12 +956,21 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
-        UiCmd::Open { id, epoch } => {
+        UiCmd::Open { id, epoch, after } => {
             out.epoch = epoch;
+            if after.is_some() {
+                let client = client.clone();
+                let id = id.clone();
+                let reply = LinkOut { tx: out.tx.clone(), epoch };
+                wasm_bindgen_futures::spawn_local(async move {
+                    publish_queue(&client, &id, &reply).await;
+                    publish_extensions(&client, &id, &reply).await;
+                });
+            }
             *current = Some(id);
-            CmdEffect::Reopen
+            CmdEffect::Reopen(after)
         }
         UiCmd::SaveRules(id, inputs) => {
             let mut edited = id.as_ref();
@@ -1075,10 +1122,10 @@ async fn apply_cmd(
             match client.select_model(&id, &provider, &model).await {
                 Ok(()) => {
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        report_error(out, err);
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
         }
@@ -1089,8 +1136,31 @@ async fn apply_cmd(
                         report_error(out, err);
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => report_error(out, err),
             }
+            CmdEffect::Stay
+        }
+        UiCmd::RegenerateSessionTitle(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                match client.regenerate_session_title(&id).await {
+                    Ok(()) => {
+                        let _ = publish_sessions(&client, &reply).await;
+                        reply.send(UiUpdate::TitleRegenerated { session: id, result: Ok(()) });
+                    }
+                    Err(err) => {
+                        if matches!(err, ClientError::Unauthorized) {
+                            reload_login();
+                        } else {
+                            reply.send(UiUpdate::TitleRegenerated {
+                                session: id,
+                                result: Err(super::i18n::localize_client_error(&err)),
+                            });
+                        }
+                    }
+                }
+            });
             CmdEffect::Stay
         }
         UiCmd::ArchiveSession { id, archived } => {
@@ -1100,7 +1170,7 @@ async fn apply_cmd(
                         report_error(out, err);
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
         }
@@ -1139,13 +1209,10 @@ async fn apply_cmd(
                         out.send(UiUpdate::ComposerPrefill(prompt));
                     }
                     *current = Some(forked.id);
-                    CmdEffect::Reopen
+                    CmdEffect::Reopen(None)
                 }
                 Err(err) => {
-                    if matches!(err, ClientError::Unauthorized) {
-                        reload_login();
-                    }
-                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    report_error(out, err);
                     CmdEffect::Stay
                 }
             }
@@ -1176,9 +1243,9 @@ async fn apply_cmd(
             out.epoch = epoch;
             *current = None;
             if let Err(err) = publish_sessions(client, out).await {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
             }
-            CmdEffect::Reopen
+            CmdEffect::Reopen(None)
         }
         UiCmd::AddProject(path) => {
             match client.add_project(&path).await {
@@ -1210,17 +1277,17 @@ async fn apply_cmd(
                         out.send(UiUpdate::Sessions(sessions));
                         out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::ProjectDeleted(id));
-                        if active_removed { CmdEffect::Reopen } else { CmdEffect::Stay }
+                        if active_removed { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
                     }
                     Err(err) => {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        report_error(out, err);
                         out.send(UiUpdate::ProjectDeleted(id));
                         CmdEffect::Stay
                     }
                 }
             }
             Err(err) => {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                report_error(out, err);
                 CmdEffect::Stay
             }
         },
@@ -1234,7 +1301,7 @@ async fn apply_cmd(
                     publish_archived(client, out).await;
                     out.send(UiUpdate::SessionDeleted(id));
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
         }
@@ -1248,16 +1315,16 @@ async fn apply_cmd(
                         publish_archived(client, out).await;
                         out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::SessionDeleted(id));
-                        CmdEffect::Reopen
+                        CmdEffect::Reopen(None)
                     }
                     Err(err) => {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        report_error(out, err);
                         CmdEffect::Stay
                     }
                 }
             }
             Err(err) => {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                report_error(out, err);
                 CmdEffect::Stay
             }
         },
@@ -1356,7 +1423,7 @@ async fn apply_cmd(
                         report_error(out, err);
                     }
                     *current = Some(id);
-                    CmdEffect::Reopen
+                    CmdEffect::Reopen(None)
                 }
                 Err(err) => {
                     let message = super::i18n::localize_client_error(&err);
@@ -1379,8 +1446,7 @@ async fn follow(
     mut current: Option<SessionId>,
     wake_rx: &mut UnboundedReceiver<()>,
 ) -> FollowOutcome {
-    let mut after = 0;
-    let mut reopen = true;
+    let mut cursor = None;
     loop {
         let Some(active) = current.clone() else {
             let mut status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
@@ -1389,10 +1455,7 @@ async fn follow(
                     cmd = cmds.next().fuse() => {
                         let Some(cmd) = cmd else { return FollowOutcome::Exit };
                         match apply_cmd(client, local_client, out, &mut current, cmd).await {
-                            CmdEffect::Reopen => {
-                                after = 0;
-                                reopen = true;
-                            }
+                            CmdEffect::Reopen(after) => cursor = after,
                             CmdEffect::SwitchService(next) => return FollowOutcome::SwitchService(next),
                             CmdEffect::Stay => {}
                         }
@@ -1415,11 +1478,19 @@ async fn follow(
             }
             continue;
         };
-        if reopen {
-            after = open_and_publish(client, &active, out).await.unwrap_or(after);
-            reopen = false;
-        }
-        let mut stream = match client.subscribe(&active, Some(after)).await {
+        let opened = match cursor.take() {
+            Some(after) => Ok(after),
+            None => open_and_publish(client, &active, out).await,
+        };
+        let subscribed_stream = match opened {
+            Ok(after) => {
+                let result = client.subscribe_from(&active, &after).await;
+                cursor = Some(after);
+                result
+            }
+            Err(err) => Err(err),
+        };
+        let mut stream = match subscribed_stream {
             Ok(stream) => {
                 out.send(UiUpdate::Link(String::new()));
                 stream
@@ -1434,8 +1505,7 @@ async fn follow(
                     current = None;
                 }
                 out.send(UiUpdate::SessionDeleted(active));
-                after = 0;
-                reopen = true;
+                cursor = None;
                 continue;
             }
             Err(err) => {
@@ -1445,19 +1515,12 @@ async fn follow(
                     cmd = cmds.next().fuse() => {
                         let Some(cmd) = cmd else { return FollowOutcome::Exit };
                         match apply_cmd(client, local_client, out, &mut current, cmd).await {
-                            CmdEffect::Reopen => {
-                                after = 0;
-                                reopen = true;
-                            }
+                            CmdEffect::Reopen(after) => cursor = after,
                             CmdEffect::SwitchService(next) => return FollowOutcome::SwitchService(next),
                             CmdEffect::Stay => {}
                         }
                     }
-                    _ = wait => {
-                        if let Some(seq) = open_and_publish(client, &active, out).await {
-                            after = seq;
-                        }
-                    }
+                    _ = wait => {}
                     () = wake::next(wake_rx).fuse() => {}
                 }
                 continue;
@@ -1491,7 +1554,10 @@ async fn follow(
                 cmd = cmds.next().fuse() => {
                     let Some(cmd) = cmd else { abort.abort(); return FollowOutcome::Exit; };
                     match apply_cmd(client, local_client, out, &mut current, cmd).await {
-                        CmdEffect::Reopen => break,
+                        CmdEffect::Reopen(after) => {
+                            cursor = after;
+                            break;
+                        }
                         CmdEffect::SwitchService(next) => {
                             abort.abort();
                             return FollowOutcome::SwitchService(next);
@@ -1500,15 +1566,22 @@ async fn follow(
                     }
                 }
                 () = wake::next(wake_rx).fuse() => {
-                    // The page came back to the foreground or online: the stream may be dead
-                    // without having reported an error, so drop it and resync from the snapshot.
+                    // A foreground or online transition may leave a dead stream without an error.
                     let _ = publish_sessions(client, out).await;
                     break;
                 }
                 ev = ev_rx.next().fuse() => {
                     match ev {
                         Some(Ok(env)) => {
-                            if env.seq > 0 { after = env.seq; }
+                            if env.event.is_durable() && env.seq > 0 && let Some(resume) = &mut cursor {
+                                resume.seq = env.seq;
+                            }
+                            if matches!(env.event, kith_protocol::event::AgentEvent::ItemCompleted {
+                                item: kith_protocol::event::ItemDone::Compaction { .. }, ..
+                            }) {
+                                cursor = None;
+                                break;
+                            }
                             if let kith_protocol::event::AgentEvent::ItemCompleted {
                                 item: kith_protocol::event::ItemDone::Message { message, .. }, ..
                             } = &env.event && message.role == kith_protocol::message::Role::User && !message.text().is_empty() {
@@ -1516,7 +1589,11 @@ async fn follow(
                             }
                             out.send(UiUpdate::Event(env));
                         }
-                        Some(Err(ClientError::ResyncRequired { .. })) | None => break,
+                        Some(Err(ClientError::ResyncRequired { .. })) => {
+                            cursor = None;
+                            break;
+                        }
+                        None => break,
                         Some(Err(err)) => {
                             report_error(out, err);
                             TimeoutFuture::new(1000).await;
@@ -1527,10 +1604,6 @@ async fn follow(
             }
         }
         abort.abort();
-        if current.as_ref() != Some(&subscribed) {
-            after = 0;
-        }
-        reopen = true;
     }
 }
 

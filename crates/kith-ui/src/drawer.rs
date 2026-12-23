@@ -227,6 +227,9 @@ impl AppView {
                     move |_, _, cx| {
                         let _ = last_turn_view.update(cx, |this, cx| {
                             this.turn_baseline = true;
+                            if this.turn_files.is_none() {
+                                this.refresh_turn_files();
+                            }
                             cx.notify();
                         });
                     },
@@ -333,12 +336,39 @@ impl AppView {
             .pt(px(tokens::SPACE_1))
             .pb(px(tokens::SPACE_3));
         match &self.turn_files {
-            None => panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-loading"))),
+            None if self.current.is_none() => {
+                panel = panel.child(
+                    div().id("turn-changes-none").test_support().px_1().text_ui_small().child(t("drawer-turn-none")),
+                );
+            }
+            None => {
+                panel = panel.child(
+                    div()
+                        .id("turn-changes-loading")
+                        .test_support()
+                        .px_1()
+                        .text_ui_small()
+                        .child(t("drawer-turn-loading")),
+                );
+            }
             Some(Err(_)) => {
-                panel = panel.child(div().px_1().text_ui_small().text_color(theme.danger).child(t("drawer-turn-error")))
+                panel = panel.child(div().px_1().child(super::error_ui::error_inline_note(
+                    "drawer-turn-error",
+                    t("drawer-turn-error"),
+                    &theme,
+                )))
             }
             Some(Ok(turns)) => match turns.last() {
-                None => panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-none"))),
+                None => {
+                    panel = panel.child(
+                        div()
+                            .id("turn-changes-none")
+                            .test_support()
+                            .px_1()
+                            .text_ui_small()
+                            .child(t("drawer-turn-none")),
+                    );
+                }
                 Some(turn) if !turn.complete => {
                     panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-incomplete")))
                 }
@@ -988,6 +1018,7 @@ mod tests {
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("coding")),
             title: Some(id.into()),
+            title_generating: false,
             archived_at: None,
             cwd: Some(cwd.display().to_string()),
             model: None,
@@ -1724,12 +1755,18 @@ mod tests {
             id: SessionId::new("s1"),
             project_id: Some(ProjectId::new("coding")),
             title: None,
+            title_generating: false,
             cwd: Some(repo.path().display().to_string()),
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![
                 Message::assistant(vec![ContentBlock::ToolUse {
                     id: call.clone(),
@@ -1753,9 +1790,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot.clone()))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot.clone())))).unwrap();
         cx.run_until_parked();
 
         cx.update(|window, cx| {
@@ -1773,7 +1811,7 @@ mod tests {
         });
 
         // A reconnect replays the snapshot; the excerpt can still be expanded from history.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -2006,6 +2044,57 @@ mod tests {
             window.render_frame(cx);
             let names: Vec<_> = app.read(cx).file_tree.rows().iter().map(|r| r.name.clone()).collect();
             assert_eq!(names, vec!["notes.md", "report.md", "slides.md"]);
+        });
+    }
+
+    #[gpui::test]
+    fn draft_session_last_turn_shows_no_completed_turns_instead_of_loading(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.current = None;
+                view.drawer_open = true;
+                view.drawer_tab = super::CHANGES;
+                view.turn_baseline = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("turn-changes-none").is_some());
+            assert!(window.try_find("turn-changes-loading").is_none());
+        });
+
+        let sid = SessionId::new("s-empty");
+        tx.unbounded_send((0, UiUpdate::Created(sid.clone()))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.drawer_open = true;
+                view.drawer_tab = super::CHANGES;
+                view.turn_baseline = true;
+                view.turn_files = None;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("turn-changes-loading").is_some());
+            assert!(window.try_find("turn-changes-none").is_none());
+
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::TurnFiles(sid, Ok(vec![])), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("turn-changes-none").is_some());
+            assert!(window.try_find("turn-changes-loading").is_none());
         });
     }
 }

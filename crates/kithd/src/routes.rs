@@ -48,6 +48,7 @@ pub struct AppState {
     pub sessions: SessionManager,
     pub remote: std::sync::Arc<std::sync::OnceLock<crate::listen::RemoteAccess>>,
     mcp_write: std::sync::Arc<tokio::sync::Mutex<()>>,
+    generation: String,
 }
 
 impl AppState {
@@ -57,6 +58,7 @@ impl AppState {
             login: Default::default(),
             remote: std::sync::Arc::new(std::sync::OnceLock::new()),
             mcp_write: Default::default(),
+            generation: uuid::Uuid::new_v4().to_string(),
         }
     }
 }
@@ -228,6 +230,8 @@ pub struct SessionSummary {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_generating: bool,
     pub archived_at: Option<i64>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
@@ -263,6 +267,7 @@ pub struct ListRulesResponse {
 pub struct EventsQuery {
     #[serde(default)]
     pub after_seq: Option<u64>,
+    pub generation: Option<String>,
 }
 
 /// Response body for `GET /v1/plugins`.
@@ -361,6 +366,9 @@ impl IntoResponse for ApiError {
                 SessionError::Store(StoreError::Conflict(_)) | SessionError::Conflict(_) | SessionError::Busy(_) => {
                     (StatusCode::CONFLICT, ErrorPayload::new(ErrorCode::Conflict, err.to_string()))
                 }
+                SessionError::Provider(_) => {
+                    (StatusCode::BAD_GATEWAY, ErrorPayload::new(ErrorCode::Unknown, err.to_string()))
+                }
                 other => {
                     tracing::error!(%other, "internal session error");
                     (
@@ -410,6 +418,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
+        .route("/v1/sessions/{id}/history", get(session_history))
+        .route("/v1/sessions/{id}/regenerate-title", post(regenerate_session_title))
         .route("/v1/sessions/{id}/messages", post(send_message).layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES)))
         .route("/v1/sessions/{id}/queue", get(list_queued))
         .route("/v1/sessions/{id}/queue/{row}", patch(update_queued))
@@ -923,35 +933,75 @@ async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn regenerate_session_title(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.sessions.regenerate_title(&SessionId::new(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
     let limit = query.limit.unwrap_or(50);
     let metas = state.sessions.list_sessions_with_archived(query.project_id, query.include_archived, limit).await?;
+    let generating = state.sessions.generating_title_sessions();
     let sessions = metas
         .into_iter()
-        .map(|m| SessionSummary {
-            id: m.id,
-            project_id: m.project_id,
-            title: m.title,
-            archived_at: m.archived_at,
-            cwd: m.cwd,
-            model: m.model,
-            permission_mode: m.permission_mode,
-            status: m.status,
-            last_event_seq: m.last_event_seq,
-            created_at: m.created_at,
-            updated_at: m.updated_at,
+        .map(|m| {
+            let title_generating = generating.contains(&m.id);
+            SessionSummary {
+                id: m.id,
+                project_id: m.project_id,
+                title: m.title,
+                title_generating,
+                archived_at: m.archived_at,
+                cwd: m.cwd,
+                model: m.model,
+                permission_mode: m.permission_mode,
+                status: m.status,
+                last_event_seq: m.last_event_seq,
+                created_at: m.created_at,
+                updated_at: m.updated_at,
+            }
         })
         .collect();
     let running_sessions = state.sessions.running_session_count();
     Ok(Json(ListSessionsResponse { running_sessions, sessions }))
 }
 
-async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<SessionSnapshot>, ApiError> {
-    let snap = state.sessions.snapshot(&SessionId::new(id)).await?;
-    Ok(Json(snap))
+#[derive(Deserialize)]
+struct SessionSnapshotQuery {
+    #[serde(default)]
+    tail: bool,
+}
+
+async fn get_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<SessionSnapshotQuery>,
+) -> Result<Json<SessionSnapshot>, ApiError> {
+    let mut snap = state.sessions.snapshot(&SessionId::new(id)).await?;
+    snap.generation = Some(state.generation);
+    Ok(Json(if query.tail { snap.into_tail() } else { snap }))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    leaf: kith_protocol::ids::EntryId,
+    before: usize,
+    #[serde(default)]
+    from: Option<usize>,
+}
+
+async fn session_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<kith_protocol::history::HistoryPage>, ApiError> {
+    Ok(Json(state.sessions.history_page(&SessionId::new(id), query.leaf, query.before, query.from).await?))
 }
 
 async fn send_message(
@@ -1163,7 +1213,11 @@ async fn session_events(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let after_seq = parse_last_event_id(&headers, &query)?;
     let session_id = SessionId::new(id);
-    let sub = state.sessions.subscribe(&session_id, after_seq).await?;
+    let sub = if query.generation.as_ref().is_some_and(|generation| generation != &state.generation) {
+        None
+    } else {
+        Some(state.sessions.subscribe(&session_id, after_seq).await?)
+    };
 
     let stream = stream::unfold(
         (sub, session_id, false, auth_lifetime.map(|Extension(lifetime)| lifetime)),
@@ -1171,17 +1225,21 @@ async fn session_events(
             if ended {
                 return None;
             }
+            let Some(subscription) = sub.as_mut() else {
+                let event = Event::default().event("resync").data(json!({ "reason": "service_restarted" }).to_string());
+                return Some((Ok(event), (sub, session_id, true, auth_lifetime)));
+            };
             let result = if let Some(lifetime) = &auth_lifetime {
                 tokio::select! {
                     biased;
                     _ = lifetime.closed() => return None,
-                    result = sub.recv() => {
+                    result = subscription.recv() => {
                         if !lifetime.is_active() { return None; }
                         result
                     }
                 }
             } else {
-                sub.recv().await
+                subscription.recv().await
             };
             match result {
                 Ok(envelope) => {
@@ -1278,20 +1336,25 @@ async fn service_events(
 
 async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiError> {
     let metas = state.sessions.list_sessions_with_archived(None, false, 200).await?;
+    let generating = state.sessions.generating_title_sessions();
     Ok(metas
         .into_iter()
-        .map(|m| SessionSummary {
-            id: m.id,
-            project_id: m.project_id,
-            title: m.title,
-            archived_at: m.archived_at,
-            cwd: m.cwd,
-            model: m.model,
-            permission_mode: m.permission_mode,
-            status: m.status,
-            last_event_seq: m.last_event_seq,
-            created_at: m.created_at,
-            updated_at: m.updated_at,
+        .map(|m| {
+            let title_generating = generating.contains(&m.id);
+            SessionSummary {
+                id: m.id,
+                project_id: m.project_id,
+                title: m.title,
+                title_generating,
+                archived_at: m.archived_at,
+                cwd: m.cwd,
+                model: m.model,
+                permission_mode: m.permission_mode,
+                status: m.status,
+                last_event_seq: m.last_event_seq,
+                created_at: m.created_at,
+                updated_at: m.updated_at,
+            }
         })
         .collect())
 }
@@ -1828,7 +1891,8 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let store = kith_store::StoreHandle::spawn(kith_store::Store::open_in_memory().unwrap()).unwrap();
-        let mut cfg = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        let mut cfg =
+            SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![]))).without_model_titles();
         cfg.data_layout = Some(kith_store::layout::DataLayout::new(home.path()));
         let sessions = SessionManager::new(store, cfg);
         let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));

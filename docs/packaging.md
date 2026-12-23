@@ -12,18 +12,19 @@
 
 - Rust（版本见 `rust-toolchain.toml`）和 `just`。
 - `wasm-bindgen-cli` 0.2.130，版本必须与 `Cargo.lock` 里的 `wasm-bindgen` 一致。可以先确认：`wasm-bindgen --version`。没有就运行 `cargo install wasm-bindgen-cli --version 0.2.130 --locked`，或按 `Prerelease` workflow 里的地址下载预编译包。
+- Binaryen 的 `wasm-opt`，安装与版本说明见 [Web 构建](web.md#本地运行)。
 - Linux 打桌面安装包还需要 `nfpm` 2.43.0 和 GPUI 系统依赖（清单见 [`README.md`](../README.md) 的「先决条件」）。各发行版都可以使用 nfpm 的 Linux x86_64 release 包；下面的常见错误一节给出安装步骤。
 - macOS 需要 Xcode 命令行工具；Windows 需要 Git Bash、`7z` 和 Inno Setup 6（`ISCC`）。
 
-`nfpm` 和 `wasm-bindgen` 如果装在 `~/.local/bin`，要把这个目录加进当前 shell 的 `PATH`：
+如果构建工具装在 `~/.local/bin`，要把这个目录加进当前 shell 的 `PATH`：
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 hash -r
-command -v nfpm wasm-bindgen
+command -v nfpm wasm-bindgen wasm-opt
 ```
 
-在 Zed 等图形程序的任务里运行时，要确保它们启动时能读到同一个 `PATH`。新终端里也要用这两个工具的话，把 `export PATH=...` 写进 `~/.bashrc` 或 `~/.profile`。
+在 Zed 等图形程序的任务里运行时，要确保它们启动时能读到同一个 `PATH`。新终端里也要用这些工具的话，把 `export PATH=...` 写进 `~/.bashrc` 或 `~/.profile`。
 
 ## 冒烟测试
 

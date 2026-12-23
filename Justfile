@@ -32,10 +32,8 @@ desktop:
 
 # Build browser assets for kithd (release) / 构建 kithd 使用的浏览器资源（release）
 [group('web')]
-web-build: web-icons
-    cargo build --release -p kith-web --target wasm32-unknown-unknown
-    wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
-    cargo run --release -p kith-core --example precompress -- crates/kith-web/www/pkg
+web-build:
+    bash packaging/build-web.sh
 
 # Build browser assets for kithd (debug) / 构建 kithd 使用的浏览器资源（debug）
 [group('web')]

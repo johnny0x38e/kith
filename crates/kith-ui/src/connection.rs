@@ -1,16 +1,15 @@
 use super::app::AppView;
+use super::error_ui;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
 use super::settings::{
-    action_button, settings_card, settings_empty_row, settings_icon_button, settings_note_row, settings_row,
+    settings_card, settings_card_with_header, settings_empty_row, settings_icon_button, settings_note_row,
     settings_service_row,
 };
 use super::settings_config::SettingsTab;
-use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use crate::theme::{KithTheme as _, tokens};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
 use std::path::{Path, PathBuf};
@@ -266,11 +265,13 @@ pub(super) enum ServiceStatus {
 
 pub(super) struct ConnectionForm {
     /// Service being edited; `None` adds a new one.
-    editing: Option<String>,
-    name: Entity<InputState>,
-    url: Entity<InputState>,
-    token: Entity<InputState>,
-    message: String,
+    pub(super) editing: Option<String>,
+    pub(super) name: Entity<InputState>,
+    pub(super) url: Entity<InputState>,
+    pub(super) token: Entity<InputState>,
+    pub(super) dialog: Option<gpui_kit::component::dialog::DialogId>,
+    pub(super) revision: u64,
+    pub(super) busy: bool,
     pending: Option<Task<()>>,
 }
 
@@ -281,7 +282,9 @@ impl ConnectionForm {
             name: cx.new(|cx| InputState::new(window, cx)),
             url: cx.new(|cx| InputState::new(window, cx).placeholder("https://kith.example.com:9495")),
             token: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("kith_dev_…")),
-            message: String::new(),
+            dialog: None,
+            revision: 0,
+            busy: false,
             pending: None,
         }
     }
@@ -361,6 +364,7 @@ impl AppView {
     ) {
         let previous = live::service_key(&self.server);
         let next = live::service_key(&candidate);
+        self.clear_session_cache();
         if previous != next {
             self.service_views.insert(previous, self.capture_service_view(cx));
         }
@@ -382,7 +386,7 @@ impl AppView {
                 draft_project,
             });
         } else if let Some(id) = resume {
-            let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch });
+            let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch, after: None });
         } else {
             let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
             if let Some(project) = draft_project {
@@ -428,8 +432,9 @@ impl AppView {
         form.name.update(cx, |input, cx| input.set_value(name, window, cx));
         form.url.update(cx, |input, cx| input.set_value(url, window, cx));
         form.token.update(cx, |input, cx| input.set_value("", window, cx));
-        form.message.clear();
+        form.busy = false;
         form.pending = None;
+        self.open_service_dialog(window, cx);
         cx.notify();
     }
 
@@ -437,9 +442,7 @@ impl AppView {
         let mut services = self.services.clone();
         services.retain(|s| s.id != id);
         if let Err(error) = save_services(&kith_home(), &services) {
-            if let Some(page) = self.settings.as_mut() {
-                page.connection.message = error.to_string();
-            }
+            error_ui::push_error(error.to_string(), window, cx);
             cx.notify();
             return;
         }
@@ -447,38 +450,46 @@ impl AppView {
         self.services = services;
         self.service_status.remove(&id);
         self.service_views.remove(&id);
+        self.dismissed_link_alerts.remove(&id);
         if let Some(pool) = &self.pool {
             pool.control(live::PoolCmd::Disconnect(id.clone()));
         }
         if self.server.id.as_deref() == Some(id.as_str()) {
             self.switch_server(None, window, cx);
         } else if self.settings.as_ref().is_some_and(|page| page.connection.editing.as_deref() == Some(id.as_str())) {
-            self.edit_service(None, window, cx);
+            self.close_service_dialog(window, cx);
         }
         cx.notify();
     }
 
-    fn check_server(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn check_server(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.settings.as_mut() else { return };
         let form = &mut page.connection;
+        if form.busy {
+            return;
+        }
         let candidate = form.candidate(&self.services, cx);
         if candidate.url.is_empty() {
-            form.message = t("server-invalid").to_string();
+            error_ui::push_error(t("server-invalid"), window, cx);
             cx.notify();
             return;
         }
         if candidate.token.trim().is_empty() {
-            form.message = t("server-missing-token").to_string();
+            error_ui::push_error(t("server-missing-token"), window, cx);
             cx.notify();
             return;
         }
         let target = candidate.server();
-        form.message = t("link-connecting").to_string();
+        form.busy = true;
+        let revision = form.revision;
         let probe = candidate.clone();
         let task = run_test(target, window, cx, move |view, result, window, cx| {
             let Some(page) = view.settings.as_mut() else { return };
+            if page.connection.revision != revision || page.connection.dialog.is_none() {
+                return;
+            }
+            page.connection.busy = false;
             if page.connection.candidate(&view.services, cx) != probe {
-                page.connection.message.clear();
                 cx.notify();
                 return;
             }
@@ -487,9 +498,7 @@ impl AppView {
                 if let Some(key) = key {
                     view.service_status.insert(key, ServiceStatus::Failed(err.clone()));
                 }
-                if let Some(page) = view.settings.as_mut() {
-                    page.connection.message = err.clone();
-                }
+                error_ui::push_error(err.clone(), window, cx);
                 cx.notify();
                 return;
             }
@@ -497,9 +506,7 @@ impl AppView {
                 view.service_status.insert(key, ServiceStatus::Connected);
             }
             if !save {
-                if let Some(page) = view.settings.as_mut() {
-                    page.connection.message = t("settings-provider-connected").to_string();
-                }
+                error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
                 cx.notify();
                 return;
             }
@@ -518,17 +525,13 @@ impl AppView {
                     None => services.push(saved.clone()),
                 },
                 Err(err) => {
-                    if let Some(page) = view.settings.as_mut() {
-                        page.connection.message = err.to_string();
-                    }
+                    error_ui::push_error(err.to_string(), window, cx);
                     cx.notify();
                     return;
                 }
             }
             if let Err(err) = save_services(&kith_home(), &services) {
-                if let Some(page) = view.settings.as_mut() {
-                    page.connection.message = err.to_string();
-                }
+                error_ui::push_error(err.to_string(), window, cx);
                 cx.notify();
                 return;
             }
@@ -539,12 +542,11 @@ impl AppView {
                 pool.control(live::PoolCmd::Connect(saved.id.clone(), saved.server()));
             }
             if active {
+                view.clear_session_cache();
                 view.server = saved.server();
             }
-            view.edit_service(None, window, cx);
-            if let Some(page) = view.settings.as_mut() {
-                page.connection.message = t("settings-provider-connected").to_string();
-            }
+            view.close_service_dialog(window, cx);
+            error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
             cx.notify();
         });
         if let Some(page) = self.settings.as_mut() {
@@ -562,18 +564,39 @@ impl AppView {
             None => Server::default(),
         };
         let key = id.clone().unwrap_or_default();
-        run_test(target, window, cx, move |view, result, _, cx| {
-            let status = match result {
-                Ok(()) => ServiceStatus::Connected,
-                Err(error) => ServiceStatus::Failed(error),
-            };
-            view.service_status.insert(key, status);
-            cx.notify();
+        let label = id
+            .as_deref()
+            .and_then(|id| self.services.iter().find(|s| s.id == id))
+            .map_or_else(|| self.service_label(""), SavedService::label);
+        run_test(target, window, cx, move |view, result, window, cx| {
+            view.report_service_test(key, label, result, window, cx);
         })
         .detach();
     }
 
-    pub(super) fn connection_panel(&self, form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn report_service_test(
+        &mut self,
+        key: String,
+        label: String,
+        result: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let status = match result {
+            Ok(()) => {
+                error_ui::push_success_toast(t("server-test-success"), Some(label.into()), window, cx);
+                ServiceStatus::Connected
+            }
+            Err(error) => {
+                error_ui::push_titled_error(format!("{}: {label}", t("server-test-failed")), error.clone(), window, cx);
+                ServiceStatus::Failed(error)
+            }
+        };
+        self.service_status.insert(key, status);
+        cx.notify();
+    }
+
+    pub(super) fn connection_panel(&self, _form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let menu_rows = self.service_menu_rows();
@@ -583,32 +606,40 @@ impl AppView {
             })
         };
         let (local_os_id, local_dot) = avatar_meta(None);
-        let local_card = settings_card(
+        let local_error = match self.service_status.get("") {
+            Some(ServiceStatus::Failed(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let local_row = settings_service_row(
             &theme,
-            &kit,
-            t("server-this-device"),
-            vec![settings_service_row(
-                &theme,
-                local_os_id,
-                local_dot,
-                self.service_label("").into(),
-                match self.service_status.get("") {
-                    Some(ServiceStatus::Failed(error)) => Some(error.clone().into()),
-                    _ => None,
-                },
-                h_flex()
-                    .gap(px(tokens::SPACE_1))
-                    .child(
-                        settings_icon_button(
-                            "service-test-local",
-                            gpui_kit::assets::IconName::PlugZap,
-                            t("settings-provider-test"),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
+            local_os_id,
+            local_dot,
+            self.service_label("").into(),
+            None,
+            h_flex()
+                .gap(px(tokens::SPACE_1))
+                .child(
+                    settings_icon_button(
+                        "service-test-local",
+                        gpui_kit::assets::IconName::PlugZap,
+                        t("settings-provider-test"),
                     )
-                    .into_any_element(),
-            )],
+                    .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
+                )
+                .into_any_element(),
         );
+        let local_rows = vec![if let Some(error) = local_error {
+            v_flex()
+                .w_full()
+                .gap(px(tokens::SPACE_1))
+                .pb(px(tokens::SPACE_2))
+                .child(local_row)
+                .child(error_ui::error_inline_note("service-error-local", error.into(), &theme))
+                .into_any_element()
+        } else {
+            local_row
+        }];
+        let local_card = settings_card(&theme, &kit, t("server-this-device"), local_rows);
         let mut remote_rows: Vec<AnyElement> = Vec::new();
         if self.services.is_empty() {
             remote_rows.push(settings_empty_row(gpui_kit::component::IconName::Inbox, t("server-other-empty")));
@@ -617,147 +648,77 @@ impl AppView {
         for service in &self.services {
             let id = service.id.clone();
             let (os_id, dot) = avatar_meta(Some(id.as_str()));
-            let description = match self.service_status.get(&id) {
-                Some(ServiceStatus::Failed(error)) => format!("{} · {error}", service.url),
-                _ => service.url.clone(),
+            let service_error = match self.service_status.get(&id) {
+                Some(ServiceStatus::Failed(error)) => Some(error.clone()),
+                _ => None,
             };
             let (test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
-            remote_rows.push(settings_service_row(
-                &theme,
-                os_id,
-                dot,
-                SharedString::from(service.label()),
-                Some(description.into()),
-                h_flex()
-                    .gap(px(tokens::SPACE_1))
-                    .child(
-                        settings_icon_button(
-                            SharedString::from(format!("service-test-{id}")),
-                            gpui_kit::assets::IconName::PlugZap,
-                            t("settings-provider-test"),
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
+            let row =
+                settings_service_row(
+                    &theme,
+                    os_id,
+                    dot,
+                    SharedString::from(service.label()),
+                    Some(service.url.clone().into()),
+                    h_flex()
+                        .gap(px(tokens::SPACE_1))
+                        .child(
+                            settings_icon_button(
+                                SharedString::from(format!("service-test-{id}")),
+                                gpui_kit::assets::IconName::PlugZap,
+                                t("settings-provider-test"),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.test_service(Some(test_id.clone()), window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        settings_icon_button(
-                            SharedString::from(format!("service-edit-{id}")),
-                            gpui_kit::assets::IconName::Pencil,
-                            t("server-edit"),
+                            })),
                         )
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
+                        .child(
+                            settings_icon_button(
+                                SharedString::from(format!("service-edit-{id}")),
+                                gpui_kit::assets::IconName::Pencil,
+                                t("server-edit"),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.edit_service(Some(edit_id.clone()), window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        settings_icon_button(
-                            SharedString::from(format!("service-remove-{id}")),
-                            gpui_kit::assets::IconName::Trash,
-                            t("server-remove"),
+                            })),
                         )
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.remove_service(remove_id.clone(), window, cx)),
-                        ),
-                    )
-                    .into_any_element(),
-            ));
+                        .child(
+                            settings_icon_button(
+                                SharedString::from(format!("service-remove-{id}")),
+                                gpui_kit::assets::IconName::Trash,
+                                t("server-remove"),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_service(remove_id.clone(), window, cx)
+                            })),
+                        )
+                        .into_any_element(),
+                );
+            if let Some(error) = service_error {
+                remote_rows.push(
+                    v_flex()
+                        .w_full()
+                        .gap(px(tokens::SPACE_1))
+                        .pb(px(tokens::SPACE_2))
+                        .child(row)
+                        .child(error_ui::error_inline_note(format!("service-error-{id}"), error.into(), &theme))
+                        .into_any_element(),
+                );
+            } else {
+                remote_rows.push(row);
+            }
         }
-        let others_card = settings_card(&theme, &kit, t("server-other-computers"), remote_rows);
-
-        let mut form_rows = vec![
-            settings_row(
-                &theme,
-                t("server-name"),
-                None,
-                Input::new(&form.name).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ),
-            settings_row(
-                &theme,
-                t("server-url"),
-                None,
-                Input::new(&form.url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ),
-            settings_row(
-                &theme,
-                div()
-                    .id("server-token-label")
-                    .tooltip(|window, cx| crate::tooltip::caption_tooltip(t("server-hint"), window, cx))
-                    .child(t("server-token")),
-                None,
-                Input::new(&form.token).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ),
-        ];
-        if HttpSseTransport::insecure_server(&form.url.read(cx).value()) {
-            form_rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.danger)
-                    .child(t("server-insecure"))
-                    .into_any_element(),
-            );
-        }
-        if std::env::var_os("KITH_URL").is_some() {
-            form_rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.kit().text_muted)
-                    .child(t("server-env"))
-                    .into_any_element(),
-            );
-        }
-        let editing = form.editing.is_some();
-        form_rows.push(
-            h_flex()
-                .w_full()
-                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
-                .items_center()
-                .justify_end()
-                .gap(px(tokens::SPACE_2))
-                .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                .when(editing, |row| {
-                    row.child(
-                        action_button(Button::new("cancel-server"))
-                            .label(t("server-cancel"))
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_service(None, window, cx))),
-                    )
-                })
-                .child(
-                    action_button(Button::new("test-server"))
-                        .label(t("settings-provider-test"))
-                        .on_click(cx.listener(|this, _, window, cx| this.check_server(false, window, cx))),
-                )
-                .child(
-                    action_button(Button::new("save-server"))
-                        .primary()
-                        .label(t("server-save"))
-                        .on_click(cx.listener(|this, _, window, cx| this.check_server(true, window, cx))),
-                )
-                .into_any_element(),
+        let add = settings_icon_button("service-add", gpui_kit::assets::IconName::Plus, t("server-add"))
+            .on_click(cx.listener(|this, _, window, cx| this.edit_service(None, window, cx)));
+        let others_card = settings_card_with_header(
+            &theme,
+            &kit,
+            t("server-other-computers"),
+            Some(add.into_any_element()),
+            remote_rows,
         );
-        if !form.message.is_empty() {
-            form_rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.kit().text_muted)
-                    .child(form.message.clone())
-                    .into_any_element(),
-            );
-        }
-        let title = if editing { t("server-edit-service") } else { t("server-add") };
-        v_flex()
-            .gap(px(tokens::SPACE_4))
-            .child(local_card)
-            .child(others_card)
-            .child(settings_card(&theme, &kit, title, form_rows))
-            .into_any_element()
+
+        v_flex().gap(px(tokens::SPACE_4)).child(local_card).child(others_card).into_any_element()
     }
 }
 
@@ -828,6 +789,7 @@ mod switch_tests {
             id: SessionId::new(id),
             project_id: None,
             title: Some(id.into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,

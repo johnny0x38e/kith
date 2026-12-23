@@ -51,7 +51,7 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 | `just kithd` / `just kith <参数>` | 运行服务 / CLI                                                                                                                                                                                 |
 | `just service <参数>`             | 管理 `kithd` 后台服务（等同 `kith service <参数>`）                                                                                                                                            |
 | `just desktop`                    | 启动桌面端（`gpui` feature，连本机 kithd）                                                                                                                                                     |
-| `just web-build`                  | release 构建并预压缩浏览器资源，输出到 `crates/kith-web/www/pkg`，步骤见 `docs/web.md`                                                                                                         |
+| `just web-build`                  | release 构建、wasm-opt 优化并预压缩浏览器资源，输出到 `crates/kith-web/www/pkg`，步骤见 `docs/web.md`                                                                                          |
 | `just web-precompress`            | 为已有的 `crates/kith-web/www/pkg` 资源生成 `.br` / `.gz` 预压缩文件                                                                                                                           |
 | `just web-dev`                    | 构建 debug 浏览器资源并前台启动 `kithd`                                                                                                                                                        |
 | `just dist [平台]`                | 本地构建并打包当前平台发行包到 `dist/`，或指定 `macos-arm64` / `macos-x86_64` / `linux-x86_64` / `windows-x86_64`；另有 `just dist-<平台>` 快捷命令，`just verify-dist` 校验 `dist/SHA256SUMS` |

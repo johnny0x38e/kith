@@ -58,7 +58,7 @@ fn field_label(label: SharedString, required: bool, hint: Option<SharedString>, 
 pub(crate) struct McpState {
     pub(crate) project: Option<kith_protocol::ids::ProjectId>,
     document: Option<String>,
-    error: Option<String>,
+    load_failed: bool,
     editing: Option<Option<String>>,
     name: Entity<InputState>,
     transport: McpTransport,
@@ -78,7 +78,7 @@ impl McpState {
         Self {
             project: None,
             document: None,
-            error: None,
+            load_failed: false,
             editing: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("my-server")),
             transport: McpTransport::Stdio,
@@ -103,7 +103,7 @@ impl McpState {
     pub(super) fn reset(&mut self, project: Option<kith_protocol::ids::ProjectId>) {
         self.project = project;
         self.document = None;
-        self.error = None;
+        self.load_failed = false;
         self.editing = None;
         self.saving = false;
         self.confirm_delete = None;
@@ -113,13 +113,17 @@ impl McpState {
         match result {
             Ok(document) => {
                 self.document = Some(document);
-                self.error = None;
+                self.load_failed = false;
                 if self.saving {
                     self.editing = None;
                     self.confirm_delete = None;
                 }
             }
-            Err(error) => self.error = Some(error),
+            Err(_) => {
+                if self.document.is_none() {
+                    self.load_failed = true;
+                }
+            }
         }
         self.saving = false;
     }
@@ -156,12 +160,11 @@ impl AppView {
         page.mcp.transport = transport;
         page.mcp.original = value;
         page.mcp.editing = Some(name);
-        page.mcp.error = None;
         page.mcp.confirm_delete = None;
         cx.notify();
     }
 
-    fn mcp_save_entry(&mut self, delete: Option<String>, cx: &mut Context<Self>) {
+    fn mcp_save_entry(&mut self, delete: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         let Some(previous) = page.mcp.document.clone() else { return };
         let Ok(mut document) = serde_json::from_str::<Value>(&previous) else { return };
@@ -172,7 +175,7 @@ impl AppView {
             let name = page.mcp.name.read(cx).value().trim().to_owned();
             let original = page.mcp.editing.clone().flatten();
             if name.is_empty() || (original.as_deref() != Some(name.as_str()) && servers.contains_key(&name)) {
-                page.mcp.error = Some(t("settings-mcp-name-error").to_string());
+                super::super::error_ui::push_error(t("settings-mcp-name-error"), window, cx);
                 cx.notify();
                 return;
             }
@@ -183,7 +186,7 @@ impl AppView {
                 McpTransport::Http | McpTransport::Sse => page.mcp.url.read(cx).value().to_string(),
             };
             if target.trim().is_empty() {
-                page.mcp.error = Some(t("settings-mcp-target-error").to_string());
+                super::super::error_ui::push_error(t("settings-mcp-target-error"), window, cx);
                 cx.notify();
                 return;
             }
@@ -201,7 +204,7 @@ impl AppView {
                     let env = page.mcp.env.read(cx).value().to_string();
                     if env != text_map(fields.get("env")) {
                         let Some(env) = parse_map(&env) else {
-                            page.mcp.error = Some(t("settings-mcp-pairs-error").to_string());
+                            super::super::error_ui::push_error(t("settings-mcp-pairs-error"), window, cx);
                             cx.notify();
                             return;
                         };
@@ -223,7 +226,7 @@ impl AppView {
                     ] {
                         if text != text_map(fields.get(key)) {
                             let Some(map) = parse_map(&text) else {
-                                page.mcp.error = Some(t("settings-mcp-pairs-error").to_string());
+                                super::super::error_ui::push_error(t("settings-mcp-pairs-error"), window, cx);
                                 cx.notify();
                                 return;
                             };
@@ -240,11 +243,10 @@ impl AppView {
         let Ok(document) = serde_json::to_string_pretty(&document) else { return };
         let request = kith_protocol::mcp::SaveMcpDocument { previous, document };
         page.mcp.saving = true;
-        page.mcp.error = None;
         let project = page.mcp.project.clone();
         if self.cmd_tx.unbounded_send(UiCmd::SaveMcp { project, request }).is_err() {
             page.mcp.saving = false;
-            page.mcp.error = Some(t("settings-link-closed").to_string());
+            super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -261,17 +263,6 @@ impl AppView {
         let mut rows = Vec::new();
         let mut total = 0;
         let mut enabled = 0;
-        if let Some(error) = &state.error {
-            rows.push(
-                div()
-                    .w_full()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.danger)
-                    .child(error.clone())
-                    .into_any_element(),
-            );
-        }
         if let Some(project_id) = &project {
             let global: Vec<_> = self
                 .plugins
@@ -308,7 +299,11 @@ impl AppView {
                                 .gap(px(tokens::SPACE_1))
                                 .pb(px(tokens::SPACE_2))
                                 .child(row)
-                                .child(div().text_caption().text_color(theme.danger).child(error.to_owned()))
+                                .child(super::super::error_ui::error_inline_note(
+                                    format!("mcp-inherited-error-{index}"),
+                                    error.to_owned().into(),
+                                    theme,
+                                ))
                                 .into_any_element(),
                         );
                     } else {
@@ -319,7 +314,7 @@ impl AppView {
             rows.push(settings_note_row(theme, t("settings-mcp-project-heading")));
         }
         if state.document.is_none() {
-            if state.error.is_none() {
+            if !state.load_failed {
                 rows.push(settings_note_row(theme, t("settings-mcp-loading")));
             } else {
                 let project = project.clone();
@@ -327,8 +322,13 @@ impl AppView {
                     h_flex()
                         .py(px(tokens::SPACE_2))
                         .child(action_button(Button::new("mcp-retry")).label(t("settings-mcp-retry")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshMcp { project: project.clone() });
+                            cx.listener(move |this, _, window, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    page.mcp.load_failed = false;
+                                }
+                                if this.cmd_tx.unbounded_send(UiCmd::RefreshMcp { project: project.clone() }).is_err() {
+                                    super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                                }
                                 cx.notify();
                             }),
                         ))
@@ -349,7 +349,6 @@ impl AppView {
                                 cx.listener(move |this, _, _, cx| {
                                     if let Some(page) = &mut this.settings {
                                         page.mcp.transport = transport;
-                                        page.mcp.error = None;
                                     }
                                     cx.notify();
                                 }),
@@ -412,13 +411,12 @@ impl AppView {
                                 .primary()
                                 .label(t("settings-mcp-save"))
                                 .disabled(state.saving)
-                                .on_click(cx.listener(|this, _, _, cx| this.mcp_save_entry(None, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.mcp_save_entry(None, window, cx))),
                         )
                         .child(action_button(Button::new("mcp-cancel")).label(t("settings-mcp-cancel")).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if let Some(page) = &mut this.settings {
                                     page.mcp.editing = None;
-                                    page.mcp.error = None;
                                 }
                                 cx.notify();
                             }),
@@ -481,8 +479,8 @@ impl AppView {
                             action_button(Button::new(("mcp-confirm-delete", index)))
                                 .danger()
                                 .label(t("settings-mcp-confirm-delete"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.mcp_save_entry(Some(name_delete.clone()), cx)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.mcp_save_entry(Some(name_delete.clone()), window, cx)
                                 })),
                         );
                     } else {
@@ -531,7 +529,6 @@ impl AppView {
                             if expanded {
                                 if let Some(page) = &mut this.settings {
                                     page.mcp.editing = None;
-                                    page.mcp.error = None;
                                 }
                                 cx.notify();
                             } else {
@@ -546,14 +543,13 @@ impl AppView {
                         .w_full()
                         .child(h_flex().w_full().items_center().child(title).child(controls.flex_none()))
                         .when_some(plugin_error, |panel, error| {
-                            panel.child(
-                                div()
-                                    .w_full()
-                                    .pb(px(tokens::SPACE_2))
-                                    .text_caption()
-                                    .text_color(theme.danger)
-                                    .child(error),
-                            )
+                            panel.child(div().w_full().pb(px(tokens::SPACE_2)).child(
+                                super::super::error_ui::error_inline_note(
+                                    format!("mcp-error-{index}"),
+                                    error.into(),
+                                    theme,
+                                ),
+                            ))
                         })
                         .when_some(if expanded { editor.take() } else { None }, |panel, editor| panel.child(editor));
                     rows.push(panel.into_any_element());

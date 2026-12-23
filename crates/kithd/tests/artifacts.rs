@@ -33,7 +33,7 @@ async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
     ]));
 
     let store = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-    let mut cfg = SessionManagerConfig::new(provider);
+    let mut cfg = SessionManagerConfig::new(provider).without_model_titles();
     cfg.default_cwd = repo.path().to_path_buf();
     let manager = SessionManager::new(store.clone(), cfg);
     let auth = AuthConfig::local("test-token");

@@ -85,21 +85,20 @@ pub(super) fn should_show_search(option_count: usize) -> bool {
 }
 
 impl AppView {
-    /// Collect selectable model groups for the picker, optionally prepending the classifier
-    /// follow-session choice.
+    /// Collect selectable model groups, optionally prepending the follow-session choice.
     pub(super) fn model_picker_groups(
         &self,
         current: Option<&str>,
-        include_classifier_follow: bool,
+        include_session_follow: bool,
     ) -> Vec<ModelPickerGroup> {
         let prefs = &self.config.model;
         let mut groups = Vec::new();
-        if include_classifier_follow {
+        if include_session_follow {
             groups.push(ModelPickerGroup {
                 provider_id: None,
                 label: t("model-default"),
                 items: vec![ModelPickerOption {
-                    label: t("settings-classifier-follow"),
+                    label: t("settings-model-follow-session"),
                     checked: current.is_none(),
                     target: None,
                 }],
@@ -509,6 +508,7 @@ mod tests {
             id: session_id.clone(),
             project_id: Some(project_id.clone()),
             title: Some("Picker".into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: Some("deepseek/model-1".into()),
@@ -522,12 +522,18 @@ mod tests {
             id: session_id.clone(),
             project_id: Some(project_id),
             title: Some("Picker".into()),
+            title_generating: false,
             cwd: None,
             model: Some("deepseek/model-1".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -537,9 +543,10 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();

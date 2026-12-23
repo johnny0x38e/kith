@@ -405,7 +405,11 @@ impl AppView {
                         );
                     }
                     Some(super::artifacts::ArtifactPreviewState::Error(err)) => {
-                        column = column.child(div().text_caption().text_color(theme.danger).child(err));
+                        column = column.child(super::error_ui::error_inline_note(
+                            "artifact-preview-error",
+                            err.into(),
+                            &theme,
+                        ));
                     }
                     Some(super::artifacts::ArtifactPreviewState::Loading) => {
                         column = column

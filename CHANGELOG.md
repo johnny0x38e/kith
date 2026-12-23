@@ -13,6 +13,16 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- `kithd` logs (`kithd.log` and stderr) now use RFC 3339 local timestamps with an explicit UTC offset and millisecond precision (for example, `2026-12-24T01:44:04.123+08:00`), falling back to UTC if the local offset cannot be read.
+- Fix the Changes panel's Last turn filter staying on Loading turn changes… for a new empty session, and request turn changes when switching to it if none have been loaded yet.
+- Unify error notifications at the top-center of the window. Error toasts stay open until manually dismissed, deduplicate identical errors, and include Copy and Close buttons. One-shot command errors are separated from the persistent connection status. Turn errors, compaction failures, connection errors, plugin/MCP/service failures, remote-access errors, preview/drawer errors, and failed tool output now support one-click copying.
+- Combine General, Appearance, and Content preview into General and Appearance & layout. Service connection tests now show a success or failure notification, and adding or editing a remote service opens a dialog.
+- Move live activity and elapsed time into conversation process headings. Completed process headings show available durations, while the floating button only appears when browsing history and retains the pending approval/question count.
+- New sessions automatically receive concise titles in the user's language using the session model by default. A separate title model can be selected in Settings, and existing sessions can regenerate their titles from the session menu. While generating a title on the first message or when regenerating it manually, the title shows a spinner and shimmer animation in the sidebar and header.
+- Remove duplicate link artifact chips below assistant replies. Links remain available in the Artifacts lists.
+- Release Web and PWA assets now run Binaryen's `wasm-opt -Oz` after wasm-bindgen and before brotli/gzip compression, using the same build script for local and packaged releases.
+- Long conversations now render only the visible rows and a small nearby area, reuse parsed Markdown for recently viewed replies, and keep scroll position stable while loading older history or streaming new content.
+- Desktop and Web open long conversations with a page of recent messages. Scroll near the top or click Load older messages to fetch earlier pages while keeping the current reading position. Recently opened sessions are cached in memory and resume their event streams when reopened.
 - Command Code requests now send the `CommandCode-Session-Id` header on both `/chat/completions` and `/messages`. Conversation turns reuse the current session ID, auto-approval classifier calls reuse `<session_id>:auto`, and stateless requests (connection tests, title generation, compaction, and memory extraction) generate a fresh UUID v4 per request.
 - The conversation viewport now renders a two-band eased bottom scrim (`44px`) and a subtle top fade (`18px`) based on scroll position so scrolled text dissolves instead of hard-clipping against the composer, while the floating status and jump-to-latest pill uses `composer_fill` with a `border_muted` hairline to match the composer below.
 - The current-service switcher in the Settings sidebar now blends into the sidebar surface (`theme.sidebar`, 8px radius, matching the main sidebar footer) instead of rendering as an elevated white card box.
@@ -86,6 +96,16 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- `kithd` 日志（`kithd.log` 和 stderr）改用带时区偏移和三位毫秒的 RFC 3339 本地时间（例如 `2026-12-24T01:44:04.123+08:00`）；读取不到本机偏移时回退到 UTC。
+- 修复新会话尚未发送消息时，右侧变更「自上回合」一直显示“正在加载回合变更…”的问题，并在切换到该筛选且尚未拉取数据时发起一次加载。
+- 统一在窗口顶部居中弹出错误通知：错误通知默认不自动关闭、重复错误去重替换，并提供常显的复制与关闭按钮；单次命令失败不再覆盖连接状态。对话回合错误、压缩失败、连接失败、插件/MCP/服务失败、远程访问错误、预览与抽屉错误以及失败的工具输出均支持一键复制。
+- 将通用、外观和内容预览合并为通用与外观与布局。服务连接测试显示成功或失败提示，添加和编辑远程服务改用弹窗。
+- 运行状态和读秒移入对话过程标题，过程结束后显示可用的最终耗时。浮岛仅在浏览历史时显示回到最新，并保留待处理审批和提问数量。
+- 新会话默认使用当前会话模型生成跟随用户语言的简短标题。模型设置支持指定独立标题模型，已有会话可通过右键菜单重新生成标题；首次发送自动生成标题或手动重新生成期间，侧栏和顶部标题会显示加载转圈和文字扫光动效。
+- 移除助手回复正文下方重复的链接产物标签，链接仍可在 Artifacts 列表中查找。
+- release Web 和 PWA 资源在 wasm-bindgen 后使用 Binaryen 的 `wasm-opt -Oz` 优化 WASM，再进行 brotli/gzip 预压缩，本地构建与发行包共用同一脚本。
+- 长会话改用可变高度虚拟列表，只渲染视口及附近的对话行，复用最近浏览过的回复 Markdown 解析状态。加载旧历史和实时输出时保留阅读位置。
+- 桌面和 Web 打开长会话时先加载最近的消息，向上滚动接近顶部或点击「加载更早的消息」可继续读取历史，并保留阅读位置。同一服务内最近打开的会话缓存在内存中，切回时续订事件流。
 - Command Code 的 `/chat/completions` 和 `/messages` 请求现在会带上 `CommandCode-Session-Id` 请求头：对话轮次复用当前会话 ID，自动审批分类器复用 `<session_id>:auto`，连接测试、标题生成、压缩和记忆提取等无会话请求每次生成新的 UUID v4。
 - 对话视口按滚动位置显示上下边缘渐隐：顶部有内容滚出时显示 `18px` 轻渐隐，底部未贴底时显示 `44px` 两段缓动渐隐（避免正文在输入框上方被硬裁切），浮岛胶囊同步改用 `composer_fill` 底色和 `border_muted` 描边以呼应下方输入框。
 - 设置侧栏里的当前服务切换项改为融入侧边栏底色（`theme.sidebar`、8px 圆角，状态点描边与主侧栏底部保持一致），去掉原来的浅底边框卡片。

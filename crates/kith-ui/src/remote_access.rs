@@ -94,7 +94,15 @@ impl AppView {
             ));
         }
         if let Some(error) = &self.local_remote_error {
-            rows.push(settings_detail_row(theme, t("server-remote-access"), Some(error.clone().into()), remote_access));
+            rows.push(
+                v_flex()
+                    .w_full()
+                    .gap(px(tokens::SPACE_2))
+                    .pb(px(tokens::SPACE_2))
+                    .child(settings_row(theme, t("server-remote-access"), None, remote_access))
+                    .child(super::error_ui::error_card("local-remote-error", None, error.clone().into(), theme, None))
+                    .into_any_element(),
+            );
         } else {
             rows.push(settings_row(
                 theme,
@@ -179,12 +187,19 @@ impl AppView {
             }
         }
         if let Some(error) = &status.error {
-            rows.push(settings_detail_row(
-                theme,
-                t("server-remote-error"),
-                Some(error.clone().into()),
-                div().into_any_element(),
-            ));
+            rows.push(
+                div()
+                    .w_full()
+                    .py(px(tokens::SPACE_2))
+                    .child(super::error_ui::error_card(
+                        "remote-status-error",
+                        Some(t("server-remote-error")),
+                        error.clone().into(),
+                        theme,
+                        None,
+                    ))
+                    .into_any_element(),
+            );
         }
         rows
     }
@@ -259,14 +274,14 @@ impl AppView {
                             t("remote-quick-login"),
                         )
                         .disabled(pending)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(page) = &mut this.settings {
                                 page.login_link = None;
                                 page.login_link_origin = Some(origin.clone());
                                 page.login_link_pending = true;
                                 if this.cmd_tx.unbounded_send(UiCmd::ShareWeb(origin.clone())).is_err() {
                                     page.login_link_pending = false;
-                                    page.login_link = Some(Err(t("settings-link-closed").to_string()));
+                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                 }
                             }
                             cx.notify();
@@ -276,10 +291,10 @@ impl AppView {
             .into_any_element();
         let Some(page) = selected else { return row };
         let body = match &page.login_link {
-            Some(Ok(link)) => {
+            Some(link) => {
                 let code = match kith_client::login_qr(&link.url) {
                     Ok(matrix) => qr_matrix(matrix),
-                    Err(err) => div().text_color(theme.danger).child(err.to_string()).into_any_element(),
+                    Err(err) => super::error_ui::error_inline_note("login-qr-error", err.to_string().into(), theme),
                 };
                 v_flex()
                     .w_full()
@@ -306,7 +321,6 @@ impl AppView {
                     )
                     .into_any_element()
             }
-            Some(Err(err)) => div().text_color(theme.danger).child(err.clone()).into_any_element(),
             None => div().text_color(theme.kit().text_muted).child(t("remote-login-generating")).into_any_element(),
         };
         v_flex().w_full().child(row).child(div().py(px(tokens::SPACE_3)).child(body)).into_any_element()
@@ -401,15 +415,26 @@ impl AppView {
             ));
         }
         if let Some(error) = &status.error {
-            let control = match https_link(error) {
-                Some(url) => action_button(Button::new("open-tailscale-error-link"))
+            let control = https_link(error).map(|url| {
+                action_button(Button::new("open-tailscale-error-link"))
                     .icon(IconName::ExternalLink)
                     .label(t("remote-open-web"))
                     .on_click(move |_, _, cx| cx.open_url(&url))
+                    .into_any_element()
+            });
+            rows.push(
+                div()
+                    .w_full()
+                    .py(px(tokens::SPACE_2))
+                    .child(super::error_ui::error_card(
+                        "tailscale-status-error",
+                        Some(t("server-remote-error")),
+                        error.clone().into(),
+                        theme,
+                        control,
+                    ))
                     .into_any_element(),
-                None => div().into_any_element(),
-            };
-            rows.push(settings_detail_row(theme, t("server-remote-error"), Some(error.clone().into()), control));
+            );
         }
         rows
     }

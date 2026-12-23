@@ -4,9 +4,10 @@
 //! clients disconnect, persists durable events to SQLite while broadcasting all events to live
 //! subscribers, and bridges interactive permission prompts.
 
+mod title;
+
 use crate::plugins::{ActivePluginSnapshot, PluginManager, PluginManagerConfig};
 use async_trait::async_trait;
-use futures::StreamExt as _;
 use kith_core::agent::{Agent, AgentConfig, AgentError, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
@@ -70,6 +71,8 @@ pub enum SessionError {
     Busy(&'static str),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("{0}")]
+    Provider(String),
 }
 
 /// Parameters for creating a new top-level session.
@@ -116,6 +119,8 @@ pub struct SessionSnapshot {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_generating: bool,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
@@ -123,7 +128,17 @@ pub struct SessionSnapshot {
     pub status: SessionStatus,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
+    #[serde(default)]
+    pub generation: Option<String>,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub history_cursor: Option<kith_protocol::history::HistoryCursor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_outline: Vec<kith_protocol::history::HistoryPrompt>,
+    #[serde(default)]
+    pub todo_items: Option<Vec<kith_protocol::event::TodoItem>>,
     #[serde(default)]
     pub entries: Vec<EntrySummary>,
     #[serde(default)]
@@ -141,6 +156,73 @@ pub struct SessionSnapshot {
     /// Tool calls decided by the auto classifier (`true` = allowed, `false` = blocked).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub classifier_decisions: std::collections::BTreeMap<kith_protocol::ids::ToolCallId, bool>,
+    #[serde(default)]
+    pub process_timings: kith_protocol::event::timing::ProcessTimings,
+}
+
+impl SessionSnapshot {
+    pub(crate) fn into_tail(mut self) -> Self {
+        if let Some(leaf) = self.leaf_entry_id.clone() {
+            let before = self.messages.len();
+            let (page, outline) = tail_history_page(std::mem::take(&mut self.messages), leaf, before);
+            self.messages = page.messages;
+            self.truncated = page.truncated;
+            self.history_cursor = page.history_cursor;
+            self.history_outline = outline;
+        }
+        self
+    }
+}
+
+const HISTORY_PAGE_MESSAGES: usize = 50;
+
+fn history_start(messages: &[Message], before: usize, from: Option<usize>) -> usize {
+    let raw = before.saturating_sub(HISTORY_PAGE_MESSAGES);
+    let raw = from.map_or(raw, |target| raw.min(target));
+    if raw == 0 { 0 } else { messages[..=raw].iter().rposition(kith_protocol::history::is_user_prompt).unwrap_or(0) }
+}
+
+fn build_history_page(
+    mut messages: Vec<Message>,
+    leaf: EntryId,
+    before: usize,
+    start: usize,
+) -> kith_protocol::history::HistoryPage {
+    use kith_protocol::history::{HistoryCursor, HistoryPage};
+    use kith_protocol::message::ContentBlock;
+
+    let history_cursor = (start > 0).then(|| HistoryCursor {
+        leaf,
+        before: start,
+        skipped_questions: messages[..start]
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter(|block| matches!(block, ContentBlock::ToolUse { name, .. } if name == "ask_user"))
+            .count(),
+    });
+    messages.truncate(before);
+    let messages = messages.split_off(start);
+    HistoryPage { messages, truncated: history_cursor.is_some(), history_cursor }
+}
+
+fn history_page(
+    messages: Vec<Message>,
+    leaf: EntryId,
+    before: usize,
+    from: Option<usize>,
+) -> kith_protocol::history::HistoryPage {
+    let start = history_start(&messages, before, from);
+    build_history_page(messages, leaf, before, start)
+}
+
+fn tail_history_page(
+    messages: Vec<Message>,
+    leaf: EntryId,
+    before: usize,
+) -> (kith_protocol::history::HistoryPage, Vec<kith_protocol::history::HistoryPrompt>) {
+    let start = history_start(&messages, before, None);
+    let outline = kith_protocol::history::outline(&messages[..start]);
+    (build_history_page(messages, leaf, before, start), outline)
 }
 
 /// Errors returned while reading from an [`EventSubscription`].
@@ -368,7 +450,9 @@ impl SummaryChange {
             | AgentEvent::UserQuestionAnswered { .. }
             | AgentEvent::MemoryProposalResolved { .. } => SummaryChangeKind::ApprovalResolved,
             AgentEvent::TurnFinished { .. } | AgentEvent::Error { .. } => SummaryChangeKind::TurnFinished,
-            AgentEvent::SessionTitleUpdated { .. } => SummaryChangeKind::Title,
+            AgentEvent::SessionTitleUpdated { .. } | AgentEvent::SessionTitleGenerating { .. } => {
+                SummaryChangeKind::Title
+            }
             _ => return None,
         };
         Some(Self { session_id: SessionId::new(""), kind })
@@ -658,9 +742,10 @@ struct LiveSession {
     selection: tokio::sync::Mutex<Option<(Arc<dyn Provider>, String)>>,
     memory_pre_compact_hook: Option<Arc<dyn Hook>>,
     plugins: Arc<PluginManager>,
-    title_provider: Option<Arc<dyn Provider>>,
-    title_model: String,
     title_started: AtomicBool,
+    title_revision: AtomicU64,
+    title_generating_revision: AtomicU64,
+    title_turn_finished: Notify,
     control: Arc<Mutex<RunControl>>,
     state: tokio::sync::Mutex<SessionState>,
     /// Shared with `state.permissions` so a mode switch applies on the next evaluation even while
@@ -675,6 +760,11 @@ struct LiveSession {
 }
 
 impl LiveSession {
+    pub(super) fn is_title_generating(&self) -> bool {
+        let active = self.title_generating_revision.load(Ordering::Acquire);
+        active != 0 && active == self.title_revision.load(Ordering::Acquire)
+    }
+
     async fn begin_exclusive(&self, busy_message: &'static str) -> Result<(), SessionError> {
         loop {
             let notified = self.idle_notify.notified();
@@ -991,6 +1081,8 @@ pub struct SessionManagerConfig {
     pub data_layout: Option<DataLayout>,
     pub plugin_config: PluginManagerConfig,
     pub event_channel_capacity: usize,
+    /// Allow background title requests to the provider. Scripted turn tests can disable them.
+    pub generate_session_titles: bool,
 }
 
 impl SessionManagerConfig {
@@ -1014,7 +1106,13 @@ impl SessionManagerConfig {
             data_layout: None,
             plugin_config: PluginManagerConfig::default(),
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
+            generate_session_titles: true,
         }
+    }
+
+    pub fn without_model_titles(mut self) -> Self {
+        self.generate_session_titles = false;
+        self
     }
 }
 
@@ -1027,6 +1125,7 @@ struct ManagerInner {
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
+    title_updates: tokio::sync::Mutex<()>,
     /// Wakes service-level summary streams when a session's list entry may have changed (K-230).
     summary: broadcast::Sender<SummaryChange>,
 }
@@ -1069,6 +1168,18 @@ impl SessionManager {
             .values()
             .filter(|live| live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).running)
             .count()
+    }
+
+    /// IDs of loaded sessions with an in-flight automatic or manual title generation request.
+    pub fn generating_title_sessions(&self) -> std::collections::HashSet<SessionId> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, live)| live.is_title_generating())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Snapshot of the current provider registry.
@@ -1220,6 +1331,7 @@ impl SessionManager {
                 memory_plugin,
                 plugins,
                 sessions: Mutex::new(HashMap::new()),
+                title_updates: tokio::sync::Mutex::new(()),
                 summary: broadcast::channel(256).0,
             }),
         }
@@ -1456,15 +1568,33 @@ impl SessionManager {
     /// currently pending permission prompts). Does not block on an in-progress turn.
     pub async fn snapshot(&self, session_id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         let sid = session_id.clone();
-        let (meta, messages, entries, usage, project_usage, resolved_prompts, classifier_decisions) = self
+        let (
+            meta,
+            messages,
+            entries,
+            usage,
+            project_usage,
+            resolved_prompts,
+            classifier_decisions,
+            todo_items,
+            mut process_timings,
+        ) = self
             .inner
             .store
             .call(move |s| {
                 let events = s.list_events_after(&sid, 0)?;
+                let mut process_timings = kith_protocol::event::timing::ProcessTimings::default();
+                for event in &events {
+                    process_timings.apply(event);
+                }
                 let resolved_prompts =
                     kith_protocol::event::resolved_prompts(events.iter().map(|envelope| &envelope.event));
                 let classifier_decisions =
                     kith_protocol::event::classifier_decisions(events.iter().map(|envelope| &envelope.event));
+                let todo_items = events.iter().rev().find_map(|envelope| match &envelope.event {
+                    AgentEvent::TodoUpdated { items } => Some(items.clone()),
+                    _ => None,
+                });
                 let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 let (messages, entries) = match &meta.leaf_entry_id {
                     Some(leaf) => {
@@ -1482,7 +1612,17 @@ impl SessionManager {
                     .map(|id| kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(id, 0))
                     .transpose()?
                     .unwrap_or_default();
-                Ok((meta, messages, entries, usage, project_usage, resolved_prompts, classifier_decisions))
+                Ok((
+                    meta,
+                    messages,
+                    entries,
+                    usage,
+                    project_usage,
+                    resolved_prompts,
+                    classifier_decisions,
+                    todo_items,
+                    process_timings,
+                ))
             })
             .await?;
 
@@ -1490,7 +1630,7 @@ impl SessionManager {
         let sid = meta.id.clone();
         self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
-        let (status, pending_permissions, pending_questions, pending_memory_proposals, live_mode) = {
+        let (status, pending_permissions, pending_questions, pending_memory_proposals, live_mode, title_generating) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
@@ -1500,23 +1640,31 @@ impl SessionManager {
                     live.questions.list_pending(),
                     live.memory_proposals.list_pending(),
                     Some(current_mode(live)),
+                    live.is_title_generating(),
                 )
             } else {
-                (meta.status, Vec::new(), Vec::new(), Vec::new(), None)
+                (meta.status, Vec::new(), Vec::new(), Vec::new(), None, false)
             }
         };
 
+        process_timings.now_ms = now_ms().max(process_timings.now_ms);
         Ok(SessionSnapshot {
             id: meta.id,
             project_id: meta.project_id,
             title: meta.title,
+            title_generating,
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: live_mode.unwrap_or(meta.permission_mode),
             status,
             leaf_entry_id: meta.leaf_entry_id,
             last_event_seq: meta.last_event_seq,
+            generation: None,
             messages,
+            truncated: false,
+            history_cursor: None,
+            history_outline: Vec::new(),
+            todo_items,
             entries,
             usage,
             project_usage,
@@ -1525,50 +1673,30 @@ impl SessionManager {
             pending_memory_proposals,
             resolved_prompts,
             classifier_decisions,
+            process_timings,
         })
     }
 
-    async fn maybe_generate_title(&self, live: &Arc<LiveSession>, prompt: &str) {
-        if live.title_started.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let sid = live.id.clone();
-        let has_title = self
+    pub async fn history_page(
+        &self,
+        session: &SessionId,
+        leaf: EntryId,
+        before: usize,
+        from: Option<usize>,
+    ) -> Result<kith_protocol::history::HistoryPage, SessionError> {
+        let session = session.clone();
+        let page = self
             .inner
             .store
-            .call(move |store| Ok(SessionRepository::new(&store.conn).get(&sid)?.and_then(|meta| meta.title).is_some()))
-            .await
-            .unwrap_or(true);
-        if has_title {
-            return;
-        }
-        let provider = live.title_provider.clone();
-        let model = live.title_model.clone();
-        let store = live.store.clone();
-        let hub = live.hub.clone();
-        let session = live.id.clone();
-        let prompt = prompt.to_string();
-        tokio::spawn(async move {
-            let fallback = fallback_title(&prompt);
-            let title = match provider {
-                Some(provider) => generate_title(provider, model, &prompt).await.unwrap_or(fallback),
-                None => fallback,
-            };
-            if title.is_empty() {
-                return;
-            }
-            let now = now_ms();
-            let update_session = session.clone();
-            let update_title = title.clone();
-            if let Ok(true) = store
-                .call(move |store| {
-                    SessionRepository::new(&store.conn).rename_if_untitled(&update_session, &update_title, now)
-                })
-                .await
-            {
-                hub.emit(AgentEvent::SessionTitleUpdated { title });
-            }
-        });
+            .call(move |store| {
+                let messages = store.load_branch(&session, &leaf)?;
+                if before == 0 || before > messages.len() || from.is_some_and(|target| target >= before) {
+                    return Err(StoreError::Invalid("invalid history cursor".into()));
+                }
+                Ok(history_page(messages, leaf, before, from))
+            })
+            .await?;
+        Ok(page)
     }
 
     /// Discover skills, custom subagents, and custom slash commands visible to `session_id` (K-141).
@@ -1650,9 +1778,6 @@ impl SessionManager {
         mode: BusyMode,
     ) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
-        if !text.trim().is_empty() {
-            self.maybe_generate_title(&live, &text).await;
-        }
         let text = self.expand_user_prompt(&live, text).await;
         let prompt = UserPrompt { text, images };
 
@@ -1667,7 +1792,7 @@ impl SessionManager {
             }
         };
         if started_now {
-            spawn_turn_runner(live, Some(prompt));
+            spawn_turn_runner(self.clone(), live, Some(prompt));
             return Ok(SendDisposition::Started);
         }
 
@@ -1707,7 +1832,7 @@ impl SessionManager {
                 Ok(())
             })
             .await?;
-        Ok(Self::resume_queue(live))
+        Ok(self.resume_queue(live))
     }
 
     pub async fn list_queued(&self, id: &SessionId) -> Result<Vec<QueuedMessage>, SessionError> {
@@ -1744,13 +1869,13 @@ impl SessionManager {
             })
             .await?;
         if now {
-            Self::resume_queue(live);
+            self.resume_queue(live);
         }
         Ok(())
     }
 
     // The previous runner may have finished while the store was writing the message.
-    fn resume_queue(live: Arc<LiveSession>) -> SendDisposition {
+    fn resume_queue(&self, live: Arc<LiveSession>) -> SendDisposition {
         {
             let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ctrl.running {
@@ -1759,7 +1884,7 @@ impl SessionManager {
             ctrl.running = true;
             ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
         }
-        spawn_turn_runner(live, None);
+        spawn_turn_runner(self.clone(), live, None);
         SendDisposition::Started
     }
 
@@ -1820,14 +1945,29 @@ impl SessionManager {
         if title.is_empty() || title.chars().count() > 200 {
             return Err(SessionError::Invalid("session title must be 1-200 characters".into()));
         }
+        let _guard = self.inner.title_updates.lock().await;
+        let live =
+            self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).cloned();
+        if let Some(live) = &live {
+            live.title_revision.fetch_add(1, Ordering::AcqRel);
+        }
         let sid = session_id.clone();
         let title = title.to_string();
+        let saved = title.clone();
         let now = now_ms();
-        let changed = self.inner.store.call(move |s| SessionRepository::new(&s.conn).rename(&sid, &title, now)).await?;
+        let changed = self.inner.store.call(move |s| SessionRepository::new(&s.conn).rename(&sid, &saved, now)).await?;
         if !changed {
             return Err(SessionError::NotFound("session"));
         }
-        self.notify_summary(SummaryChange { session_id: session_id.clone(), kind: SummaryChangeKind::Title });
+        if let Some(live) = live {
+            let was_generating = live.title_generating_revision.swap(0, Ordering::AcqRel) != 0;
+            live.hub.emit(AgentEvent::SessionTitleUpdated { title });
+            if was_generating {
+                live.hub.emit(AgentEvent::SessionTitleGenerating { generating: false });
+            }
+        } else {
+            self.notify_summary(SummaryChange { session_id: session_id.clone(), kind: SummaryChangeKind::Title });
+        }
         Ok(())
     }
 
@@ -2758,20 +2898,6 @@ impl SessionManager {
                 tools.register(tool);
             }
         }
-        let (title_provider, title_model) = config
-            .model
-            .title_model
-            .as_deref()
-            .and_then(|spec| self.providers().resolve(Some(spec)).ok().map(|resolved| (spec, resolved)))
-            .map(|(spec, (provider, model, canonical))| {
-                let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
-                    registry: Arc::clone(&self.inner.providers),
-                    spec: if spec.contains('/') { canonical } else { model.clone() },
-                    fallback: provider,
-                });
-                (Some(bound), model)
-            })
-            .unwrap_or((None, String::new()));
         let kith_home = self.home();
         let sandbox_slot = Arc::new(std::sync::Mutex::new(kith_sandbox::SandboxRuntime::from_prefs(
             config.sandbox,
@@ -2859,9 +2985,10 @@ impl SessionManager {
             selection: tokio::sync::Mutex::new(None),
             memory_pre_compact_hook,
             plugins: Arc::clone(&self.inner.plugins),
-            title_provider,
-            title_model,
-            title_started: AtomicBool::new(false),
+            title_started: AtomicBool::new(meta.title.as_ref().is_some_and(|title| !title.trim().is_empty())),
+            title_revision: AtomicU64::new(0),
+            title_generating_revision: AtomicU64::new(0),
+            title_turn_finished: Notify::new(),
             control,
             state: tokio::sync::Mutex::new(state),
             mode_slot,
@@ -2955,7 +3082,8 @@ impl UserPrompt {
 /// capturing a fresh [`ActivePluginSnapshot`] at the start of each turn so running turns stay
 /// isolated from mid-turn reloads while subsequent turns pick up updated plugins (K-084).
 async fn run_turns_withplugin_snapshots(
-    live: &LiveSession,
+    manager: &SessionManager,
+    live: &Arc<LiveSession>,
     state: &mut SessionState,
     initial_prompt: Option<UserPrompt>,
     mut next_cancel: impl FnMut() -> CancellationToken,
@@ -2963,7 +3091,8 @@ async fn run_turns_withplugin_snapshots(
     let mut reasons = Vec::new();
     if let Some(prompt) = initial_prompt {
         let turn = live.turn_agent(state, true).await;
-        let first = run_turn_with_file_capture(live, state, &turn.agent, prompt.into_message(), next_cancel()).await?;
+        let first =
+            run_turn_with_file_capture(manager, live, state, &turn.agent, prompt.into_message(), next_cancel()).await?;
         drop(turn);
         reasons.push(first);
         if !matches!(first, StopReason::EndTurn | StopReason::Interrupted) {
@@ -2980,7 +3109,7 @@ async fn run_turns_withplugin_snapshots(
         };
         let Some(next_prompt) = next_prompt else { break };
         let turn = live.turn_agent(state, true).await;
-        let reason = run_turn_with_file_capture(live, state, &turn.agent, next_prompt, next_cancel()).await?;
+        let reason = run_turn_with_file_capture(manager, live, state, &turn.agent, next_prompt, next_cancel()).await?;
         drop(turn);
         reasons.push(reason);
         if !matches!(reason, StopReason::EndTurn | StopReason::Interrupted) {
@@ -2991,7 +3120,8 @@ async fn run_turns_withplugin_snapshots(
 }
 
 async fn run_turn_with_file_capture(
-    live: &LiveSession,
+    manager: &SessionManager,
+    live: &Arc<LiveSession>,
     state: &mut SessionState,
     agent: &Agent,
     prompt: Message,
@@ -3007,11 +3137,17 @@ async fn run_turn_with_file_capture(
     }
 
     live.idle_notify.notify_waiters();
+    if !live.title_started.load(Ordering::Acquire)
+        && let Some(text) = title::title_source(&prompt)
+    {
+        manager.maybe_generate_title(live, &text).await;
+    }
     let before = capture(state.cwd.clone()).await;
     let started = std::time::Instant::now();
     let mut agent = agent.clone();
     agent.sink = Arc::new(FinalizingSink { inner: Arc::clone(&agent.sink), control: Arc::clone(&live.control) });
     let outcome = agent.run_turn_message(state, prompt, cancel).await;
+    live.title_turn_finished.notify_one();
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let after = capture(state.cwd.clone()).await;
     let changes = before
@@ -3093,7 +3229,7 @@ async fn settle_turn_memory(live: &LiveSession, messages: &[Message]) {
     }
 }
 
-fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserPrompt>) {
+fn spawn_turn_runner(manager: SessionManager, live: Arc<LiveSession>, mut initial_prompt: Option<UserPrompt>) {
     tokio::spawn(async move {
         let mut state = live.state.lock().await;
         loop {
@@ -3111,7 +3247,8 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserProm
                 token
             };
 
-            let outcome = run_turns_withplugin_snapshots(&live, &mut state, initial_prompt.take(), next_cancel).await;
+            let outcome =
+                run_turns_withplugin_snapshots(&manager, &live, &mut state, initial_prompt.take(), next_cancel).await;
             if matches!(outcome, Ok(ref reasons) if reasons.last() == Some(&StopReason::EndTurn)) {
                 let live_for_memory = Arc::clone(&live);
                 let messages = state.messages.clone();
@@ -3186,41 +3323,6 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserProm
     });
 }
 
-fn fallback_title(prompt: &str) -> String {
-    let line = prompt.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
-    let sentence = line.split(['.', '。', '!', '！', '?', '？']).next().unwrap_or(line).trim();
-    let title: String = sentence.chars().take(80).collect();
-    if title.is_empty() { "New session".into() } else { title }
-}
-
-async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str) -> Option<String> {
-    let prompt: String = prompt.chars().take(500).collect();
-    let request = ChatRequest {
-        model,
-        system: "Write a short title (at most 6 words) for the user's request. Reply with the title only, no quotes."
-            .into(),
-        messages: vec![Message::user_text(prompt)],
-        tools: Vec::new(),
-        max_tokens: 32,
-        temperature: Some(0.2),
-        thinking: ThinkingMode::Off,
-        end_user: None,
-        session_id: None,
-    };
-    let mut stream = provider.stream(request).await.ok()?;
-    let mut title = String::new();
-    while let Some(event) = stream.next().await {
-        match event {
-            Ok(kith_core::provider::ProviderEvent::TextDelta(text)) => title.push_str(&text),
-            Ok(kith_core::provider::ProviderEvent::Done(_)) => break,
-            Ok(_) => {}
-            Err(_) => return None,
-        }
-    }
-    let title = title.trim().trim_matches(['"', '“', '”']).trim();
-    (!title.is_empty()).then(|| title.chars().take(80).collect())
-}
-
 /// Expand a leading `~` to the home directory so typed paths work from the web client.
 pub(crate) fn expand_home(raw: &str) -> PathBuf {
     let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
@@ -3258,6 +3360,53 @@ fn effective_max_tokens(default_max_tokens: u32, model_max_output: u32, user_max
 mod tests {
     use super::*;
     use kith_core::agent::{DEFAULT_MAX_OUTPUT_CAP, DEFAULT_MAX_TOKENS};
+
+    #[test]
+    fn history_page_keeps_a_long_turn_and_its_tool_results_together() {
+        use kith_protocol::message::{ContentBlock, Role, ToolResultStatus};
+
+        let question = ToolCallId::new("question");
+        let mut messages = vec![
+            Message::user_text("first prompt"),
+            Message::assistant(vec![ContentBlock::ToolUse {
+                id: question.clone(),
+                name: "ask_user".into(),
+                input: serde_json::json!({}),
+            }]),
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::tool_result(question, "answer", ToolResultStatus::Ok)],
+            },
+            Message::user_text("long turn"),
+        ];
+        for index in 0..30 {
+            let call = ToolCallId::new(format!("call-{index}"));
+            messages.push(Message::assistant(vec![ContentBlock::ToolUse {
+                id: call.clone(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+            }]));
+            messages.push(Message {
+                role: Role::User,
+                content: vec![ContentBlock::tool_result(call, "output", ToolResultStatus::Ok)],
+            });
+        }
+        let leaf = EntryId::new("leaf");
+        let (page, outline) = tail_history_page(messages.clone(), leaf.clone(), messages.len());
+        assert_eq!(page.messages, messages[3..]);
+        assert_eq!(outline.len(), 1);
+        assert_eq!(outline[0].message_index, 0);
+        assert_eq!(outline[0].question, "first prompt");
+        let cursor = page.history_cursor.unwrap();
+        assert_eq!(cursor.before, 3);
+        assert_eq!(cursor.skipped_questions, 1);
+        let older = history_page(messages.clone(), leaf.clone(), cursor.before, None);
+        assert_eq!(older.messages, messages[..3]);
+        assert!(!older.truncated);
+        let jumped = history_page(messages.clone(), leaf, cursor.before, Some(0));
+        assert_eq!(jumped.messages, messages[..3]);
+        assert!(!jumped.truncated);
+    }
 
     #[test]
     fn proxy_validation_rejects_credentials_and_invalid_urls_without_echoing_them() {
@@ -3298,7 +3447,8 @@ mod tests {
     async fn config_rejects_proxy_credentials_on_save_and_read() {
         let home = tempfile::tempdir().unwrap();
         let store = crate::open_and_reconcile_store(home.path()).unwrap();
-        let mut options = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        let mut options =
+            SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![]))).without_model_titles();
         options.data_layout = Some(DataLayout::new(home.path()));
         let manager = SessionManager::new(store, options);
         let config = Config { proxy_url: Some("http://user:secret@localhost:8080".into()), ..Config::default() };
@@ -3316,7 +3466,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = crate::open_and_reconcile_store(home.path()).unwrap();
         let provider: Arc<dyn Provider> = Arc::new(kith_core::provider::FakeProvider::new(vec![]));
-        let mut options = SessionManagerConfig::new(Arc::clone(&provider));
+        let mut options = SessionManagerConfig::new(Arc::clone(&provider)).without_model_titles();
         options.data_layout = Some(DataLayout::new(home.path()));
         let manager = SessionManager::new(store, options);
         // A broken provider file must not prevent unrelated settings from being saved.
@@ -3333,7 +3483,8 @@ mod tests {
     async fn failed_proxy_reload_does_not_save_settings_and_can_be_retried() {
         let home = tempfile::tempdir().unwrap();
         let store = crate::open_and_reconcile_store(home.path()).unwrap();
-        let mut options = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        let mut options =
+            SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![]))).without_model_titles();
         options.data_layout = Some(DataLayout::new(home.path()));
         let manager = SessionManager::new(store, options);
         let providers_file = home.path().join("providers.toml");
@@ -3356,7 +3507,8 @@ mod tests {
     async fn stale_config_snapshot_is_rejected_with_conflict_and_keeps_newer_settings() {
         let home = tempfile::tempdir().unwrap();
         let store = crate::open_and_reconcile_store(home.path()).unwrap();
-        let mut options = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        let mut options =
+            SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![]))).without_model_titles();
         options.data_layout = Some(DataLayout::new(home.path()));
         let manager = SessionManager::new(store, options);
         let fresh = Config { proxy_url: Some("http://127.0.0.1:8081".into()), ..Config::default() };

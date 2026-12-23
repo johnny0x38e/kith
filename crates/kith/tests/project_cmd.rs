@@ -43,7 +43,8 @@ async fn project_list_run_and_chat_use_registered_project() {
         FakeOutcome::text("run answer"),
         FakeOutcome::text("chat answer"),
         FakeOutcome::text("office answer"),
-    ])));
+    ])))
+    .without_model_titles();
     cfg.data_layout = Some(kith_store::layout::DataLayout::new(tmp.path()));
     let sessions = SessionManager::new(store, cfg);
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));

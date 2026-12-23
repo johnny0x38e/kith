@@ -52,7 +52,7 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
         ]),
     ]));
 
-    let mut cfg = SessionManagerConfig::new(provider);
+    let mut cfg = SessionManagerConfig::new(provider).without_model_titles();
     cfg.default_cwd = work_dir.clone();
     let sessions = SessionManager::new(store.clone(), cfg);
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token));

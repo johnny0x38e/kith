@@ -383,6 +383,16 @@ impl HttpSseTransport {
         Ok(())
     }
 
+    pub async fn regenerate_session_title(&self, session: &SessionId) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/regenerate-title"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn delete_session(&self, session: &SessionId) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.delete(self.url(&format!("/v1/sessions/{session}"))))
@@ -774,9 +784,28 @@ impl HttpSseTransport {
     /// Fetch the session snapshot. The whole request, including reading the body, is bounded by
     /// [`crate::SESSION_LOAD_TIMEOUT`] so a stalled remote connection fails instead of hanging (K-260).
     pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
-        let req = self
-            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}"))))
-            .timeout(crate::SESSION_LOAD_TIMEOUT);
+        self.session_json(&format!("/v1/sessions/{session}")).await
+    }
+
+    pub async fn get_session_tail(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
+        self.session_json(&format!("/v1/sessions/{session}?tail=true")).await
+    }
+
+    pub async fn get_history(
+        &self,
+        session: &SessionId,
+        cursor: &kith_protocol::history::HistoryCursor,
+        from: Option<usize>,
+    ) -> Result<kith_protocol::history::HistoryPage, ClientError> {
+        let mut path = format!("/v1/sessions/{session}/history?leaf={}&before={}", cursor.leaf, cursor.before);
+        if let Some(target) = from {
+            path.push_str(&format!("&from={target}"));
+        }
+        self.session_json(&path).await
+    }
+
+    async fn session_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        let req = self.with_auth(self.client.get(self.url(path))).timeout(crate::SESSION_LOAD_TIMEOUT);
         let resp = req
             .send()
             .await
@@ -1269,9 +1298,29 @@ impl HttpSseTransport {
         session: &SessionId,
         after_seq: Option<u64>,
     ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
+        self.subscribe_session(session, after_seq, None).await
+    }
+
+    pub async fn subscribe_from(
+        &self,
+        session: &SessionId,
+        resume: &crate::SessionResume,
+    ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
+        self.subscribe_session(session, Some(resume.seq), resume.generation.as_deref()).await
+    }
+
+    async fn subscribe_session(
+        &self,
+        session: &SessionId,
+        after_seq: Option<u64>,
+        generation: Option<&str>,
+    ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
         let mut req = self
             .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/events"))))
             .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(generation) = generation {
+            req = req.query(&[("generation", generation)]);
+        }
         if let Some(seq) = after_seq {
             req = req.header("Last-Event-ID", seq.to_string());
         }

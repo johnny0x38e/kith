@@ -51,23 +51,18 @@ pub(super) struct SettingsPage {
     pub(super) models: super::model_settings::ModelSettingsState,
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
-    pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
-    pub(super) login_link: Option<Result<kith_protocol::auth::IssuedLoginCode, String>>,
+    pub(super) device_result: Option<kith_protocol::auth::IssuedDeviceToken>,
+    pub(super) login_link: Option<kith_protocol::auth::IssuedLoginCode>,
     pub(super) login_link_pending: bool,
     pub(super) login_link_origin: Option<String>,
     pub(super) tailscale_pending: bool,
     /// Shows proxy, link-local, and Tailscale IPv6 addresses in the LAN card.
     pub(super) show_other_remote_urls: bool,
     pub(super) owner_password: Entity<InputState>,
-    pub(super) owner_password_status: Option<(String, bool)>,
     pub(super) search_api_key: Entity<InputState>,
-    pub(super) search_status: Option<(String, bool)>,
     pub(super) web_fetch_domains: Entity<TextareaState>,
     pub(super) web_fetch_status: Option<String>,
     pub(super) proxy_url: Entity<InputState>,
-    #[cfg(target_os = "macos")]
-    pub(super) macos_cli_status: Option<(String, bool)>,
-    pub(super) error: Option<String>,
     pub(super) archive_search: Entity<InputState>,
     /// `None` shows every project. `Some(None)` shows sessions with no project.
     pub(super) archive_filter: Option<Option<kith_protocol::ids::ProjectId>>,
@@ -162,7 +157,6 @@ impl AppView {
         match tab {
             SettingsTab::Memory => {
                 self.editing_memory = None;
-                self.memory_error = None;
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
                     scope: kith_protocol::memory::MemoryScope::Global,
                     project: None,
@@ -258,16 +252,11 @@ impl AppView {
             tailscale_pending: false,
             show_other_remote_urls: false,
             owner_password,
-            owner_password_status: None,
             search_api_key,
-            search_status: None,
             web_fetch_domains,
             web_fetch_status: None,
             proxy_url,
-            #[cfg(target_os = "macos")]
-            macos_cli_status: None,
             rule_editor: None,
-            error: None,
             archive_search,
             archive_filter: None,
         });
@@ -278,25 +267,19 @@ impl AppView {
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshSkills { project: None });
     }
 
-    fn save_web_search_key(&mut self, cx: &mut Context<Self>) {
+    fn save_web_search_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
         let key = page.search_api_key.read(cx).value().trim().to_owned();
         if key.is_empty() {
-            if let Some(page) = &mut self.settings {
-                page.search_status = if self.web_search.key_from_env || self.web_search.has_stored_key {
-                    None
-                } else {
-                    Some((t("settings-api-key-enter").to_string(), true))
-                };
+            if !(self.web_search.key_from_env || self.web_search.has_stored_key) {
+                super::error_ui::push_error(t("settings-api-key-enter"), window, cx);
             }
             cx.notify();
             return;
         }
         let req = kith_protocol::config::SaveWebSearchRequest { api_key: Some(key), clear_api_key: false };
-        if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err()
-            && let Some(page) = &mut self.settings
-        {
-            page.search_status = Some((t("settings-link-closed").to_string(), true));
+        if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err() {
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -308,12 +291,10 @@ impl AppView {
         }
     }
 
-    fn clear_web_search_key(&mut self, cx: &mut Context<Self>) {
+    fn clear_web_search_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let req = kith_protocol::config::SaveWebSearchRequest { api_key: None, clear_api_key: true };
-        if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err()
-            && let Some(page) = &mut self.settings
-        {
-            page.search_status = Some((t("settings-link-closed").to_string(), true));
+        if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err() {
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -329,10 +310,8 @@ impl AppView {
             config: Box::new(config),
             dismiss: false,
         };
-        if self.cmd_tx.unbounded_send(cmd).is_err()
-            && let Some(page) = &mut self.settings
-        {
-            page.error = Some(t("settings-link-closed").to_string());
+        if self.cmd_tx.unbounded_send(cmd).is_err() {
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -346,7 +325,7 @@ impl AppView {
         if let Some(page) = &mut self.settings {
             page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
         }
-        self.save_config(false, cx);
+        self.save_config(false, window, cx);
         cx.notify();
     }
 
@@ -356,21 +335,17 @@ impl AppView {
             page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
         }
         self.config.web_fetch.allowed_domains.clear();
-        self.save_config(false, cx);
+        self.save_config(false, window, cx);
         cx.notify();
     }
 
-    fn create_device_token(&mut self, cx: &mut Context<Self>) {
+    fn create_device_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
         let label = page.device_label.read(cx).value().trim().to_owned();
         if label.is_empty() {
-            if let Some(page) = &mut self.settings {
-                page.device_result = Some(Err(t("settings-device-label-required").to_string()));
-            }
-        } else if self.cmd_tx.unbounded_send(UiCmd::CreateDevice { label }).is_err()
-            && let Some(page) = &mut self.settings
-        {
-            page.device_result = Some(Err(t("settings-link-closed").to_string()));
+            super::error_ui::push_error(t("settings-device-label-required"), window, cx);
+        } else if self.cmd_tx.unbounded_send(UiCmd::CreateDevice { label }).is_err() {
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -383,19 +358,24 @@ impl AppView {
         if connecting {
             self.link = t("link-connecting").to_string();
         }
-        self.save_ui_prefs();
+        self.save_ui_prefs(window, cx);
         cx.notify();
     }
 
-    fn set_memory_write_mode(&mut self, mode: kith_protocol::memory::MemoryWriteMode, cx: &mut Context<Self>) {
+    fn set_memory_write_mode(
+        &mut self,
+        mode: kith_protocol::memory::MemoryWriteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.config.memory.write_mode = mode;
-        self.save_config(false, cx);
+        self.save_config(false, window, cx);
         cx.notify();
     }
 
-    fn set_global_memory(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    fn set_global_memory(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.config.memory.global = enabled;
-        self.save_config(false, cx);
+        self.save_config(false, window, cx);
         let _ = self
             .cmd_tx
             .unbounded_send(UiCmd::ListMemories { scope: kith_protocol::memory::MemoryScope::Global, project: None });
@@ -424,14 +404,11 @@ impl AppView {
             .pt(px(tokens::SPACE_4))
             .pb(px(tokens::SPACE_6))
             .gap(px(tokens::SPACE_4));
-        if let Some(error) = page.error.as_ref() {
-            content = content.child(div().text_ui().text_color(theme.danger).child(error.clone()));
-        }
         for card in cards {
             content = content.child(card);
         }
-        if !self.link.is_empty() {
-            content = content.child(div().text_ui_small().text_color(theme.kit().text_muted).child(self.link.clone()));
+        if let Some(link) = self.link_notice(cx) {
+            content = content.child(link);
         }
         let body = if narrow {
             let service_label = self.settings_current_service_label();
@@ -815,8 +792,11 @@ impl AppView {
     ) -> Vec<AnyElement> {
         match page.tab {
             SettingsTab::General => self.general_cards(theme, kit, cx),
-            SettingsTab::Appearance => self.appearance_cards(theme, kit, cx),
-            SettingsTab::Preview => self.preview_cards(theme, kit, cx),
+            SettingsTab::Appearance => {
+                let mut cards = self.appearance_cards(theme, kit, cx);
+                cards.extend(self.preview_cards(theme, kit, cx));
+                cards
+            }
             SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
             SettingsTab::Usage => self.usage_cards(theme, kit),
             SettingsTab::Permissions => self.permission_cards(theme, kit, cx),
@@ -846,14 +826,14 @@ impl AppView {
                 choice(
                     format!("{value} px"),
                     current == value,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         if code {
                             this.ui_prefs.display.code_font_size = value;
                         } else {
                             this.ui_prefs.display.ui_font_size = value;
                         }
                         crate::theme::apply_sizes(this.ui_prefs.display, cx);
-                        this.save_ui_prefs();
+                        this.save_ui_prefs(window, cx);
                         cx.notify();
                     }),
                 )
@@ -918,7 +898,7 @@ impl AppView {
                         if this.ui_prefs.app_icon != icon {
                             this.ui_prefs.app_icon = icon;
                             super::app_icon::apply(icon, window);
-                            this.save_ui_prefs();
+                            this.save_ui_prefs(window, cx);
                             cx.notify();
                         }
                     })),
@@ -936,9 +916,9 @@ impl AppView {
                     choice(
                         t(key),
                         self.ui_prefs.busy_mode == mode,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.ui_prefs.busy_mode = mode;
-                            this.save_ui_prefs();
+                            this.save_ui_prefs(window, cx);
                             cx.notify();
                         }),
                     )
@@ -962,46 +942,33 @@ impl AppView {
                 cx.listener(|this, _, window, cx| this.change_language(Some("zh-CN"), window, cx)),
             ),
         ];
-        let width = self.ui_prefs.conversation_width;
-        let widths = vec![
-            choice(
-                t("settings-conversation-standard"),
-                width == ConversationWidth::Standard,
-                cx.listener(|this, _, _, cx| this.set_conversation_width(ConversationWidth::Standard, cx)),
-            ),
-            choice(
-                t("settings-conversation-full"),
-                width == ConversationWidth::Full,
-                cx.listener(|this, _, _, cx| this.set_conversation_width(ConversationWidth::Full, cx)),
-            ),
-        ];
         let detail = self.ui_prefs.conversation_detail;
         let detail_choices = vec![
             choice(
                 t("settings-conversation-concise"),
                 detail == super::ui_prefs::ConversationDetail::Concise,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.ui_prefs.conversation_detail = super::ui_prefs::ConversationDetail::Concise;
                     this.stream_groups_open.clear();
                     this.thinking_open.clear();
                     this.work_scrolls.clear();
                     this.work_groups_open.clear();
                     this.work_scroll_detached.clear();
-                    this.save_ui_prefs();
+                    this.save_ui_prefs(window, cx);
                     cx.notify();
                 }),
             ),
             choice(
                 t("settings-conversation-detailed"),
                 detail == super::ui_prefs::ConversationDetail::Detailed,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.ui_prefs.conversation_detail = super::ui_prefs::ConversationDetail::Detailed;
                     this.stream_groups_open.clear();
                     this.thinking_open.clear();
                     this.work_scrolls.clear();
                     this.work_groups_open.clear();
                     this.work_scroll_detached.clear();
-                    this.save_ui_prefs();
+                    this.save_ui_prefs(window, cx);
                     cx.notify();
                 }),
             ),
@@ -1028,9 +995,9 @@ impl AppView {
                 theme,
                 t("settings-notifications"),
                 Some(t("settings-notifications-hint")),
-                settings_switch("setting-notifications", self.ui_prefs.notifications, cx, |this, value, _, cx| {
+                settings_switch("setting-notifications", self.ui_prefs.notifications, cx, |this, value, window, cx| {
                     this.ui_prefs.notifications = value;
-                    this.save_ui_prefs();
+                    this.save_ui_prefs(window, cx);
                     cx.notify();
                 }),
             ));
@@ -1043,12 +1010,6 @@ impl AppView {
                 kit,
                 t("settings-conversation"),
                 vec![
-                    settings_row(
-                        theme,
-                        t("settings-conversation-width"),
-                        None,
-                        settings_segmented_control("setting-width", kit, widths),
-                    ),
                     settings_row(
                         theme,
                         t("settings-conversation-detail"),
@@ -1229,22 +1190,35 @@ impl AppView {
         ]
     }
 
-    fn save_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
+    fn save_display_prefs(&mut self, display: DisplayPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_display_prefs(display, cx);
-        self.save_ui_prefs();
+        self.save_ui_prefs(window, cx);
         cx.notify();
     }
 
     fn preview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let display = self.ui_prefs.display;
+        let width = self.ui_prefs.conversation_width;
+        let widths = vec![
+            choice(
+                t("settings-conversation-standard"),
+                width == ConversationWidth::Standard,
+                cx.listener(|this, _, window, cx| this.set_conversation_width(ConversationWidth::Standard, window, cx)),
+            ),
+            choice(
+                t("settings-conversation-full"),
+                width == ConversationWidth::Full,
+                cx.listener(|this, _, window, cx| this.set_conversation_width(ConversationWidth::Full, window, cx)),
+            ),
+        ];
         let layouts = [(PreviewLayout::Full, "preview-full"), (PreviewLayout::Split, "preview-split")]
             .into_iter()
             .map(|(preview_layout, label)| {
                 choice(
                     t(label),
                     display.preview_layout == preview_layout,
-                    cx.listener(move |this, _, _, cx| {
-                        this.save_display_prefs(DisplayPrefs { preview_layout, ..this.ui_prefs.display }, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.save_display_prefs(DisplayPrefs { preview_layout, ..this.ui_prefs.display }, window, cx);
                     }),
                 )
             })
@@ -1255,8 +1229,8 @@ impl AppView {
                 choice(
                     t(label),
                     display.diff_layout == diff_layout,
-                    cx.listener(move |this, _, _, cx| {
-                        this.save_display_prefs(DisplayPrefs { diff_layout, ..this.ui_prefs.display }, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.save_display_prefs(DisplayPrefs { diff_layout, ..this.ui_prefs.display }, window, cx);
                     }),
                 )
             })
@@ -1271,9 +1245,9 @@ impl AppView {
             choice(
                 t(label),
                 display.diff_changes == style,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     let prefs = DisplayPrefs { diff_changes: style, ..this.ui_prefs.display };
-                    this.save_display_prefs(prefs, cx);
+                    this.save_display_prefs(prefs, window, cx);
                 }),
             )
         })
@@ -1283,12 +1257,20 @@ impl AppView {
                 theme,
                 kit,
                 t("settings-layout"),
-                vec![settings_row(
-                    theme,
-                    t("settings-preview-layout"),
-                    Some(t("settings-preview-hint")),
-                    settings_segmented_control("setting-preview", kit, layouts),
-                )],
+                vec![
+                    settings_row(
+                        theme,
+                        t("settings-conversation-width"),
+                        None,
+                        settings_segmented_control("setting-width", kit, widths),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-preview-layout"),
+                        Some(t("settings-preview-hint")),
+                        settings_segmented_control("setting-preview", kit, layouts),
+                    ),
+                ],
             ),
             settings_card(
                 theme,
@@ -1305,9 +1287,9 @@ impl AppView {
                         theme,
                         t("diff-soft-wrap"),
                         None,
-                        settings_switch("setting-diff-wrap", display.diff_soft_wrap, cx, |this, value, _, cx| {
+                        settings_switch("setting-diff-wrap", display.diff_soft_wrap, cx, |this, value, window, cx| {
                             let prefs = DisplayPrefs { diff_soft_wrap: value, ..this.ui_prefs.display };
-                            this.save_display_prefs(prefs, cx);
+                            this.save_display_prefs(prefs, window, cx);
                         }),
                     ),
                     settings_row(
@@ -1332,10 +1314,10 @@ impl AppView {
 
     fn permission_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
-        let default_select: super::chat::PermissionModeSelectHandler = Rc::new(move |mode, _, _, cx| {
+        let default_select: super::chat::PermissionModeSelectHandler = Rc::new(move |mode, _, window, cx| {
             let _ = view.update(cx, |this, cx| {
                 this.config.permissions.mode = mode;
-                this.save_config(false, cx);
+                this.save_config(false, window, cx);
                 cx.notify();
             });
         });
@@ -1344,18 +1326,18 @@ impl AppView {
             choice(
                 t("settings-sandbox-network-restricted"),
                 self.config.sandbox.network == SandboxNetwork::Restricted,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.config.sandbox.network = SandboxNetwork::Restricted;
-                    this.save_config(false, cx);
+                    this.save_config(false, window, cx);
                     cx.notify();
                 }),
             ),
             choice(
                 t("settings-sandbox-network-enabled"),
                 self.config.sandbox.network == SandboxNetwork::Enabled,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.config.sandbox.network = SandboxNetwork::Enabled;
-                    this.save_config(false, cx);
+                    this.save_config(false, window, cx);
                     cx.notify();
                 }),
             ),
@@ -1363,9 +1345,9 @@ impl AppView {
         let sandbox = if beast {
             Switch::new("setting-sandbox").checked(false).disabled(true).into_any_element()
         } else {
-            settings_switch("setting-sandbox", self.config.sandbox.enabled, cx, |this, value, _, cx| {
+            settings_switch("setting-sandbox", self.config.sandbox.enabled, cx, |this, value, window, cx| {
                 this.config.sandbox.enabled = value;
-                this.save_config(false, cx);
+                this.save_config(false, window, cx);
                 cx.notify();
             })
         };
@@ -1408,8 +1390,8 @@ impl AppView {
                 theme,
                 t("settings-memory-global"),
                 None,
-                settings_switch("setting-global-memory", self.config.memory.global, cx, |this, value, _, cx| {
-                    this.set_global_memory(value, cx);
+                settings_switch("setting-global-memory", self.config.memory.global, cx, |this, value, window, cx| {
+                    this.set_global_memory(value, window, cx);
                 }),
             ));
             let mode = self.config.memory.write_mode;
@@ -1424,40 +1406,27 @@ impl AppView {
                         choice(
                             t("settings-memory-write-ask"),
                             mode == kith_protocol::memory::MemoryWriteMode::Ask,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Ask, cx);
+                            cx.listener(|this, _, window, cx| {
+                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Ask, window, cx);
                             }),
                         ),
                         choice(
                             t("settings-memory-write-auto"),
                             mode == kith_protocol::memory::MemoryWriteMode::Auto,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Auto, cx);
+                            cx.listener(|this, _, window, cx| {
+                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Auto, window, cx);
                             }),
                         ),
                         choice(
                             t("settings-memory-write-off"),
                             mode == kith_protocol::memory::MemoryWriteMode::Off,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Off, cx);
+                            cx.listener(|this, _, window, cx| {
+                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Off, window, cx);
                             }),
                         ),
                     ],
                 ),
             ));
-        }
-        if let Some(error) = &self.memory_error {
-            rows.push(
-                h_flex()
-                    .w_full()
-                    .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
-                    .items_center()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.danger)
-                    .child(error.clone())
-                    .into_any_element(),
-            );
         }
         if self.listed_memories.is_empty() {
             rows.push(settings_empty_row(IconName::Inbox, t("settings-memory-empty")));
@@ -1485,7 +1454,6 @@ impl AppView {
                                         .label(t("memory-cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.editing_memory = None;
-                                            this.memory_error = None;
                                             cx.notify();
                                         })),
                                 )
@@ -1493,7 +1461,7 @@ impl AppView {
                                     action_button(Button::new(("memory-save", index)))
                                         .primary()
                                         .label(t("memory-save"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             let content = this.memory_edit.read(cx).value().trim().to_owned();
                                             if content.is_empty() {
                                                 return;
@@ -1508,7 +1476,7 @@ impl AppView {
                                                 })
                                                 .is_err()
                                             {
-                                                this.memory_error = Some(t("settings-link-closed").to_string());
+                                                super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                             }
                                             cx.notify();
                                         })),
@@ -1530,7 +1498,6 @@ impl AppView {
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.editing_memory = Some(edit_id.clone());
-                            this.memory_error = None;
                             this.memory_edit.update(cx, |state, cx| {
                                 state.set_value(edit_content.clone(), window, cx);
                             });
@@ -1544,7 +1511,7 @@ impl AppView {
                             gpui_kit::assets::IconName::Trash,
                             t("settings-memory-delete"),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if this
                                 .cmd_tx
                                 .unbounded_send(UiCmd::DeleteMemory {
@@ -1554,7 +1521,7 @@ impl AppView {
                                 })
                                 .is_err()
                             {
-                                this.memory_error = Some(t("settings-link-closed").to_string());
+                                super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                 cx.notify();
                             }
                         })),
@@ -1619,44 +1586,36 @@ impl AppView {
                     action_button(Button::new("create-device"))
                         .primary()
                         .label(t("settings-device-create"))
-                        .on_click(cx.listener(|this, _, _, cx| this.create_device_token(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.create_device_token(window, cx))),
                 )
                 .into_any_element(),
         )];
-        if let Some(result) = &page.device_result {
-            rows.push(match result {
-                Ok(issued) => {
-                    let copy = t("settings-device-copy");
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(tokens::SPACE_3))
-                        .py(px(tokens::SPACE_2))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(tokens::SPACE_1))
-                                .text_ui_small()
-                                .child(t("settings-device-created"))
-                                .child(div().truncate().child(issued.token.clone())),
-                        )
-                        .child(crate::tooltip::clipboard_caption_tooltip(
-                            Clipboard::new(SharedString::from(format!("copy-token-{}", issued.device.id)))
-                                .small()
-                                .value(issued.token.clone()),
-                            SharedString::from(format!("copy-token-tip-{}", issued.device.id)),
-                            copy,
-                        ))
-                        .into_any_element()
-                }
-                Err(message) => div()
+        if let Some(issued) = &page.device_result {
+            let copy = t("settings-device-copy");
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_3))
                     .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.danger)
-                    .child(message.clone())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(tokens::SPACE_1))
+                            .text_ui_small()
+                            .child(t("settings-device-created"))
+                            .child(div().truncate().child(issued.token.clone())),
+                    )
+                    .child(crate::tooltip::clipboard_caption_tooltip(
+                        Clipboard::new(SharedString::from(format!("copy-token-{}", issued.device.id)))
+                            .small()
+                            .value(issued.token.clone()),
+                        SharedString::from(format!("copy-token-tip-{}", issued.device.id)),
+                        copy,
+                    ))
                     .into_any_element(),
-            });
+            );
         }
         if self.devices.is_empty() {
             rows.push(settings_empty_row(IconName::Inbox, t("settings-devices-empty")));
@@ -1677,9 +1636,9 @@ impl AppView {
                         gpui_kit::assets::IconName::Ban,
                         t("settings-device-revoke"),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.cmd_tx.unbounded_send(UiCmd::RevokeDevice(id.clone())).is_err() {
-                            this.link = t("settings-link-closed").to_string();
+                            super::error_ui::push_error(t("settings-link-closed"), window, cx);
                             cx.notify();
                         }
                     }))
@@ -1714,57 +1673,37 @@ impl AppView {
                 action_button(Button::new("save-owner-password"))
                     .primary()
                     .label(if enabled { t("settings-password-update") } else { t("settings-password-set") })
-                    .on_click(cx.listener(|this, _, _, cx| this.save_owner_password(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save_owner_password(window, cx))),
             );
         if enabled {
             controls = controls.child(
                 action_button(Button::new("clear-owner-password"))
                     .ghost()
                     .label(t("settings-password-clear"))
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_owner_password(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_owner_password(window, cx))),
             );
         }
-        let mut rows = vec![settings_row(theme, label, Some(t("settings-password-hint")), controls.into_any_element())];
-        if let Some((message, is_error)) = &page.owner_password_status {
-            rows.push(
-                div()
-                    .id("owner-password-feedback")
-                    .test_support()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(if *is_error { theme.danger } else { theme.kit().text_muted })
-                    .child(message.clone())
-                    .into_any_element(),
-            );
-        }
+        let rows = vec![settings_row(theme, label, Some(t("settings-password-hint")), controls.into_any_element())];
         settings_card(theme, kit, t("settings-password-card"), rows)
     }
 
-    fn save_owner_password(&mut self, cx: &mut Context<Self>) {
+    fn save_owner_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
         let password = page.owner_password.read(cx).value().to_string();
         if password.chars().count() < 8 {
-            if let Some(page) = &mut self.settings {
-                page.owner_password_status = Some((t("settings-password-too-short").to_string(), true));
-            }
+            super::error_ui::push_error(t("settings-password-too-short"), window, cx);
             cx.notify();
             return;
         }
-        if let Some(page) = &mut self.settings {
-            page.owner_password_status = None;
-        }
         if self.cmd_tx.unbounded_send(UiCmd::SetOwnerPassword(password)).is_err() {
-            self.link = t("settings-link-closed").to_string();
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
 
-    fn clear_owner_password(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.settings {
-            page.owner_password_status = None;
-        }
+    fn clear_owner_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cmd_tx.unbounded_send(UiCmd::ClearOwnerPassword).is_err() {
-            self.link = t("settings-link-closed").to_string();
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -1840,7 +1779,7 @@ impl AppView {
                 )],
             );
         };
-        let mut rows = vec![
+        let rows = vec![
             macos_cli_target_row(
                 theme,
                 &source,
@@ -1860,10 +1799,7 @@ impl AppView {
                 cx,
             ),
         ];
-        if let Some((message, is_error)) = &page.macos_cli_status {
-            let color = if *is_error { theme.danger } else { kit.status_healthy };
-            rows.push(settings_detail_row(theme, message.clone(), None, div().text_color(color).into_any_element()));
-        }
+        let _ = page;
         settings_card_with_header(
             theme,
             kit,
@@ -1928,27 +1864,17 @@ impl AppView {
                 action_button(Button::new("save-web-search-key"))
                     .primary()
                     .label(t("settings-provider-save"))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_web_search_key(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save_web_search_key(window, cx))),
             );
         if self.web_search.has_stored_key {
             search_controls = search_controls.child(
                 action_button(Button::new("clear-web-search-key"))
                     .ghost()
                     .label(t("settings-provider-clear-key"))
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_web_search_key(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_web_search_key(window, cx))),
             );
         }
-        let mut search_rows = vec![settings_row(theme, label, None, search_controls.into_any_element())];
-        if let Some((message, is_error)) = &page.search_status {
-            search_rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(if *is_error { theme.danger } else { theme.kit().text_muted })
-                    .child(message.clone())
-                    .into_any_element(),
-            );
-        }
+        let search_rows = vec![settings_row(theme, label, None, search_controls.into_any_element())];
         settings_card(theme, kit, t("settings-web-search"), search_rows)
     }
 
@@ -1964,12 +1890,12 @@ impl AppView {
             theme,
             t("settings-web-fetch-allowlist"),
             Some(t("settings-web-fetch-allowlist-hint")),
-            settings_switch("setting-web-fetch-allowlist", enabled, cx, |this, value, _, cx| {
+            settings_switch("setting-web-fetch-allowlist", enabled, cx, |this, value, window, cx| {
                 this.config.web_fetch.allowlist_enabled = value;
                 if let Some(page) = &mut this.settings {
                     page.web_fetch_status = None;
                 }
-                this.save_config(false, cx);
+                this.save_config(false, window, cx);
                 cx.notify();
             }),
         )];
@@ -2118,7 +2044,11 @@ impl AppView {
                         .gap(px(tokens::SPACE_1))
                         .pb(px(tokens::SPACE_2))
                         .child(row)
-                        .child(div().text_caption().text_color(theme.danger).child(error.to_owned()))
+                        .child(super::error_ui::error_inline_note(
+                            format!("plugin-error-{index}"),
+                            error.to_owned().into(),
+                            theme,
+                        ))
                         .into_any_element(),
                 );
             } else {
@@ -2771,31 +2701,32 @@ fn macos_cli_target_row(
         t("settings-macos-cli-install")
     };
     let button = action_button(Button::new(id).label(btn_label).disabled(blocked)).on_click(cx.listener(
-        move |this, _, _, cx| {
-            let result = super::macos_cli::install(target);
-            let status = match result {
-                Ok(path) => (
-                    t_args(
-                        "settings-macos-cli-installed",
-                        &[("path", kith_i18n::FluentValue::from(path.display().to_string().as_str()))],
-                    )
-                    .to_string(),
-                    false,
-                ),
-                Err(super::macos_cli::InstallError::Cancelled) => {
-                    (t("settings-macos-cli-cancelled").to_string(), false)
+        move |_this, _, window, cx| {
+            match super::macos_cli::install(target) {
+                Ok(path) => {
+                    super::error_ui::push_success_toast(
+                        t_args(
+                            "settings-macos-cli-installed",
+                            &[("path", kith_i18n::FluentValue::from(path.display().to_string().as_str()))],
+                        ),
+                        None,
+                        window,
+                        cx,
+                    );
                 }
-                Err(super::macos_cli::InstallError::Failed(err)) => (
-                    t_args(
-                        "settings-macos-cli-install-failed",
-                        &[("error", kith_i18n::FluentValue::from(err.as_str()))],
-                    )
-                    .to_string(),
-                    true,
-                ),
-            };
-            if let Some(page) = &mut this.settings {
-                page.macos_cli_status = Some(status);
+                Err(super::macos_cli::InstallError::Cancelled) => {
+                    super::error_ui::push_info_toast(t("settings-macos-cli-cancelled"), None, window, cx);
+                }
+                Err(super::macos_cli::InstallError::Failed(err)) => {
+                    super::error_ui::push_error(
+                        t_args(
+                            "settings-macos-cli-install-failed",
+                            &[("error", kith_i18n::FluentValue::from(err.as_str()))],
+                        ),
+                        window,
+                        cx,
+                    );
+                }
             }
             cx.notify();
         },
@@ -3174,6 +3105,22 @@ pub(super) fn settings_hint(hint: impl Into<SharedString>, theme: &Theme) -> imp
         .aria_label(t("settings-hint"))
         .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
         .tooltip(move |window, cx| super::tooltip::caption_tooltip(hint.clone(), window, cx))
+}
+
+/// Stacked field label + control block for forms inside settings dialogs.
+/// Non-warning hints sit in the standard info tooltip beside the label.
+pub(super) fn settings_dialog_field(
+    theme: &Theme,
+    label: impl IntoElement,
+    hint: Option<SharedString>,
+    control: impl IntoElement,
+) -> AnyElement {
+    let header = h_flex()
+        .items_center()
+        .gap(px(tokens::SPACE_1))
+        .child(div().text_field_label().text_color(theme.foreground).child(label))
+        .when_some(hint, |row, hint| row.child(settings_hint(hint, theme)));
+    v_flex().w_full().gap(px(tokens::SPACE_1_5)).child(header).child(control).into_any_element()
 }
 
 pub(super) fn settings_status_dot(id: impl Into<ElementId>, configured: bool, kit: &KithTokens) -> AnyElement {
@@ -3707,16 +3654,17 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.expect("app view");
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(1500.)));
         cx.update(|window, cx| {
             window.activate_window();
             app.update(cx, |view, cx| view.show_settings(window, cx));
             window.render_frame(cx);
-            for id in ["setting-language", "setting-width", "setting-conversation-detail", "setting-busy-mode"] {
+            for id in ["setting-language", "setting-conversation-detail", "setting-busy-mode"] {
                 assert_eq!(window.find(id).bounds().size.height, px(tokens::SETTINGS_CHOICE_HEIGHT));
             }
-            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Preview, None, window, cx));
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
-            for id in ["setting-preview", "setting-diff-layout", "setting-diff-changes"] {
+            for id in ["setting-width", "setting-preview", "setting-diff-layout", "setting-diff-changes"] {
                 assert_eq!(window.find(id).bounds().size.height, px(tokens::SETTINGS_CHOICE_HEIGHT));
             }
             window.click("setting-preview-1", cx);
@@ -3996,9 +3944,10 @@ mod tests {
             }));
             app.update(cx, |view, cx| {
                 view.apply_update(0, UiUpdate::ConfigSaved { result: Err("invalid proxy".into()), dismiss: false }, window, cx);
-                view.save_config(false, cx);
+                view.save_config(false, window, cx);
             });
-            assert!(app.read(cx).settings.as_ref().unwrap().error.is_some());
+            let error_toasts = window.notifications(cx).len();
+            assert_eq!(error_toasts, 1);
             assert!(std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
                 matches!(cmd, UiCmd::SaveConfig { config, .. } if config.proxy_url.as_deref() == Some("http://service:8080"))
             }));
@@ -4019,7 +3968,7 @@ mod tests {
                 }).unwrap();
                 app.update(cx, |view, cx| view.apply_update(0, UiUpdate::ConfigSaved { result: Ok(saved), dismiss: false }, window, cx));
                 assert_eq!(app.read(cx).config.proxy_url.as_deref(), expected);
-                assert!(app.read(cx).settings.as_ref().unwrap().error.is_none());
+                assert_eq!(window.notifications(cx).len(), error_toasts);
             }
 
             // A reopened page for a different service also receives its delayed config.
@@ -4286,6 +4235,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn service_editor_opens_as_dialog_and_cancel_keeps_saved_service(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.services =
+                    vec![crate::connection::SavedService::for_test("srv", "My server", "https://example.com")];
+                view.open_settings_at(SettingsTab::Connection, None, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("service-dialog").is_none());
+            assert!(window.try_find("save-server").is_none());
+            window.click("service-add", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("service-dialog").is_some());
+            window.click("save-server", cx);
+            window.render_frame(cx);
+            assert!(!window.notifications(cx).is_empty());
+            window.click("cancel-server", cx);
+            window.render_frame(cx);
+            window.click("service-edit-srv", cx);
+            window.render_frame(cx);
+            let page = app.read(cx).settings.as_ref().unwrap();
+            assert_eq!(page.connection.name.read(cx).value().as_ref(), "My server");
+            assert_eq!(page.connection.url.read(cx).value().as_ref(), "https://example.com");
+            assert!(page.connection.token.read(cx).value().is_empty());
+            window.click("cancel-server", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).services[0].name, "My server");
+        });
+    }
+
+    #[gpui::test]
     fn devices_tab_manages_owner_password_on_local_service_only(cx: &mut TestAppContext) {
         use crate::live::{UiCmd, UiUpdate};
 
@@ -4317,7 +4311,7 @@ mod tests {
             });
             window.click("save-owner-password", cx);
             window.render_frame(cx);
-            assert!(window.try_find("owner-password-feedback").is_some());
+            assert!(!window.notifications(cx).is_empty());
             assert!(
                 !std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SetOwnerPassword(_)))
             );

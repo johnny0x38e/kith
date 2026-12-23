@@ -16,6 +16,8 @@ use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableMask;
+use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -226,13 +228,39 @@ impl AppView {
             .when_some(project, |row, project| row.child(context(IconName::Folder, &project.name)))
             .children(branch.map(|name| context(IconName::GitBranch, name)))
             .when_some(session, |row, session| {
-                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.kit().text_muted)).child(
+                let regenerating = self.is_summary_title_generating(session);
+                let title_el: AnyElement = if regenerating {
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(
+                            div()
+                                .id("header-title-spinner")
+                                .test_support()
+                                .flex_none()
+                                .child(Spinner::new().xsmall().color(theme.kit().text_muted)),
+                        )
+                        .child(
+                            div().min_w_0().when(compact, |title| title.max_w(px(154.))).child(
+                                ShimmerText::new(session_label(session))
+                                    .id("header-title-shimmer")
+                                    .spread(0.55)
+                                    .highlight_color(theme.foreground)
+                                    .text_color(theme.kit().text_muted)
+                                    .truncate(),
+                            ),
+                        )
+                        .into_any_element()
+                } else {
                     div()
                         .min_w_0()
                         .when(compact, |title| title.max_w(px(154.)))
                         .truncate()
-                        .child(session_label(session)),
-                )
+                        .child(session_label(session))
+                        .into_any_element()
+                };
+                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.kit().text_muted)).child(title_el)
             })
     }
 
@@ -601,6 +629,7 @@ mod tests {
                     id: SessionId::new("split"),
                     project_id: Some(ProjectId::new("split-project")),
                     title: Some("磁盘备份，在备份完成后继续处理后续任务".into()),
+                    title_generating: false,
                     archived_at: None,
                     cwd: None,
                     model: None,

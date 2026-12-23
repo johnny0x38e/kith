@@ -1,6 +1,7 @@
 //! Image attachment selection and preview decoding (K-150).
 
 use super::app::AppView;
+use super::error_ui;
 use super::i18n::t;
 use base64::Engine as _;
 #[cfg(not(target_family = "wasm"))]
@@ -124,11 +125,11 @@ impl AppView {
             .unwrap_or(false)
     }
 
-    fn images_allowed(&mut self, cx: &mut Context<Self>) -> bool {
+    fn images_allowed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.current_model_supports_images() {
             return true;
         }
-        self.attachment_error = Some(t("chat-images-unsupported").to_string());
+        error_ui::push_error(t("chat-images-unsupported"), window, cx);
         cx.notify();
         false
     }
@@ -136,19 +137,18 @@ impl AppView {
     pub(super) fn receive_images(
         &mut self,
         result: Result<Vec<ImageAttachment>, &'static str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match result {
             Ok(images) => {
                 let room = MAX_IMAGES_PER_MESSAGE.saturating_sub(self.attachments.len());
                 if images.len() > room {
-                    self.attachment_error = Some(t("chat-image-limit").to_string());
-                } else {
-                    self.attachment_error = None;
+                    error_ui::push_error(t("chat-image-limit"), window, cx);
                 }
                 self.attachments.extend(images.into_iter().take(room));
             }
-            Err(key) => self.attachment_error = Some(t(key).to_string()),
+            Err(key) => error_ui::push_error(t(key), window, cx),
         }
         cx.notify();
     }
@@ -156,22 +156,21 @@ impl AppView {
     pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.attachments.len() {
             self.attachments.remove(index);
-            self.attachment_error = None;
             cx.notify();
         }
     }
 
     /// Attach images from a paste payload. Returns whether the paste was consumed.
-    pub(super) fn paste_images(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_images(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(payload) = clipboard_payload(item) else {
             return false;
         };
-        if !self.images_allowed(cx) {
+        if !self.images_allowed(window, cx) {
             return true;
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let images = cx.background_executor().spawn(async move { payload.decode() }).await;
-            let _ = this.update(cx, |this, cx| this.receive_images(images, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.receive_images(images, window, cx));
         })
         .detach();
         true
@@ -181,17 +180,18 @@ impl AppView {
     pub(super) fn receive_pasted_images(
         &mut self,
         result: Result<Vec<ImageAttachment>, &'static str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.images_allowed(cx) {
+        if !self.images_allowed(window, cx) {
             return;
         }
-        self.receive_images(result, cx);
+        self.receive_images(result, window, cx);
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn pick_images(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.images_allowed(cx) {
+    pub(super) fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.images_allowed(window, cx) {
             return;
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -200,31 +200,31 @@ impl AppView {
             multiple: true,
             prompt: Some(t("chat-attach")),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let images = cx.background_executor().spawn(async move { read_paths(paths) }).await;
-            let _ = this.update(cx, |this, cx| this.receive_images(images, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.receive_images(images, window, cx));
         })
         .detach();
     }
 
     #[cfg(target_family = "wasm")]
-    pub(super) fn pick_images(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.images_allowed(cx) {
+    pub(super) fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.images_allowed(window, cx) {
             return;
         }
         let receiver = match web_picker() {
             Ok(receiver) => receiver,
             Err(key) => {
-                self.attachment_error = Some(t(key).to_string());
+                error_ui::push_error(t(key), window, cx);
                 cx.notify();
                 return;
             }
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(files) = receiver.await else { return };
             let images = read_web_files(files).await;
-            let _ = this.update(cx, |this, cx| this.receive_images(images, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.receive_images(images, window, cx));
         })
         .detach();
     }

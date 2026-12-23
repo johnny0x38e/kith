@@ -7,7 +7,6 @@
 pub(super) enum SettingsTab {
     General,
     Appearance,
-    Preview,
     Connection,
     Model,
     Usage,
@@ -32,7 +31,6 @@ impl SettingsTab {
         match self {
             Self::General => IconName::SlidersHorizontal,
             Self::Appearance => IconName::Palette,
-            Self::Preview => IconName::PanelsTopLeft,
             Self::Connection => IconName::Server,
             Self::Model => IconName::Bot,
             Self::Usage => IconName::ChartPie,
@@ -67,7 +65,6 @@ impl SettingsTab {
 pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::General, "settings-tab-general"),
     (SettingsTab::Appearance, "settings-appearance"),
-    (SettingsTab::Preview, "settings-tab-preview"),
     (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Model, "settings-tab-model"),
     (SettingsTab::Usage, "settings-tab-usage"),

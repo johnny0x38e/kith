@@ -13,5 +13,6 @@ env.development
 # Generated browser bindings
 /dist
 /crates/kith-web/www/pkg/
+/crates/kith-web/www/.web-build.*/
 /crates/kith-web/www/assets/flying.svg
 /crates/kith-web/www/assets/perched.svg

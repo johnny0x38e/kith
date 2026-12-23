@@ -211,6 +211,11 @@ impl FetchSse {
         Ok(())
     }
 
+    pub async fn regenerate_session_title(&self, session: &SessionId) -> Result<(), ClientError> {
+        self.request("POST", &format!("/v1/sessions/{session}/regenerate-title"), None, None, None).await?;
+        Ok(())
+    }
+
     pub async fn set_session_archived(&self, session: &SessionId, archived: bool) -> Result<(), ClientError> {
         self.request("PATCH", &format!("/v1/sessions/{session}"), Some(json!({ "archived": archived })), None, None)
             .await?;
@@ -456,6 +461,27 @@ impl FetchSse {
 
     /// Fetch the session snapshot with a `SESSION_LOAD_TIMEOUT` deadline on the whole request (K-260).
     pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
+        self.session_json(&format!("/v1/sessions/{session}")).await
+    }
+
+    pub async fn get_session_tail(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
+        self.session_json(&format!("/v1/sessions/{session}?tail=true")).await
+    }
+
+    pub async fn get_history(
+        &self,
+        session: &SessionId,
+        cursor: &kith_protocol::history::HistoryCursor,
+        from: Option<usize>,
+    ) -> Result<kith_protocol::history::HistoryPage, ClientError> {
+        let mut path = format!("/v1/sessions/{session}/history?leaf={}&before={}", cursor.leaf, cursor.before);
+        if let Some(target) = from {
+            path.push_str(&format!("&from={target}"));
+        }
+        self.session_json(&path).await
+    }
+
+    async fn session_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         let controller = AbortController::new().map_err(js_error)?;
         let signal = controller.signal();
         let timed_out = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -475,20 +501,17 @@ impl FetchSse {
                     .ok()
             })
         };
-        let result = self.request("GET", &format!("/v1/sessions/{session}"), None, None, Some(&signal)).await;
+        let result = async {
+            let response = self.request("GET", path, None, None, Some(&signal)).await?;
+            let text = JsFuture::from(response.text().map_err(js_error)?).await.map_err(js_error)?;
+            let text = text.as_string().ok_or_else(|| ClientError::Transport("invalid response text".into()))?;
+            serde_json::from_str(&text).map_err(|error| ClientError::Transport(error.to_string()))
+        }
+        .await;
         if let (Some(window), Some(handle)) = (web_sys::window(), abort) {
             window.clear_timeout_with_handle(handle);
         }
-        let response = match result {
-            Ok(response) => response,
-            Err(_) if timed_out.get() => return Err(ClientError::Timeout),
-            Err(err) => return Err(err),
-        };
-        let text = JsFuture::from(response.text().map_err(js_error)?)
-            .await
-            .map_err(|error| if timed_out.get() { ClientError::Timeout } else { js_error(error) })?;
-        let text = text.as_string().ok_or_else(|| ClientError::Transport("invalid response text".into()))?;
-        serde_json::from_str(&text).map_err(|error| ClientError::Transport(error.to_string()))
+        if timed_out.get() { Err(ClientError::Timeout) } else { result }
     }
 
     pub async fn send_with_mode(
@@ -800,7 +823,7 @@ impl FetchSse {
         if let Some(token) = self.endpoint.token.as_deref().filter(|token| !token.is_empty()) {
             request.headers().set("Authorization", &format!("Bearer {token}")).map_err(js_error)?;
         }
-        if path.ends_with("/events") {
+        if path.split('?').next().is_some_and(|path| path.ends_with("/events")) {
             request.headers().set("Accept", "text/event-stream").map_err(js_error)?;
             if let Some(seq) = after_seq {
                 request.headers().set("Last-Event-ID", &seq.to_string()).map_err(js_error)?;
@@ -874,10 +897,31 @@ impl Transport for FetchSse {
         session: &SessionId,
         after_seq: Option<u64>,
     ) -> Result<LocalBoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
+        self.subscribe_session(session, after_seq, None).await
+    }
+}
+
+impl FetchSse {
+    pub async fn subscribe_from(
+        &self,
+        session: &SessionId,
+        resume: &crate::SessionResume,
+    ) -> Result<LocalBoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
+        self.subscribe_session(session, Some(resume.seq), resume.generation.as_deref()).await
+    }
+
+    async fn subscribe_session(
+        &self,
+        session: &SessionId,
+        after_seq: Option<u64>,
+        generation: Option<&str>,
+    ) -> Result<LocalBoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
         let controller = AbortController::new().map_err(js_error)?;
-        let response = self
-            .request("GET", &format!("/v1/sessions/{session}/events"), None, after_seq, Some(&controller.signal()))
-            .await?;
+        let path = match generation {
+            Some(generation) => format!("/v1/sessions/{session}/events?generation={generation}"),
+            None => format!("/v1/sessions/{session}/events"),
+        };
+        let response = self.request("GET", &path, None, after_seq, Some(&controller.signal())).await?;
         let body = response.body().ok_or_else(|| ClientError::Transport("response body is unavailable".into()))?;
         let reader =
             body.get_reader().dyn_into::<ReadableStreamDefaultReader>().map_err(|error| js_error(error.into()))?;

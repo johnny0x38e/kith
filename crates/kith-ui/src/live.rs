@@ -7,7 +7,7 @@
 use super::connection::Server;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use kith_client::{ClientError, CompactResult, HttpSseTransport, SessionSnapshot, SessionSummary};
+use kith_client::{ClientError, CompactResult, HttpSseTransport, SessionResume, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::config::{Config, SaveWebSearchRequest, WebSearchSettings};
@@ -123,6 +123,12 @@ pub(super) enum UiCmd {
     Open {
         id: SessionId,
         epoch: u64,
+        after: Option<SessionResume>,
+    },
+    LoadHistory {
+        session: SessionId,
+        cursor: kith_protocol::history::HistoryCursor,
+        from: Option<usize>,
     },
     Resolve {
         session: SessionId,
@@ -177,6 +183,7 @@ pub(super) enum UiCmd {
         id: SessionId,
         title: String,
     },
+    RegenerateSessionTitle(SessionId),
     ArchiveSession {
         id: SessionId,
         archived: bool,
@@ -265,6 +272,7 @@ pub(super) enum UiUpdate {
         result: Result<String, String>,
     },
     Link(String),
+    Error(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     Config(Config),
@@ -309,9 +317,18 @@ pub(super) enum UiUpdate {
     SessionLoading(SessionId),
     /// The snapshot request gave up after its retries.
     SessionLoadFailed(SessionId),
-    Snapshot(SessionSnapshot),
+    Snapshot(Box<SessionSnapshot>),
+    HistoryPage {
+        session: SessionId,
+        cursor: kith_protocol::history::HistoryCursor,
+        result: Result<kith_protocol::history::HistoryPage, String>,
+    },
     Event(EventEnvelope),
     CompactStarted(SessionId),
+    TitleRegenerated {
+        session: SessionId,
+        result: Result<(), String>,
+    },
     CompactFinished {
         session: SessionId,
         result: Result<CompactResult, String>,
@@ -409,38 +426,41 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<Option<Sess
     Ok(None)
 }
 
-/// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
+/// Returns the snapshot's last durable event sequence.
 ///
 /// A slow or flaky connection retries with an exponential backoff while the UI shows a loading
 /// state, so a 5G link that drops the first request still opens the session (K-260).
-async fn open_and_publish(client: &HttpSseTransport, id: &SessionId, out: &LinkOut) -> Option<u64> {
+async fn open_and_publish(
+    client: &HttpSseTransport,
+    id: &SessionId,
+    out: &LinkOut,
+) -> Result<SessionResume, ClientError> {
     out.send(UiUpdate::SessionLoading(id.clone()));
     let policy = kith_client::RetryPolicy::default();
     let loaded = kith_client::retry_async(
         policy,
-        || async { client.get_session(id).await },
+        || async { client.get_session_tail(id).await },
         |ms| tokio::time::sleep(Duration::from_millis(ms)),
     )
     .await;
     match loaded {
         Ok(snap) => {
-            let seq = snap.last_event_seq;
-            out.send(UiUpdate::Snapshot(snap));
+            let resume = snap.resume_cursor();
+            out.send(UiUpdate::Snapshot(Box::new(snap)));
             publish_queue(client, id, out).await;
             publish_extensions(client, id, out).await;
-            Some(seq)
+            Ok(resume)
         }
         Err(err) => {
             out.send(UiUpdate::SessionLoadFailed(id.clone()));
-            out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-            None
+            Err(err)
         }
     }
 }
 
 enum CmdEffect {
     Stay,
-    Reopen,
+    Reopen(Option<SessionResume>),
 }
 
 async fn refresh_scoped_memories(
@@ -465,6 +485,18 @@ async fn apply_cmd(
     cmd: UiCmd,
 ) -> CmdEffect {
     match cmd {
+        UiCmd::LoadHistory { session, cursor, from } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result = client
+                    .get_history(&session, &cursor, from)
+                    .await
+                    .map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::HistoryPage { session, cursor, result });
+            });
+            CmdEffect::Stay
+        }
         UiCmd::Browse(req, tool) => {
             let client = client.clone();
             let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
@@ -571,28 +603,28 @@ async fn apply_cmd(
         UiCmd::SetMode { id, mode } => {
             match client.set_mode(&id, mode).await {
                 Ok(result) => out.send(UiUpdate::Mode(result)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::SetProjectMemory { project, enabled } => {
             match client.set_project_memory(&project, enabled).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::SetProjectUseGlobal { project, setting } => {
             match client.set_project_use_global_memory(&project, setting).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::ListMemories { scope, project } => {
             match client.list_memories(scope, project.as_ref()).await {
                 Ok(memories) => out.send(UiUpdate::ScopedMemories(memories)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -624,14 +656,14 @@ async fn apply_cmd(
             };
             match client.set_project_sandbox(&project, setting).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::RefreshPlugins { project } => {
             match client.list_plugins_for(project.as_ref()).await {
                 Ok(list) => out.send(UiUpdate::Plugins(list)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -642,7 +674,7 @@ async fn apply_cmd(
             };
             match result {
                 Ok(list) => out.send(UiUpdate::Plugins(list)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -653,14 +685,14 @@ async fn apply_cmd(
             };
             match result {
                 Ok(list) => out.send(UiUpdate::Plugins(list)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::RefreshSkills { project } => {
             match client.list_skills(project.as_ref()).await {
                 Ok(list) => out.send(UiUpdate::Skills(list)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -690,14 +722,14 @@ async fn apply_cmd(
         UiCmd::SetSkillGlobal { name, enabled } => {
             match client.set_skill_global(&name, enabled).await {
                 Ok(list) => out.send(UiUpdate::Skills(list)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::SetProjectSkill { project, name, enabled } => {
             match client.set_project_skill(&project, &name, enabled).await {
                 Ok(list) => out.send(UiUpdate::Skills(list)),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -708,7 +740,7 @@ async fn apply_cmd(
                     out.send(UiUpdate::Link(String::new()));
                 }
                 Err(err) => {
-                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     publish_queue(client, &id, out).await;
                 }
             }
@@ -716,7 +748,7 @@ async fn apply_cmd(
         }
         UiCmd::Send(id, text, images, mode) => {
             if let Err(err) = client.send_with_mode_and_images(&id, text, images, mode).await {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
             } else {
                 out.send(UiUpdate::Link(String::new()));
                 publish_queue(client, &id, out).await;
@@ -726,7 +758,7 @@ async fn apply_cmd(
         UiCmd::Interrupt { id } => {
             match client.interrupt(&id).await {
                 Ok(_) => out.send(UiUpdate::Link(String::new())),
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -737,12 +769,12 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
         UiCmd::ResolveMemoryProposal { session, id, accepted } => {
             let result = client.resolve_memory_proposal(&session, &id, accepted).await;
             let missing = matches!(result, Err(ClientError::NotFound(_)));
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
         UiCmd::AnswerQuestion { session, id, answer } => {
             let result = client.answer_question(&session, &id, answer).await;
@@ -751,7 +783,7 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
         UiCmd::CancelQuestion { session, id } => {
             let result = client.interrupt(&session).await.map(|_| ());
@@ -760,12 +792,21 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
-            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+            if missing { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
         }
-        UiCmd::Open { id, epoch } => {
+        UiCmd::Open { id, epoch, after } => {
             out.epoch = epoch;
+            if after.is_some() {
+                let client = client.clone();
+                let id = id.clone();
+                let reply = LinkOut { tx: out.tx.clone(), epoch };
+                tokio::spawn(async move {
+                    publish_queue(&client, &id, &reply).await;
+                    publish_extensions(&client, &id, &reply).await;
+                });
+            }
             *current = Some(id);
-            CmdEffect::Reopen
+            CmdEffect::Reopen(after)
         }
         UiCmd::SaveRules(id, inputs) => {
             let mut edited = id.as_ref();
@@ -780,7 +821,7 @@ async fn apply_cmd(
                 Ok(()) => {
                     out.send(UiUpdate::RuleSaved(Ok(())));
                     if let Err(err) = publish_rules(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                 }
                 Err(err) => {
@@ -794,16 +835,16 @@ async fn apply_cmd(
             match client.delete_rule(&id).await {
                 Ok(()) => {
                     if let Err(err) = publish_rules(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::RefreshRules => {
             if let Err(err) = publish_rules(client, out).await {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
             }
             CmdEffect::Stay
         }
@@ -841,10 +882,10 @@ async fn apply_cmd(
             match client.issue_login_code(&client.endpoint().base_url, false).await {
                 Ok(link) => {
                     if let Err(err) = open::that(&link.url) {
-                        out.send(UiUpdate::Link(err.to_string()));
+                        out.send(UiUpdate::Error(err.to_string()));
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -913,10 +954,10 @@ async fn apply_cmd(
             match client.select_model(&id, &provider, &model).await {
                 Ok(()) => {
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -924,21 +965,40 @@ async fn apply_cmd(
             match client.rename_session(&id, &title).await {
                 Ok(()) => {
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
+            CmdEffect::Stay
+        }
+        UiCmd::RegenerateSessionTitle(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                match client.regenerate_session_title(&id).await {
+                    Ok(()) => {
+                        let _ = publish_sessions(&client, &reply).await;
+                        reply.send(UiUpdate::TitleRegenerated { session: id, result: Ok(()) });
+                    }
+                    Err(err) => {
+                        reply.send(UiUpdate::TitleRegenerated {
+                            session: id,
+                            result: Err(super::i18n::localize_client_error(&err)),
+                        });
+                    }
+                }
+            });
             CmdEffect::Stay
         }
         UiCmd::ArchiveSession { id, archived } => {
             match client.set_session_archived(&id, archived).await {
                 Ok(()) => {
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -960,17 +1020,17 @@ async fn apply_cmd(
             match client.fork_session_at(&id, from_entry.as_ref(), before).await {
                 Ok(forked) => {
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                     out.send(UiUpdate::Created(forked.id.clone()));
                     if let Some(prompt) = prompt {
                         out.send(UiUpdate::ComposerPrefill(prompt));
                     }
                     *current = Some(forked.id);
-                    CmdEffect::Reopen
+                    CmdEffect::Reopen(None)
                 }
                 Err(err) => {
-                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     CmdEffect::Stay
                 }
             }
@@ -998,9 +1058,9 @@ async fn apply_cmd(
             out.epoch = epoch;
             *current = None;
             if let Err(err) = publish_sessions(client, out).await {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
             }
-            CmdEffect::Reopen
+            CmdEffect::Reopen(None)
         }
         UiCmd::AddProject(path) => {
             match client.add_project(&path).await {
@@ -1010,9 +1070,9 @@ async fn apply_cmd(
                         out.send(UiUpdate::ProjectAdded(added));
                         out.send(UiUpdate::Link(String::new()));
                     }
-                    Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                    Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
                 },
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -1032,17 +1092,17 @@ async fn apply_cmd(
                         out.send(UiUpdate::Sessions(sessions));
                         out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::ProjectDeleted(id));
-                        if active_removed { CmdEffect::Reopen } else { CmdEffect::Stay }
+                        if active_removed { CmdEffect::Reopen(None) } else { CmdEffect::Stay }
                     }
                     Err(err) => {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                         out.send(UiUpdate::ProjectDeleted(id));
                         CmdEffect::Stay
                     }
                 }
             }
             Err(err) => {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                 CmdEffect::Stay
             }
         },
@@ -1050,14 +1110,14 @@ async fn apply_cmd(
             match client.delete_session(&id).await {
                 Ok(()) | Err(ClientError::NotFound(_)) => {
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     } else {
                         out.send(UiUpdate::Link(String::new()));
                     }
                     out.send(UiUpdate::SessionDeleted(id));
                     publish_archived(client, out).await;
                 }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -1071,16 +1131,16 @@ async fn apply_cmd(
                         publish_archived(client, out).await;
                         out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::SessionDeleted(id));
-                        CmdEffect::Reopen
+                        CmdEffect::Reopen(None)
                     }
                     Err(err) => {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                         CmdEffect::Stay
                     }
                 }
             }
             Err(err) => {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                 CmdEffect::Stay
             }
         },
@@ -1177,15 +1237,15 @@ async fn apply_cmd(
                     let id = created.id.clone();
                     out.send(UiUpdate::Created(id.clone()));
                     if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     } else {
                         out.send(UiUpdate::Link(String::new()));
                     }
                     if let Err(err) = client.send_with_mode_and_images(&id, text, images, BusyMode::FollowUp).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
                     }
                     *current = Some(id);
-                    CmdEffect::Reopen
+                    CmdEffect::Reopen(None)
                 }
                 Err(err) => {
                     out.send(UiUpdate::StartFailed { text, images, error: super::i18n::localize_client_error(&err) });
@@ -1202,15 +1262,13 @@ async fn follow(
     cmds: &mut UnboundedReceiver<UiCmd>,
     mut current: Option<SessionId>,
 ) {
-    let mut after = 0;
-    let mut reopen = true;
+    let mut cursor = None;
     while !out.tx.is_closed() {
         let Some(active) = current.clone() else {
             loop {
                 let Some(cmd) = cmds.next().await else { return };
-                if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
-                    after = 0;
-                    reopen = true;
+                if let CmdEffect::Reopen(after) = apply_cmd(client, out, &mut current, cmd).await {
+                    cursor = after;
                 }
                 if current.is_some() {
                     break;
@@ -1218,11 +1276,19 @@ async fn follow(
             }
             continue;
         };
-        if reopen {
-            after = open_and_publish(client, &active, out).await.unwrap_or(after);
-            reopen = false;
-        }
-        let mut stream = match client.subscribe_events(&active, Some(after)).await {
+        let opened = match cursor.take() {
+            Some(after) => Ok(after),
+            None => open_and_publish(client, &active, out).await,
+        };
+        let subscribed_stream = match opened {
+            Ok(after) => {
+                let result = client.subscribe_from(&active, &after).await;
+                cursor = Some(after);
+                result
+            }
+            Err(err) => Err(err),
+        };
+        let mut stream = match subscribed_stream {
             Ok(stream) => {
                 out.send(UiUpdate::Link(String::new()));
                 stream
@@ -1237,8 +1303,7 @@ async fn follow(
                     current = None;
                 }
                 out.send(UiUpdate::SessionDeleted(active));
-                after = 0;
-                reopen = true;
+                cursor = None;
                 continue;
             }
             Err(err) => {
@@ -1246,16 +1311,11 @@ async fn follow(
                 tokio::select! {
                     cmd = cmds.next() => {
                         let Some(cmd) = cmd else { return };
-                        if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
-                            after = 0;
-                            reopen = true;
+                        if let CmdEffect::Reopen(after) = apply_cmd(client, out, &mut current, cmd).await {
+                            cursor = after;
                         }
                     }
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                        if let Some(seq) = open_and_publish(client, &active, out).await {
-                            after = seq;
-                        }
-                    }
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
                 continue;
             }
@@ -1281,7 +1341,8 @@ async fn follow(
                         forward.abort();
                         return;
                     };
-                    if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
+                    if let CmdEffect::Reopen(after) = apply_cmd(client, out, &mut current, cmd).await {
+                        cursor = after;
                         break;
                     }
                 }
@@ -1292,8 +1353,14 @@ async fn follow(
                 ev = ev_rx.next() => {
                     match ev {
                         Some(Ok(env)) => {
-                            if env.seq > 0 {
-                                after = env.seq;
+                            if env.event.is_durable() && env.seq > 0 && let Some(resume) = &mut cursor {
+                                resume.seq = env.seq;
+                            }
+                            if matches!(env.event, kith_protocol::event::AgentEvent::ItemCompleted {
+                                item: kith_protocol::event::ItemDone::Compaction { .. }, ..
+                            }) {
+                                cursor = None;
+                                break;
                             }
                             if let kith_protocol::event::AgentEvent::ItemCompleted {
                                 item: kith_protocol::event::ItemDone::Message { message, .. }, ..
@@ -1302,7 +1369,11 @@ async fn follow(
                             }
                             out.send(UiUpdate::Event(env));
                         }
-                        Some(Err(ClientError::ResyncRequired { .. })) | None => break,
+                        Some(Err(ClientError::ResyncRequired { .. })) => {
+                            cursor = None;
+                            break;
+                        }
+                        None => break,
                         Some(Err(err)) => {
                             out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1313,10 +1384,6 @@ async fn follow(
             }
         }
         forward.abort();
-        if current.as_ref() != Some(&subscribed) {
-            after = 0;
-        }
-        reopen = true;
     }
 }
 
@@ -1415,7 +1482,7 @@ mod tests {
         let last = SessionId::new("last");
         let mut current = Some(last.clone());
         let effect = apply_cmd(&client, &mut out, &mut current, UiCmd::DeleteSession(last)).await;
-        assert!(matches!(effect, CmdEffect::Reopen));
+        assert!(matches!(effect, CmdEffect::Reopen(None)));
         assert!(current.is_none());
         let effect = apply_cmd(
             &client,
@@ -1673,7 +1740,7 @@ async fn pool_loop(
                 }
                 if let Some(link) = links.get(&active) {
                     let cmd = match resume {
-                        Some(id) => UiCmd::Open { id, epoch },
+                        Some(id) => UiCmd::Open { id, epoch, after: None },
                         None => UiCmd::BrowseWorkspace(epoch),
                     };
                     let _ = link.unbounded_send(LinkCmd::Ui(cmd));

@@ -5,9 +5,70 @@ use kith_store::layout::DataLayout;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use time::{OffsetDateTime, UtcOffset};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::FormatTime;
+
+static LOCAL_OFFSET: OnceLock<UtcOffset> = OnceLock::new();
+
+/// Capture the process local UTC offset once before spawning worker threads.
+///
+/// On Unix, `time` refuses to query the local timezone after multiple threads exist, so `kithd`
+/// calls this at startup and falls back to UTC if the platform offset cannot be read.
+pub fn capture_local_offset() -> UtcOffset {
+    *LOCAL_OFFSET.get_or_init(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC))
+}
+
+fn local_offset() -> UtcOffset {
+    LOCAL_OFFSET.get().copied().unwrap_or_else(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC))
+}
+
+/// Formats `tracing` timestamps as RFC 3339 local time with millisecond precision.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalTime {
+    offset: UtcOffset,
+}
+
+impl LocalTime {
+    pub fn new(offset: UtcOffset) -> Self {
+        Self { offset }
+    }
+
+    pub fn current() -> Self {
+        Self { offset: local_offset() }
+    }
+
+    fn format_at(self, utc: OffsetDateTime, w: &mut impl std::fmt::Write) -> std::fmt::Result {
+        let local = utc.to_offset(self.offset);
+        let date = local.date();
+        let time = local.time();
+        let (oh, om, _) = self.offset.as_hms();
+        let sign = if self.offset.is_negative() { '-' } else { '+' };
+        write!(
+            w,
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}{:02}:{:02}",
+            date.year(),
+            date.month() as u8,
+            date.day(),
+            time.hour(),
+            time.minute(),
+            time.second(),
+            time.millisecond(),
+            sign,
+            oh.unsigned_abs(),
+            om.unsigned_abs(),
+        )
+    }
+}
+
+impl FormatTime for LocalTime {
+    fn format_time(&self, w: &mut Writer<'_>) -> std::fmt::Result {
+        self.format_at(OffsetDateTime::now_utc(), w)
+    }
+}
 
 /// Default size limit per log file (10 MiB) before rotation.
 pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -237,6 +298,7 @@ pub fn init(home: &Path) -> io::Result<PathBuf> {
     let tee = TeeMakeWriter::new(io::stderr, file_writer);
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_timer(LocalTime::current())
         .with_target(true)
         .with_ansi(false)
         .with_writer(RedactingMakeWriter::new(tee))
@@ -281,5 +343,36 @@ mod tests {
         }
         assert!(!all_text.contains(secret), "secret leaked into rotated logs");
         assert!(all_text.contains(kith_core::redact::REDACTED));
+    }
+
+    #[test]
+    fn formats_rfc3339_timestamps_with_local_offset() {
+        let utc = OffsetDateTime::from_unix_timestamp(1_798_047_844).unwrap().replace_millisecond(123).unwrap();
+        let cases = [
+            (UtcOffset::from_hms(8, 0, 0).unwrap(), "2026-12-24T01:44:04.123+08:00"),
+            (UtcOffset::from_hms(-5, 0, 0).unwrap(), "2026-12-23T12:44:04.123-05:00"),
+            (UtcOffset::from_hms(0, -30, 0).unwrap(), "2026-12-23T17:14:04.123-00:30"),
+            (UtcOffset::from_hms(5, 30, 0).unwrap(), "2026-12-23T23:14:04.123+05:30"),
+            (UtcOffset::UTC, "2026-12-23T17:44:04.123+00:00"),
+        ];
+        for (offset, expected) in cases {
+            let mut out = String::new();
+            LocalTime::new(offset).format_at(utc, &mut out).unwrap();
+            assert_eq!(out, expected);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let rotating = RotatingFileMakeWriter::new(dir.path().to_path_buf(), "kithd.log", 4096, 1).unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_timer(LocalTime::new(UtcOffset::from_hms(8, 0, 0).unwrap()))
+            .with_ansi(false)
+            .with_target(false)
+            .with_writer(RedactingMakeWriter::new(rotating))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("local offset check");
+        });
+        let text = fs::read_to_string(dir.path().join("kithd.log")).unwrap();
+        assert!(text.contains("+08:00"), "expected +08:00 offset in log line: {text}");
     }
 }

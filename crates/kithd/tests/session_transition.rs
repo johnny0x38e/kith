@@ -30,7 +30,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
         FakeOutcome::tools(vec![("read-1".into(), "read".into(), json!({"path":"note.txt"}))]),
         FakeOutcome::text("done"),
     ]));
-    let mut config = SessionManagerConfig::new(provider.clone());
+    let mut config = SessionManagerConfig::new(provider.clone()).without_model_titles();
     config.default_cwd = work.clone();
     config.data_layout = Some(DataLayout::new(temp.path()));
     let manager = SessionManager::new(store.clone(), config);
@@ -68,7 +68,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     let snapshot = manager.snapshot(&first.id).await.unwrap();
     assert_eq!(snapshot.permission_mode, PermissionMode::Auto);
     let resumed_provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("first"), FakeOutcome::text("second")]));
-    let mut resumed_config = SessionManagerConfig::new(resumed_provider.clone());
+    let mut resumed_config = SessionManagerConfig::new(resumed_provider.clone()).without_model_titles();
     resumed_config.default_cwd = work;
     resumed_config.data_layout = Some(DataLayout::new(temp.path()));
     let resumed = SessionManager::new(store, resumed_config);
@@ -101,7 +101,7 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
     let layout = DataLayout::new(&home);
     let store = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
     let manager = |provider: Arc<FakeProvider>| {
-        let mut config = SessionManagerConfig::new(provider);
+        let mut config = SessionManagerConfig::new(provider).without_model_titles();
         config.data_layout = Some(layout.clone());
         SessionManager::new(store.clone(), config)
     };

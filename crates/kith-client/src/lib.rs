@@ -228,6 +228,8 @@ pub struct SessionSummary {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_generating: bool,
     #[serde(default)]
     pub archived_at: Option<i64>,
     pub cwd: Option<String>,
@@ -266,6 +268,8 @@ pub struct SessionSnapshot {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_generating: bool,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
@@ -273,7 +277,17 @@ pub struct SessionSnapshot {
     pub status: String,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
+    #[serde(default)]
+    pub generation: Option<String>,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub history_cursor: Option<kith_protocol::history::HistoryCursor>,
+    #[serde(default)]
+    pub history_outline: Vec<kith_protocol::history::HistoryPrompt>,
+    #[serde(default)]
+    pub todo_items: Option<Vec<kith_protocol::event::TodoItem>>,
     #[serde(default)]
     pub entries: Vec<EntrySummary>,
     #[serde(default)]
@@ -291,6 +305,21 @@ pub struct SessionSnapshot {
     /// Tool calls decided by the auto classifier (`true` = allowed, `false` = blocked).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub classifier_decisions: std::collections::BTreeMap<kith_protocol::ids::ToolCallId, bool>,
+    #[serde(default)]
+    pub process_timings: kith_protocol::event::timing::ProcessTimings,
+}
+
+/// Cursor for reconnecting a view of a session to the same running service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionResume {
+    pub seq: u64,
+    pub generation: Option<String>,
+}
+
+impl SessionSnapshot {
+    pub fn resume_cursor(&self) -> SessionResume {
+        SessionResume { seq: self.last_event_seq, generation: self.generation.clone() }
+    }
 }
 
 /// Response from `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer`.

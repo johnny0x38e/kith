@@ -191,6 +191,7 @@ pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 pub const MODEL_PICKER_WIDTH: f32 = 380.;
 pub const MODEL_PICKER_MAX_HEIGHT: f32 = 320.;
 pub const PERMISSION_MENU_WIDTH: f32 = 180.;
+pub const ERROR_TOAST_MAX_HEIGHT: f32 = 160.;
 
 pub const ICON_SIZE_SMALL: f32 = 14.;
 pub const FILE_TREE_INDENT: f32 = 6.;
@@ -267,6 +268,11 @@ pub trait KithTextStyle: Styled + Sized {
     /// Dialog titles.
     fn text_dialog_title(self) -> Self {
         self.text_heading_2()
+    }
+
+    /// Field labels above inputs in dialogs and stacked forms.
+    fn text_field_label(self) -> Self {
+        self.text_size(rems(UI_SMALL_SIZE / BASE_REM)).line_height(rems(UI_LINE_HEIGHT / BASE_REM)).font_weight(W530)
     }
 
     /// Empty-state and placeholder copy.

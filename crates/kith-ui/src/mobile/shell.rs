@@ -11,7 +11,9 @@ use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -178,6 +180,40 @@ impl AppView {
             ]
         };
 
+        let regenerating =
+            !showing_preview && self.current.as_ref().is_some_and(|id| self.is_session_title_generating(id));
+        let title_el: AnyElement = if regenerating {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(tokens::SPACE_1_5))
+                .px(px(tokens::SPACE_1))
+                .child(Spinner::new().xsmall().color(theme.kit().text_muted))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        ShimmerText::new(self.mobile_header_title())
+                            .id("mobile-title-shimmer")
+                            .spread(0.55)
+                            .highlight_color(theme.foreground)
+                            .text_color(theme.kit().text_muted)
+                            .text_title()
+                            .truncate(),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(tokens::SPACE_1))
+                .truncate()
+                .text_title()
+                .text_color(theme.foreground)
+                .child(self.mobile_header_title())
+                .into_any_element()
+        };
+
         h_flex()
             .id("mobile-top-bar")
             .flex_none()
@@ -192,16 +228,7 @@ impl AppView {
             .border_b_1()
             .border_color(theme.border)
             .child(left_button)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(tokens::SPACE_1))
-                    .truncate()
-                    .text_title()
-                    .text_color(theme.foreground)
-                    .child(self.mobile_header_title()),
-            )
+            .child(title_el)
             .children(right_buttons)
             .into_any_element()
     }
@@ -319,7 +346,7 @@ impl AppView {
         }
 
         column
-            .child(self.render_conversation(false, cx))
+            .child(self.render_conversation(false, window, cx))
             .child(self.render_mobile_composer(window, cx))
             .into_any_element()
     }

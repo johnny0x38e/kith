@@ -26,6 +26,8 @@ mod connection;
 mod connection;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod context_usage;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod conversation;
 mod copy_cache;
 #[cfg(feature = "gpui")]
 pub use connection::configure_desktop;
@@ -34,6 +36,8 @@ mod diff;
 mod drawer;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod empty;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod error_ui;
 mod file_tree;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod history;
@@ -69,6 +73,8 @@ mod remote_access;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod remote_files;
 mod run_status;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod service_dialog;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod session_actions;
 #[cfg(any(feature = "gpui", feature = "web"))]

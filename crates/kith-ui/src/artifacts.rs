@@ -162,13 +162,6 @@ pub(super) fn artifacts_for_tool_calls<'a>(items: &'a [Artifact], call_ids: &[&T
     items.iter().filter(|item| item.tool_call_id.as_ref().is_some_and(|id| call_ids.contains(&id))).collect()
 }
 
-pub(super) fn artifacts_for_message_text<'a>(items: &'a [Artifact], text: &str) -> Vec<&'a Artifact> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    items.iter().filter(|item| item.kind == ArtifactKind::Link && text.contains(&item.target)).collect()
-}
-
 #[cfg(target_family = "wasm")]
 pub(super) fn trigger_browser_download(file_name: &str, media_type: &str, bytes: &[u8]) {
     use wasm_bindgen::JsCast as _;
@@ -647,8 +640,8 @@ mod tests {
     // Plain imports instead of `use super::*`: the parent glob-imports `gpui_kit::*`, whose `test`
     // macro would otherwise shadow Rust's `#[test]` and recurse (K-262).
     use super::{
-        ArtifactKind, ProjectId, artifact_containing_dir, artifacts_for_message_text, artifacts_for_tool_calls,
-        filtered_artifacts, format_artifact_time, format_file_size,
+        ArtifactKind, ProjectId, artifact_containing_dir, artifacts_for_tool_calls, filtered_artifacts,
+        format_artifact_time, format_file_size,
     };
     use kith_protocol::artifact::{Artifact, ArtifactSource};
     use kith_protocol::ids::{ArtifactId, SessionId, ToolCallId};
@@ -699,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_in_chat_tool_and_link_artifacts() {
+    fn matches_in_chat_tool_artifacts() {
         let mut file_art = sample_artifact("a1", "s1", None, ArtifactKind::Document, "out.md", 100);
         file_art.tool_call_id = Some(ToolCallId::new("call_7"));
         let mut link_art = sample_artifact("a2", "s1", None, ArtifactKind::Link, "https://kith.dev", 200);
@@ -709,10 +702,6 @@ mod tests {
         let tool_hits = artifacts_for_tool_calls(&items, &[&ToolCallId::new("call_7")]);
         assert_eq!(tool_hits.len(), 1);
         assert_eq!(tool_hits[0].id.as_str(), "a1");
-
-        let msg_hits = artifacts_for_message_text(&items, "Published to https://kith.dev.");
-        assert_eq!(msg_hits.len(), 1);
-        assert_eq!(msg_hits[0].id.as_str(), "a2");
     }
 
     #[test]

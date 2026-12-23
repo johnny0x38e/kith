@@ -178,14 +178,11 @@ impl AppView {
             .pt(px(tokens::SPACE_3))
             .pb(px(tokens::SPACE_6) + safe.bottom)
             .gap(px(tokens::SPACE_3));
-        if let Some(error) = page.error.as_ref() {
-            content = content.child(div().text_ui().text_color(theme.danger).child(error.clone()));
-        }
         for card in cards {
             content = content.child(card);
         }
-        if !self.link.is_empty() {
-            content = content.child(div().text_ui_small().text_color(theme.kit().text_muted).child(self.link.clone()));
+        if let Some(link) = self.link_notice(cx) {
+            content = content.child(link);
         }
 
         v_flex()

@@ -307,7 +307,7 @@ impl Render for PaletteView {
                                     if cmd.accepts_arguments {
                                         view.prefill_composer(format!("/{} ", cmd.name), window, cx);
                                     } else {
-                                        view.send_text(format!("/{}", cmd.name), cx);
+                                        view.send_text(format!("/{}", cmd.name), window, cx);
                                     }
                                 }
                             }
@@ -552,6 +552,7 @@ mod tests {
                         id: SessionId::new(id),
                         project_id: Some(ProjectId::new("project")),
                         title: Some("Review".into()),
+                        title_generating: false,
                         archived_at: None,
                         cwd: None,
                         model: None,

@@ -42,10 +42,10 @@ impl FolderPickerDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).default_value("~"));
-        let _enter = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+        let _enter = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let target = input.read(cx).value().trim().to_owned();
-                this.browse(target, cx);
+                this.browse(target, window, cx);
             }
         });
         Self {
@@ -63,14 +63,16 @@ impl FolderPickerDialog {
         }
     }
 
-    fn browse(&mut self, path: String, cx: &mut Context<Self>) {
+    fn browse(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = if path.is_empty() { "~".to_owned() } else { path };
         self.requested = Some(path.clone());
         self.loading = true;
         self.error = None;
         if self.tx.unbounded_send(UiCmd::Browse(Browse::Folders { path }, None)).is_err() {
             self.loading = false;
-            self.error = Some(t("settings-link-closed").to_string());
+            let err = t("settings-link-closed").to_string();
+            super::error_ui::push_error(err.clone(), window, cx);
+            self.error = Some(err);
         }
         cx.notify();
     }
@@ -89,6 +91,7 @@ impl FolderPickerDialog {
                 self.error = None;
             }
             Err(err) => {
+                super::error_ui::push_error(err.clone(), window, cx);
                 self.error = Some(err);
             }
         }
@@ -141,9 +144,9 @@ impl Render for FolderPickerDialog {
                     .icon(IconName::ArrowUp)
                     .caption_tooltip(t("server-parent"))
                     .disabled(up_parent.is_none() || self.loading)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(parent) = up_parent.clone() {
-                            this.browse(parent, cx);
+                            this.browse(parent, window, cx);
                         }
                     })),
             )
@@ -155,9 +158,9 @@ impl Render for FolderPickerDialog {
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .label(t("server-browse"))
                     .disabled(self.loading)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let target = go_input.read(cx).value().trim().to_owned();
-                        this.browse(target, cx);
+                        this.browse(target, window, cx);
                     })),
             );
 
@@ -207,10 +210,16 @@ impl Render for FolderPickerDialog {
                     .text_color(theme.kit().text_muted)
                     .child(t("files-loading-folders")),
             );
-        } else if let Some(error) = &self.error {
-            list = list.child(
-                div().w_full().p(px(tokens::SPACE_4)).text_ui_small().text_color(theme.danger).child(error.clone()),
-            );
+        } else if let Some(error) = &self.error
+            && self.listing.is_none()
+        {
+            list = list.child(div().w_full().p(px(tokens::SPACE_3)).child(super::error_ui::error_card(
+                "folder-picker-error",
+                None,
+                error.clone().into(),
+                &theme,
+                None,
+            )));
         } else if visible_entries.is_empty() {
             let empty_key = if hidden_count > 0 { "files-only-hidden-subfolders" } else { "files-no-subfolders" };
             list =
@@ -231,7 +240,7 @@ impl Render for FolderPickerDialog {
                         .cursor_pointer()
                         .when(index > 0, |row| row.border_t_1().border_color(kit.border_muted))
                         .hover(|style| style.bg(theme.sidebar_accent.opacity(0.65)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.browse(child.clone(), cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.browse(child.clone(), window, cx)))
                         .child(
                             Icon::new(IconName::FolderClosed)
                                 .size(px(15.))
@@ -293,7 +302,7 @@ impl Render for FolderPickerDialog {
                     .disabled(selected.is_none() || self.loading)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let Some(path) = selected.clone() else { return };
-                        let _ = this.app.update(cx, |view, cx| view.send_add_project(path, cx));
+                        let _ = this.app.update(cx, |view, cx| view.send_add_project(path, window, cx));
                         window.close_dialog(cx);
                     })),
             );
@@ -318,7 +327,7 @@ impl AppView {
         let tx = self.cmd_tx.clone();
         let dialog_view = cx.new(|cx| {
             let mut picker = FolderPickerDialog::new(app, tx, service_label, os_id, window, cx);
-            picker.browse("~".into(), cx);
+            picker.browse("~".into(), window, cx);
             picker
         });
         self.folder_picker = Some(dialog_view.downgrade());

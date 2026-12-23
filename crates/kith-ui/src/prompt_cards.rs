@@ -10,7 +10,6 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::shimmer::ShimmerText;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,9 +23,21 @@ use std::sync::{Arc, LazyLock};
 pub(super) const LIVE_THINKING: usize = usize::MAX;
 
 /// Inter's default figures are proportional. Tabular numerals give every digit the same advance
-/// width so the status capsule keeps its size while the elapsed seconds tick.
+/// width so process headings keep their geometry while the elapsed seconds tick.
 static TABULAR_NUMERALS: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
+
+pub(super) fn process_elapsed(id: impl Into<ElementId>, secs: u64, theme: &gpui_kit::component::Theme) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .font_features(TABULAR_NUMERALS.clone())
+        .text_ui_small()
+        .text_color(theme.kit().text_muted)
+        .child(t_args("run-elapsed", &[("secs", FluentValue::from(format!("{secs:02}")))]))
+        .into_any_element()
+}
 
 /// Layout and animation state for the currently streaming thought.
 #[derive(Default)]
@@ -628,14 +639,7 @@ impl AppView {
         let display = kith_protocol::config::ThinkingDisplay::Ticker;
         let opened = self.thinking_open.contains(&key);
         let view = thinking_view(display, live, opened);
-        let label = if live {
-            t("run-thinking")
-        } else {
-            match secs {
-                Some(secs) => t_args("thinking-done", &[("secs", FluentValue::from(secs))]),
-                None => t("thinking-done-short"),
-            }
-        };
+        let label = if live { t("run-thinking") } else { t("thinking-done-short") };
         let foldable = !live && display != kith_protocol::config::ThinkingDisplay::Expanded;
         let group: SharedString = format!("thinking-{key}").into();
         let title: AnyElement = if live && view != ThinkingView::Collapsed {
@@ -658,6 +662,7 @@ impl AppView {
             )
             .child(title)
             .child(div().flex_1())
+            .when_some(secs, |row, secs| row.child(process_elapsed(("thinking-elapsed", key), secs, &theme)))
             .children(foldable.then(|| {
                 div()
                     .opacity(if view == ThinkingView::Collapsed && hover_only { 0. } else { 1. })
@@ -765,10 +770,10 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Spinner, phase and seconds above the composer while a turn runs.
-    fn render_run_status(&self, cx: &App) -> Option<AnyElement> {
+    /// Inline status while a model request has no thinking or tool row yet, or while compacting.
+    pub(super) fn render_process_activity(&self, hover_only: bool, cx: &App) -> Option<AnyElement> {
         let phase = self.run_status.phase.clone()?;
-        let label = match phase {
+        let label = match &phase {
             Phase::Working => t("run-working"),
             Phase::Thinking => t("run-thinking"),
             Phase::Responding => t("run-responding"),
@@ -778,22 +783,35 @@ impl AppView {
             Phase::Compacting => t("run-compacting"),
             Phase::Retrying => t("run-retrying"),
         };
-        // Pad to two digits so the readout only changes width at 100s, not at every tick.
-        let secs =
-            t_args("run-elapsed", &[("secs", FluentValue::from(format!("{:02}", self.run_status.elapsed_secs())))]);
+        let timings = &self.transcript.process_timings;
+        let secs = if phase == Phase::Compacting {
+            self.run_status.elapsed_secs()
+        } else {
+            timings.model.map_or_else(
+                || self.run_status.elapsed_secs(),
+                |span| {
+                    let (start, end) = span.bounds(timings.now_ms);
+                    end.saturating_sub(start) as u64 / 1000
+                },
+            )
+        };
         Some(
             h_flex()
-                .id("status-line")
+                .id("process-activity")
                 .test_support()
+                .w_full()
                 .min_w_0()
-                .gap(px(tokens::SPACE_1_5))
+                .h(px(if hover_only { tokens::TOOL_ROW_HEIGHT } else { tokens::MOBILE_SMALL_BUTTON }))
+                .px(px(tokens::SPACE_2))
+                .gap(px(tokens::SPACE_2))
                 .items_center()
-                .text_ui_small()
-                .font_features(TABULAR_NUMERALS.clone())
-                .text_color(cx.theme().kit().text_muted)
-                .child(Spinner::new().xsmall())
-                .child(div().min_w_0().truncate().child(label))
-                .child(div().flex_none().child(secs))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ShimmerText::new(label).text_ui().text_color(cx.theme().kit().text_muted)),
+                )
+                .child(process_elapsed("activity-elapsed", secs, cx.theme()))
                 .into_any_element(),
         )
     }
@@ -801,42 +819,29 @@ impl AppView {
     pub(super) fn render_chat_indicator(&self, scrolled_up: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let status = self.render_run_status(cx);
         if !scrolled_up {
-            return status.map(|line| {
-                h_flex()
-                    .max_w_full()
-                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                    .px(px(tokens::SPACE_3))
-                    .items_center()
-                    .rounded(px(tokens::RADIUS_PILL))
-                    .bg(kit.composer_fill)
-                    .border_1()
-                    .border_color(kit.border_muted)
-                    .shadow_sm()
-                    .block_mouse_except_scroll()
-                    .child(line)
-                    .into_any_element()
-            });
+            return None;
         }
         let count = self.transcript.prompts.iter().filter(|card| card.is_pending()).count();
         let pending = pending_hint_visible(
             count,
-            f32::from(self.chat_scroll.offset().y),
-            f32::from(self.chat_scroll.max_offset().y),
+            f32::from(self.chat_scroll.scroll_px_offset_for_scrollbar().y),
+            f32::from(self.chat_scroll.max_offset_for_scrollbar().y),
         );
         let detail = if pending {
             Some(
                 div()
+                    .id("chat-pending-indicator")
+                    .test_support()
                     .text_ui_small()
                     .text_color(theme.warning_foreground)
                     .child(t_args("prompt-pending", &[("count", FluentValue::from(count))]))
                     .into_any_element(),
             )
         } else {
-            status
+            None
         };
-        let show_label = !pending && !self.run_status.is_running();
+        let show_label = !pending;
         let content = h_flex()
             .items_center()
             .min_w_0()
@@ -929,12 +934,18 @@ mod tests {
             id: SessionId::new("s1"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: status.into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -944,6 +955,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: resolved,
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         }
     }
 
@@ -983,7 +995,7 @@ mod tests {
         };
         let mut session = snapshot("waiting_permission", vec![request("r1"), request("r2")], vec![earlier]);
         session.messages.push(tool_calls(&["r1", "r2"]));
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
 
@@ -1067,7 +1079,7 @@ mod tests {
             .collect();
         let mut session = snapshot("idle", vec![], resolved);
         session.messages.push(tool_calls(&["r1", "r2"]));
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -1095,7 +1107,7 @@ mod tests {
             Message::user_text("A later turn"),
             Message::assistant(vec![ContentBlock::Text { text: "Latest reply".into() }]),
         ];
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -1111,7 +1123,7 @@ mod tests {
         let (app, cx, updates, _commands) = open(cx);
         let mut session = snapshot("idle", vec![], vec![]);
         session.messages.push(kith_protocol::message::Message::user_text("Hello"));
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.simulate_resize(size(px(1600.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1122,7 +1134,9 @@ mod tests {
             assert_eq!(column.size.width, px(832.));
             assert_eq!(composer.size.width, column.size.width);
             assert_eq!(window.find("composer-input-frame").bounds().size.width, px(760.));
-            app.update(cx, |view, cx| view.set_conversation_width(kith_protocol::config::ConversationWidth::Full, cx));
+            app.update(cx, |view, cx| {
+                view.set_conversation_width(kith_protocol::config::ConversationWidth::Full, window, cx)
+            });
             window.render_frame(cx);
             let pane = window.find("conversation-pane").bounds();
             let input = window.find("composer-input-frame").bounds();
@@ -1142,7 +1156,7 @@ mod tests {
         let (app, cx, updates, _commands) = open(cx);
         let mut session = snapshot("idle", vec![], vec![]);
         session.messages = vec![Message::user_text("one"), Message::user_text("two")];
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
         cx.update(|_, cx| {
             app.update(cx, |view, cx| {
@@ -1203,7 +1217,7 @@ mod tests {
             }]),
             Message::user_text("下一条"),
         ];
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1222,7 +1236,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn history_ticks_preview_and_jump_to_the_measured_message(cx: &mut TestAppContext) {
+    fn history_ticks_preview_and_jump_to_a_virtualized_message(cx: &mut TestAppContext) {
         use gpui_kit::px;
         use kith_protocol::message::{ContentBlock, Message};
         let (app, cx, updates, _commands) = open(cx);
@@ -1233,7 +1247,7 @@ mod tests {
                 .messages
                 .push(Message::assistant(vec![ContentBlock::Text { text: format!("reply {i}").repeat(i + 1) }]));
         }
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1246,7 +1260,8 @@ mod tests {
             window.click(("history-tick", 6usize), cx);
             window.render_frame(cx);
             let view = app.read(cx);
-            let top = window.find(("history-message", 6usize)).bounds().top() - view.chat_scroll.bounds().top();
+            let top =
+                window.find(("history-message", 6usize)).bounds().top() - view.chat_scroll.viewport_bounds().top();
             assert!((top - px(16.)).abs() <= px(1.), "top: {top:?}");
             assert!(!view.stick_bottom);
             assert!(window.try_find("chat-jump-latest").is_some());
@@ -1257,20 +1272,98 @@ mod tests {
     }
 
     #[gpui::test]
-    fn scrolling_up_combines_status_and_jump_without_moving_the_composer(cx: &mut TestAppContext) {
+    fn paginated_history_rail_previews_and_jumps_to_unloaded_prompts(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use kith_protocol::history::{HistoryCursor, HistoryPage, HistoryPrompt};
+        use kith_protocol::ids::EntryId;
+        use kith_protocol::message::{ContentBlock, Message};
+
+        let (app, cx, updates, mut commands) = open(cx);
+        let cursor = HistoryCursor { leaf: EntryId::new("leaf"), before: 4, skipped_questions: 0 };
+        let mut session = snapshot("idle", vec![], vec![]);
+        session.leaf_entry_id = Some(cursor.leaf.clone());
+        session.truncated = true;
+        session.history_cursor = Some(cursor.clone());
+        session.history_outline = vec![
+            HistoryPrompt { message_index: 0, question: "first".into(), answer: "reply 1".into() },
+            HistoryPrompt { message_index: 2, question: "second".into(), answer: "reply 2".into() },
+        ];
+        let long_reply = (0..40).map(|i| format!("reply 3 line {i}")).collect::<Vec<_>>().join("\n\n");
+        session.messages =
+            vec![Message::user_text("third"), Message::assistant(vec![ContentBlock::Text { text: long_reply }])];
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
+        cx.run_until_parked();
+        while commands.try_recv().is_ok() {}
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("history-tick", 0usize)).is_some());
+            assert!(window.try_find(("history-tick", 2usize)).is_some());
+            assert!(window.try_find(("history-tick", 4usize)).is_some());
+            window.hover(("history-tick", 2usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("history-preview").is_some());
+            window.click(("history-tick", 2usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("history-jump-loading").is_some());
+        });
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCmd::LoadHistory { session, cursor: before, from: Some(2) })
+                if session == SessionId::new("s1") && before == cursor
+        ));
+        let next_cursor = HistoryCursor { leaf: cursor.leaf.clone(), before: 2, skipped_questions: 0 };
+        updates
+            .unbounded_send((
+                0,
+                UiUpdate::HistoryPage {
+                    session: SessionId::new("s1"),
+                    cursor,
+                    result: Ok(HistoryPage {
+                        messages: vec![
+                            Message::user_text("second"),
+                            Message::assistant(vec![ContentBlock::Text { text: "reply 2".into() }]),
+                        ],
+                        truncated: true,
+                        history_cursor: Some(next_cursor),
+                    }),
+                },
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("history-jump-loading").is_none());
+            let view = app.read(cx);
+            assert_eq!(
+                view.transcript.history_outline.iter().map(|entry| entry.message_index).collect::<Vec<_>>(),
+                vec![0]
+            );
+            let top =
+                window.find(("history-message", 0usize)).bounds().top() - view.chat_scroll.viewport_bounds().top();
+            assert!((top - px(16.)).abs() <= px(1.), "top: {top:?}");
+            assert!(!view.stick_bottom);
+        });
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn scrolling_up_shows_navigation_without_moving_the_composer(cx: &mut TestAppContext) {
         let (app, cx, updates, _commands) = open(cx);
         let mut session = snapshot("running", vec![], vec![]);
         session.messages = (0..40).map(|i| kith_protocol::message::Message::user_text(format!("line {i}"))).collect();
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
             let composer = window.find("composer").bounds();
-            assert!(window.try_find("status-line").is_some());
+            assert!(window.try_find("process-activity").is_some());
             assert!(window.try_find("chat-jump-latest").is_none());
             app.update(cx, |view, cx| {
-                view.chat_scroll.set_offset(Default::default());
+                view.chat_scroll.set_offset_from_scrollbar(Default::default());
                 view.stick_bottom = false;
                 cx.notify();
             });
@@ -1278,7 +1371,8 @@ mod tests {
             let jump_el = window.find("chat-jump-latest");
             let jump = jump_el.bounds();
             assert_eq!(jump_el.label(), Some(crate::i18n::t("chat-jump-latest").as_ref()));
-            assert!(jump.contains(&window.find("status-line").bounds().center()));
+            assert!(jump_el.description().is_none());
+            assert!(window.try_find("chat-pending-indicator").is_none());
             let clearance = window.find("chat-indicator-clearance").bounds();
             assert_eq!(jump.top() - clearance.top(), gpui_kit::px(12.));
             assert_eq!(composer.top() - jump.bottom(), gpui_kit::px(8.));
@@ -1287,14 +1381,14 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).stick_bottom);
             assert!(window.try_find("chat-jump-latest").is_none());
-            assert!(window.try_find("status-line").is_some());
+            assert!(window.try_find("process-activity").is_some());
         });
     }
 
     #[gpui::test]
-    fn elapsed_seconds_do_not_change_the_status_capsule_width(cx: &mut TestAppContext) {
+    fn elapsed_seconds_do_not_change_the_process_timer_width(cx: &mut TestAppContext) {
         let (app, cx, updates, _commands) = open(cx);
-        updates.unbounded_send((0, UiUpdate::Snapshot(snapshot("running", vec![], vec![])))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot("running", vec![], vec![]))))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
@@ -1305,15 +1399,49 @@ mod tests {
                     cx.notify();
                 });
                 window.render_frame(cx);
-                widths.push(window.find("status-line").bounds().size.width);
+                widths.push(window.find("activity-elapsed").bounds().size.width);
             }
-            assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "status capsule resized: {widths:?}");
+            assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "process timer resized: {widths:?}");
+        });
+    }
+
+    #[gpui::test]
+    fn pending_approval_and_question_remain_visible_in_history_navigation(cx: &mut TestAppContext) {
+        let (app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("waiting_permission", vec![request("r1")], vec![]);
+        session.pending_questions.push(UserQuestion {
+            id: QuestionId::new("q1"),
+            session_id: SessionId::new("s1"),
+            question: "Continue?".into(),
+            options: vec![],
+            allow_free_text: true,
+        });
+        session.messages = (0..40).map(|i| Message::user_text(format!("line {i}"))).collect();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find("chat-jump-latest").is_none());
+            app.update(cx, |view, cx| {
+                view.chat_scroll.set_offset_from_scrollbar(Default::default());
+                view.stick_bottom = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let jump = window.find("chat-jump-latest").bounds();
+            assert!(jump.contains(&window.find("chat-pending-indicator").bounds().center()));
+            assert!(window.try_find("process-activity").is_none());
+            window.click("chat-jump-latest", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).stick_bottom);
+            assert!(window.try_find("chat-jump-latest").is_none());
         });
     }
 
     #[gpui::test]
     fn jump_button_omits_redundant_tooltip_and_blocks_pointer_behind_it(cx: &mut TestAppContext) {
-        use gpui_kit::{Point, px};
+        use gpui_kit::{ListOffset, px};
         use kith_protocol::message::{ContentBlock, Message, Role};
         let (app, cx, updates, _commands) = open(cx);
         let mut session = snapshot("idle", vec![], vec![]);
@@ -1327,13 +1455,18 @@ mod tests {
             ],
         });
         session.messages.extend((0..30).map(|i| Message::user_text(format!("bottom {i}"))));
-        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        updates.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
             app.update(cx, |view, cx| {
-                view.chat_scroll.set_offset(Default::default());
+                let item_ix = view.conversation_layout.rows.iter().position(|row| {
+                    matches!(&row.body, crate::conversation::RowBody::Work(work) if work.parts.iter().any(|part| {
+                        matches!(part, crate::conversation::WorkPart::Thinking { message, .. } if *message == thinking_ix)
+                    }))
+                }).unwrap();
+                view.chat_scroll.scroll_to(ListOffset { item_ix: item_ix.saturating_sub(4), offset_in_item: px(0.) });
                 view.stick_bottom = false;
                 cx.notify();
             });
@@ -1344,7 +1477,7 @@ mod tests {
             let row_center = window.find(("thinking-row", thinking_ix)).bounds().center();
             let shift = jump_center.y - row_center.y;
             app.update(cx, |view, cx| {
-                view.chat_scroll.set_offset(Point::new(px(0.), shift));
+                view.chat_scroll.scroll_by(-shift);
                 view.stick_bottom = false;
                 cx.notify();
             });
@@ -1360,9 +1493,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn status_line_and_thinking_follow_the_turn(cx: &mut TestAppContext) {
+    fn inline_process_and_thinking_follow_the_turn(cx: &mut TestAppContext) {
         let (app, cx, update_tx, _cmd_rx) = open(cx);
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![])))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot("idle", vec![], vec![]))))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             app.update(cx, |view, _| view.ui_prefs.thinking_display = ThinkingDisplay::Expanded);
@@ -1391,6 +1524,8 @@ mod tests {
             assert_eq!(view.run_status.phase, Some(Phase::Thinking));
             assert_eq!(view.transcript.thinking, "Read the file");
             assert!(window.try_find("thought-ticker").is_some());
+            assert!(window.try_find(("thinking-elapsed", LIVE_THINKING)).is_some());
+            assert!(window.try_find("chat-jump-latest").is_none());
             // A live ticker cannot fold yet.
             assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_none());
         });
@@ -1405,7 +1540,8 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(app.read(cx).run_status.phase, Some(Phase::Responding));
-            assert!(window.try_find("status-line").is_some());
+            assert!(window.try_find("process-activity").is_none());
+            assert!(window.try_find(("thinking-elapsed", LIVE_THINKING)).is_some());
             assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_some());
             assert!(window.try_find(("thinking-body", LIVE_THINKING)).is_none());
             window.click(("thinking-row", LIVE_THINKING), cx);
@@ -1424,7 +1560,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(!app.read(cx).run_status.is_running());
-            assert!(window.try_find("status-line").is_none());
+            assert!(window.try_find("process-activity").is_none());
         });
     }
 
@@ -1458,7 +1594,7 @@ mod tests {
                 content: vec![ContentBlock::tool_result(call, long_answer, ToolResultStatus::Ok)],
             },
         ];
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(session)))).unwrap();
         cx.run_until_parked();
 
         for width in [1400., 390.] {
@@ -1518,7 +1654,7 @@ mod tests {
             ],
         };
         let resolved = PromptRecord::Memory { proposal, accepted: true };
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![resolved])))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot("idle", vec![], vec![resolved]))))).unwrap();
         cx.run_until_parked();
 
         cx.update(|window, cx| {
@@ -1574,7 +1710,7 @@ mod tests {
         };
         let mut snap = snapshot("idle", vec![], vec![]);
         snap.pending_memory_proposals = vec![proposal];
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snap))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snap)))).unwrap();
         cx.simulate_resize(size(px(390.), px(800.)));
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}

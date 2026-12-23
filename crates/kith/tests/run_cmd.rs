@@ -35,7 +35,7 @@ impl TestDaemon {
         let store = open_and_reconcile_store(tmp.path()).unwrap();
         let token = load_or_create_token(tmp.path()).unwrap();
 
-        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes))).without_model_titles();
         cfg.default_cwd = work_dir.clone();
         let sessions = SessionManager::new(store, cfg);
         let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));

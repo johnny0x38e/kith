@@ -1,3 +1,4 @@
+use super::error_ui;
 use super::i18n::t;
 use super::live::UiCmd;
 use super::settings::action_button;
@@ -26,7 +27,6 @@ pub(super) struct QuestionForm {
     prompt_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     submitting: bool,
-    error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -41,9 +41,9 @@ impl QuestionForm {
     ) -> Self {
         let answer =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4).placeholder(t("question-answer-placeholder")));
-        let enter = cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, _, cx| {
+        let enter = cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: false, .. } = event {
-                this.submit_free_text(cx);
+                this.submit_free_text(window, cx);
             }
         });
         let focus_handle = cx.focus_handle();
@@ -55,7 +55,6 @@ impl QuestionForm {
             prompt_scroll: ScrollHandle::new(),
             focus_handle,
             submitting: false,
-            error: None,
             _subscriptions: vec![enter],
         };
         if take_focus {
@@ -72,37 +71,48 @@ impl QuestionForm {
         }
     }
 
-    fn send_cmd(&mut self, cmd: UiCmd, cx: &mut Context<Self>) {
+    pub(super) fn conversation_focus(&self, cx: &App) -> FocusHandle {
+        if self.question.options.is_empty() { self.answer.focus_handle(cx) } else { self.focus_handle.clone() }
+    }
+
+    fn send_cmd(&mut self, cmd: UiCmd, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
         }
         self.submitting = self.tx.unbounded_send(cmd).is_ok();
-        self.error = (!self.submitting).then(|| t("question-disconnected").to_string());
+        if !self.submitting {
+            error_ui::push_error(t("question-disconnected"), window, cx);
+        }
         cx.notify();
     }
 
-    fn submit_answer(&mut self, answer: String, cx: &mut Context<Self>) {
+    fn submit_answer(&mut self, answer: String, window: &mut Window, cx: &mut Context<Self>) {
         self.send_cmd(
             UiCmd::AnswerQuestion { session: self.session.clone(), id: self.question.id.clone(), answer },
+            window,
             cx,
         );
     }
 
-    fn submit_free_text(&mut self, cx: &mut Context<Self>) {
+    fn submit_free_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting || !allows_free_text(&self.question) {
             return;
         }
         let text = self.answer.read(cx).value().trim().to_owned();
         if text.is_empty() {
-            self.error = Some(t("question-answer-required").to_string());
+            error_ui::push_error(t("question-answer-required"), window, cx);
             cx.notify();
             return;
         }
-        self.submit_answer(text, cx);
+        self.submit_answer(text, window, cx);
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.send_cmd(UiCmd::CancelQuestion { session: self.session.clone(), id: self.question.id.clone() }, cx);
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_cmd(
+            UiCmd::CancelQuestion { session: self.session.clone(), id: self.question.id.clone() },
+            window,
+            cx,
+        );
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +121,7 @@ impl QuestionForm {
         }
         let Some(key) = shortcut_key(event) else { return };
         if key == "escape" {
-            self.cancel(cx);
+            self.cancel(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -121,13 +131,13 @@ impl QuestionForm {
             return;
         }
         let Some(answer) = self.question.options.get(index).cloned() else { return };
-        self.submit_answer(answer, cx);
+        self.submit_answer(answer, window, cx);
         cx.stop_propagation();
     }
 
-    pub fn failed(&mut self, error: String, cx: &mut Context<Self>) {
+    pub fn failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
         self.submitting = false;
-        self.error = Some(error);
+        error_ui::push_error(error, window, cx);
         cx.notify();
     }
 }
@@ -183,10 +193,9 @@ impl Render for QuestionForm {
                         .bg(kit.layer_02)
                         .overflow_hidden()
                         .when(!self.submitting, |row| {
-                            row.cursor_pointer()
-                                .hover(|s| s.bg(kit.layer_03))
-                                .active(|s| s.bg(kit.layer_04))
-                                .on_click(cx.listener(move |this, _, _, cx| this.submit_answer(value.clone(), cx)))
+                            row.cursor_pointer().hover(|s| s.bg(kit.layer_03)).active(|s| s.bg(kit.layer_04)).on_click(
+                                cx.listener(move |this, _, window, cx| this.submit_answer(value.clone(), window, cx)),
+                            )
                         })
                         .when(self.submitting, |row| row.opacity(0.5))
                         .when(index < 9, |row| {
@@ -229,19 +238,17 @@ impl Render for QuestionForm {
                     .primary()
                     .disabled(self.submitting)
                     .child(action_label(t("question-submit"), "Enter"))
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_free_text(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_free_text(window, cx))),
             );
         }
         actions = actions.child(
             action_button(Button::new("question-cancel"))
                 .disabled(self.submitting)
                 .child(action_label(t("question-cancel"), "Esc"))
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
         );
 
-        body.child(actions).when_some(self.error.as_ref(), |el, err| {
-            el.child(div().w_full().min_w_0().text_ui().text_color(theme.danger).whitespace_normal().child(err.clone()))
-        })
+        body.child(actions)
     }
 }
 
@@ -252,6 +259,7 @@ mod tests {
     use crate::live::{UiCmd, UiUpdate};
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
     use kith_client::SessionSnapshot;
@@ -264,12 +272,18 @@ mod tests {
             id: SessionId::new(session),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -279,6 +293,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         }
     }
 
@@ -315,7 +330,9 @@ mod tests {
         let app = app.unwrap();
 
         let question = make_question("q1", &["Rust", "Go"], true);
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![question])))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s1", vec![question])))))
+            .unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
 
@@ -361,7 +378,9 @@ mod tests {
         let app = app.unwrap();
 
         let first = make_question("qk1", &["Rust", "Go", "Zig"], true);
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![first])))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s1", vec![first])))))
+            .unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
 
@@ -382,7 +401,9 @@ mod tests {
 
         // With the free-text field focused, digits and Escape belong to the textarea.
         let second = make_question("qk2", &["Rust", "Go"], true);
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![second])))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s1", vec![second])))))
+            .unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -403,7 +424,9 @@ mod tests {
 
         // Escape on the card itself cancels the question.
         let third = make_question("qk3", &["Yes", "No"], false);
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![third])))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s1", vec![third])))))
+            .unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -432,7 +455,7 @@ mod tests {
         });
         let app = app.unwrap();
 
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![])))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s1", vec![]))))).unwrap();
         update_tx
             .unbounded_send((
                 0,
@@ -459,7 +482,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let form = app.read(cx).question.as_ref().unwrap().clone();
-            assert!(form.read(cx).error.is_some());
+            assert!(!window.notifications(cx).is_empty());
             let input = form.read(cx).answer.clone();
             input.update(cx, |state, cx| state.set_value("  SQLite  ", window, cx));
             window.render_frame(cx);
@@ -486,7 +509,7 @@ mod tests {
         cx.update(|window, cx| {
             let form = app.read(cx).question.as_ref().unwrap().clone();
             assert!(!form.read(cx).submitting);
-            assert_eq!(form.read(cx).error.as_deref(), Some("offline"));
+            assert!(!window.notifications(cx).is_empty());
             window.render_frame(cx);
             window.click("question-submit", cx);
             window.render_frame(cx);
@@ -531,7 +554,10 @@ mod tests {
         update_tx
             .unbounded_send((
                 0,
-                UiUpdate::Snapshot(snapshot_with_questions("s1", vec![make_question("q3", &["Yes", "No"], false)])),
+                UiUpdate::Snapshot(Box::new(snapshot_with_questions(
+                    "s1",
+                    vec![make_question("q3", &["Yes", "No"], false)],
+                ))),
             ))
             .unwrap();
         cx.run_until_parked();
@@ -601,7 +627,7 @@ mod tests {
         };
         let mut snap = snapshot_with_questions("s1", vec![make_question("q4", &["A"], true)]);
         snap.pending_permissions = vec![approval.clone()];
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snap))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snap)))).unwrap();
         cx.run_until_parked();
 
         // While an approval modal is active, the question waits instead of stacking dialogs.
@@ -636,7 +662,9 @@ mod tests {
                 view.epoch
             })
         });
-        update_tx.unbounded_send((next_epoch, UiUpdate::Snapshot(snapshot_with_questions("s2", vec![])))).unwrap();
+        update_tx
+            .unbounded_send((next_epoch, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s2", vec![])))))
+            .unwrap();
         cx.run_until_parked();
 
         cx.update(|_, cx| assert!(app.read(cx).question.is_none()));
@@ -660,7 +688,9 @@ mod tests {
         let long_option =
             format!("先做 1/2/3 并保持现有接口不变，随后再拆出独立任务处理剩余部分：{}", "detail/".repeat(16));
         let question = make_question("q-wrap", &[&long_option, "暂缓"], false);
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![question])))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_with_questions("s1", vec![question])))))
+            .unwrap();
         cx.simulate_resize(size(px(390.), px(800.)));
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}

@@ -47,7 +47,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 - **桌面端的系统库（GPUI）**：Linux（Debian / Ubuntu）需要
   `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libssl-dev libegl1-mesa-dev libgbm-dev clang cmake`。
   macOS 和 Windows 不需要额外的系统包。
-- **Web 端才需要**：与 `Cargo.lock` 里 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`（目前是 0.2.130）：`cargo install wasm-bindgen-cli --version 0.2.130`。
+- **Web 端才需要**：与 `Cargo.lock` 里 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`（目前是 0.2.130）：`cargo install wasm-bindgen-cli --version 0.2.130`。release Web 构建还需要 Binaryen 的 `wasm-opt`，安装步骤见 [Web 构建](docs/web.md#本地运行)。
 
 打安装包还要 `nfpm`、`7z`、Inno Setup 等平台工具，见 [`docs/packaging.md`](docs/packaging.md)。
 

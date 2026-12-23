@@ -140,27 +140,36 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
     Ok(out)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     if kith_sandbox::args_request_helper() {
         std::process::exit(kith_sandbox::run_helper());
     }
+    // Capture the local UTC offset before starting Tokio worker threads.
+    kithd::logging::capture_local_offset();
     if std::env::args().nth(1).as_deref() == Some(kithd::plugins::MCP_HTTP_BRIDGE_ARG) {
-        return kithd::plugins::run_mcp_http_bridge().await;
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(kithd::plugins::run_mcp_http_bridge());
     }
     let cli = parse_cli_args(std::env::args())?;
     if cli.version {
         println!("kithd {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let home = kith_paths::init(cli.home, cli.data_home).home.clone();
+    let home = kith_paths::init(cli.home.clone(), cli.data_home.clone()).home.clone();
     if let Err(err) = kithd::logging::init(&home) {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_timer(kithd::logging::LocalTime::current())
             .with_writer(kithd::RedactingMakeWriter::new(std::io::stderr))
             .try_init();
         tracing::warn!(%err, "failed to initialize rotating log file; logging to stderr only");
     }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run_server(cli, home))
+}
+
+async fn run_server(cli: CliOverrides, home: PathBuf) -> anyhow::Result<()> {
     let store = open_and_reconcile_store(&home)?;
     let token = load_or_create_token(&home)?;
     let providers = load_provider_registry(&home)?;

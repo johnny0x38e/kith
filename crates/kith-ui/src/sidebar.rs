@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
@@ -37,6 +38,7 @@ pub(super) enum SessionBadge {
 pub(super) fn session_hover_tip(
     session: &SessionSummary,
     compacting: &HashSet<SessionId>,
+    regenerating: bool,
     phase: Option<&super::run_status::Phase>,
 ) -> SharedString {
     if compacting.contains(&session.id) {
@@ -59,6 +61,7 @@ pub(super) fn session_hover_tip(
     match session.status.as_str() {
         "waiting_permission" => t("run-waiting-approval"),
         "running" => t("run-working"),
+        _ if regenerating => t("session-regenerating-title"),
         _ => session_label(session).into(),
     }
 }
@@ -761,14 +764,33 @@ impl AppView {
             }
         };
         let badge = session_badge(session, &self.compacting);
+        let regenerating = self.is_summary_title_generating(session);
         let phase = active.then_some(self.run_status.phase.as_ref()).flatten();
-        let tip = session_hover_tip(session, &self.compacting, phase);
+        let tip = session_hover_tip(session, &self.compacting, regenerating, phase);
         let theme = cx.theme().clone();
         let menu_session = session.clone();
         let menu_view = view.clone();
         let click_view = view.clone();
         let click_service = service.clone();
         let click_id = id.clone();
+        let title_el: AnyElement = if regenerating {
+            div()
+                .id(SharedString::from(format!("title-regen-shimmer-{service_key}-{}", session.id)))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    ShimmerText::new(session_label(session))
+                        .id(SharedString::from(format!("title-shimmer-{service_key}-{}", session.id)))
+                        .spread(0.55)
+                        .highlight_color(theme.foreground)
+                        .text_color(theme.kit().text_muted)
+                        .truncate(),
+                )
+                .into_any_element()
+        } else {
+            div().flex_1().min_w_0().truncate().child(session_label(session)).into_any_element()
+        };
         // Keep the title where the old 32px indent put it, and leave a one-icon slot in front.
         let indent = tokens::SIDEBAR_SESSION_INDENT - tokens::ICON_SIZE_SMALL - tokens::SPACE_1_5;
         h_flex()
@@ -797,11 +819,26 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when_some(badge, |slot, badge| slot.child(badge_indicator(badge, None, &theme))),
+                    .map(|slot| {
+                        if let Some(badge) = badge {
+                            slot.child(badge_indicator(badge, None, &theme))
+                        } else if regenerating {
+                            slot.child(
+                                div()
+                                    .id(SharedString::from(format!("title-regen-spinner-{service_key}-{}", session.id)))
+                                    .test_support()
+                                    .child(Spinner::new().xsmall().color(theme.kit().text_muted)),
+                            )
+                        } else {
+                            slot
+                        }
+                    }),
             )
-            .child(div().flex_1().min_w_0().truncate().child(session_label(session)))
+            .child(title_el)
             .tooltip(move |window, cx| super::tooltip::caption_tooltip(tip.clone(), window, cx))
-            .context_menu(move |menu, _, _| session_menu(menu, &menu_view, &menu_session, service.clone()))
+            .context_menu(move |menu, _, _| {
+                session_menu(menu, &menu_view, &menu_session, service.clone(), regenerating)
+            })
     }
 
     fn toggle_project_on_service(&mut self, service: Option<String>, project: &ProjectId, cx: &mut Context<Self>) {
@@ -875,12 +912,12 @@ impl AppView {
                     multiple: false,
                     prompt: Some(t("sidebar-add-project")),
                 });
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     if let Ok(Ok(Some(paths))) = picked.await
                         && let Some(path) = paths.into_iter().next()
                     {
                         let path = path.display().to_string();
-                        let _ = this.update(cx, |this, cx| this.send_add_project(path, cx));
+                        let _ = this.update_in(cx, |this, window, cx| this.send_add_project(path, window, cx));
                     }
                 })
                 .detach();
@@ -888,9 +925,9 @@ impl AppView {
         }
     }
 
-    pub(super) fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(super) fn send_add_project(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.cmd_tx.unbounded_send(UiCmd::AddProject(path)).is_err() {
-            self.link = t("settings-link-closed").to_string();
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -907,13 +944,17 @@ impl AppView {
         let focus = input.focus_handle(cx);
         let tx = self.cmd_tx.clone();
         let id = session.id;
+        let view = cx.entity().downgrade();
+        let submit_view = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let input = input.clone();
             let tx = tx.clone();
             let id = id.clone();
+            let view = view.clone();
             let submit_input = input.clone();
             let submit_tx = tx.clone();
             let submit_id = id.clone();
+            let submit_view = submit_view.clone();
             dialog
                 .w(px(tokens::DIALOG_WIDTH))
                 .rounded(px(tokens::CARD_RADIUS))
@@ -937,6 +978,11 @@ impl AppView {
                                     if title.is_empty() {
                                         return;
                                     }
+                                    let _ = submit_view.update(cx, |this, cx| {
+                                        this.regenerating_titles.remove(&submit_id);
+                                        this.set_server_title_generating(&submit_id, false);
+                                        cx.notify();
+                                    });
                                     let _ =
                                         submit_tx.unbounded_send(UiCmd::RenameSession { id: submit_id.clone(), title });
                                     window.close_dialog(cx);
@@ -948,6 +994,11 @@ impl AppView {
                     if title.is_empty() {
                         return false;
                     }
+                    let _ = view.update(cx, |this, cx| {
+                        this.regenerating_titles.remove(&id);
+                        this.set_server_title_generating(&id, false);
+                        cx.notify();
+                    });
                     let _ = tx.unbounded_send(UiCmd::RenameSession { id: id.clone(), title });
                     true
                 })
@@ -1058,10 +1109,11 @@ impl AppView {
             }
             let (sessions, _, link) = self.cached_service_lists(&key);
             let label = self.service_label(&key);
-            if link_failed(&link) {
+            if link_failed(&link) && !self.dismissed_link_alerts.contains(&key) {
                 alerts.push(ServiceAlert {
                     service_id: service_id.clone(),
                     session: None,
+                    dismiss_key: Some(key.clone()),
                     label: label.clone().into(),
                     detail: t("server-alert-link-detail"),
                     text: t_args("server-alert-link", &[("service", label.as_str().into())]),
@@ -1074,6 +1126,7 @@ impl AppView {
                 alerts.push(ServiceAlert {
                     service_id: service_id.clone(),
                     session: Some(session.id.clone()),
+                    dismiss_key: None,
                     label: label.clone().into(),
                     detail: t_args("server-alert-approval-detail", &[("count", (waiting.len() as u32).into())]),
                     text: t_args(
@@ -1088,6 +1141,7 @@ impl AppView {
                 alerts.push(ServiceAlert {
                     service_id,
                     session: Some(session.id.clone()),
+                    dismiss_key: None,
                     label: label.clone().into(),
                     detail: t_args("server-alert-session-error-detail", &[("count", (failed.len() as u32).into())]),
                     text: t_args(
@@ -1302,6 +1356,39 @@ impl AppView {
                 ServiceAlertTone::Warning => theme.warning_foreground,
                 ServiceAlertTone::Danger => theme.danger,
             };
+            let dismiss_key = alert.dismiss_key.clone();
+            let main = h_flex()
+                .id(("service-alert-open", index))
+                .flex_1()
+                .min_w_0()
+                .gap(px(tokens::SPACE_2))
+                .items_center()
+                .cursor_pointer()
+                .aria_label(alert.text.clone())
+                .child(
+                    Icon::new(gpui_kit::assets::IconName::CircleAlert)
+                        .flex_none()
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(tone),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_ui_small().text_color(theme.foreground).child(alert.label.clone()))
+                        .child(div().truncate().text_caption().text_color(tone).child(alert.detail.clone())),
+                )
+                .when(dismiss_key.is_none(), |row| {
+                    row.child(
+                        Icon::new(IconName::ChevronRight)
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(theme.kit().text_muted),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_service_alert(service_id.clone(), session.clone(), window, cx);
+                }));
             card = card.child(
                 h_flex()
                     .id(("service-alert", index))
@@ -1310,43 +1397,32 @@ impl AppView {
                     .min_h(px(tokens::SIDEBAR_ROW_HEIGHT + tokens::SPACE_4))
                     .px(px(tokens::SPACE_2))
                     .py(px(tokens::SPACE_1))
-                    .gap(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_1))
                     .items_center()
                     .rounded(px(tokens::CONTROL_RADIUS))
-                    .cursor_pointer()
                     .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
-                    .aria_label(alert.text.clone())
-                    .child(
-                        Icon::new(gpui_kit::assets::IconName::CircleAlert)
-                            .flex_none()
-                            .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(tone),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_ui_small()
-                                    .text_color(theme.foreground)
-                                    .child(alert.label.clone()),
-                            )
-                            .child(div().truncate().text_caption().text_color(tone).child(alert.detail.clone())),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .flex_none()
-                            .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(theme.kit().text_muted),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_service_alert(service_id.clone(), session.clone(), window, cx);
-                    })),
+                    .child(main)
+                    .when_some(dismiss_key, |row, dismiss_key| {
+                        row.child(
+                            Button::new(("service-alert-dismiss", index))
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .caption_tooltip(t("server-alert-dismiss"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dismiss_link_alert(dismiss_key.clone(), cx);
+                                })),
+                        )
+                    }),
             );
         }
         card.into_any_element()
+    }
+
+    #[cfg(feature = "gpui")]
+    fn dismiss_link_alert(&mut self, key: String, cx: &mut Context<Self>) {
+        self.dismissed_link_alerts.insert(key);
+        cx.notify();
     }
 
     #[cfg(feature = "gpui")]
@@ -1370,6 +1446,7 @@ impl AppView {
 pub(super) struct ServiceAlert {
     service_id: Option<String>,
     session: Option<SessionId>,
+    dismiss_key: Option<String>,
     label: SharedString,
     detail: SharedString,
     text: SharedString,
@@ -1577,6 +1654,7 @@ fn session_menu(
     view: &WeakEntity<AppView>,
     session: &SessionSummary,
     service: Option<String>,
+    regenerating: bool,
 ) -> PopupMenu {
     let rename_view = view.clone();
     let rename_session = session.clone();
@@ -1593,7 +1671,7 @@ fn session_menu(
             let _ = view.update(cx, |this, cx| {
                 this.focus_service(service.clone(), window, cx);
                 if this.cmd_tx.unbounded_send(command.clone()).is_err() {
-                    this.link = t("settings-link-closed").to_string();
+                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                     cx.notify();
                 }
             });
@@ -1617,6 +1695,22 @@ fn session_menu(
         });
     }))
     .item({
+        let regen_view = view.clone();
+        let regen_service = service.clone();
+        let regen_id = id.clone();
+        PopupMenuItem::new(t("session-regenerate-title")).disabled(regenerating).on_click(move |_, window, cx| {
+            let _ = regen_view.update(cx, |this, cx| {
+                this.focus_service(regen_service.clone(), window, cx);
+                if this.cmd_tx.unbounded_send(UiCmd::RegenerateSessionTitle(regen_id.clone())).is_err() {
+                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                    cx.notify();
+                } else {
+                    this.begin_title_regeneration(&regen_id, cx);
+                }
+            });
+        })
+    })
+    .item({
         let compact_view = view.clone();
         let compact_service = service.clone();
         let compact_id = id.clone();
@@ -1624,7 +1718,7 @@ fn session_menu(
             let _ = compact_view.update(cx, |this, cx| {
                 this.focus_service(compact_service.clone(), window, cx);
                 if this.cmd_tx.unbounded_send(UiCmd::CompactSession(compact_id.clone())).is_err() {
-                    this.link = t("settings-link-closed").to_string();
+                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                     cx.notify();
                 } else {
                     this.begin_session_compact(&compact_id, cx);
@@ -1776,6 +1870,7 @@ mod tests {
             id: SessionId::new("b"),
             project_id: None,
             title: None,
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -1789,16 +1884,27 @@ mod tests {
         compacting.insert(session.id.clone());
         assert_eq!(super::session_badge(&session, &compacting), Some(super::SessionBadge::Running));
         assert_eq!(super::session_badge(&session, &std::collections::HashSet::new()), None);
-        assert_eq!(super::session_hover_tip(&session, &compacting, None), t("run-compacting"));
-        assert_eq!(super::session_hover_tip(&session, &std::collections::HashSet::new(), None), t("session-untitled"));
+        assert_eq!(super::session_hover_tip(&session, &compacting, false, None), t("run-compacting"));
+        assert_eq!(
+            super::session_hover_tip(&session, &std::collections::HashSet::new(), true, None),
+            t("session-regenerating-title")
+        );
+        assert_eq!(
+            super::session_hover_tip(&session, &std::collections::HashSet::new(), false, None),
+            t("session-untitled")
+        );
         let mut running = session.clone();
         running.status = "running".into();
         running.title = Some("Long session title".into());
-        assert_eq!(super::session_hover_tip(&running, &std::collections::HashSet::new(), None), t("run-working"));
+        assert_eq!(
+            super::session_hover_tip(&running, &std::collections::HashSet::new(), false, None),
+            t("run-working")
+        );
         assert_eq!(
             super::session_hover_tip(
                 &running,
                 &std::collections::HashSet::new(),
+                false,
                 Some(&crate::run_status::Phase::Tool("read".into()))
             ),
             t_args("run-tool", &[("tool", kith_i18n::FluentValue::from("read"))])
@@ -1837,13 +1943,14 @@ mod tests {
             created_at: 0,
             last_used_at: 0,
         };
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |view, cx| {
                 view.projects.push(project.clone());
                 view.sessions.push(SessionSummary {
                     id: SessionId::new("session-a"),
                     project_id: Some(project.id.clone()),
                     title: None,
+                    title_generating: false,
                     archived_at: None,
                     cwd: Some(project.root_path.clone()),
                     model: None,
@@ -1857,7 +1964,7 @@ mod tests {
                 view.new_session(cx);
                 assert!(view.current.is_none());
                 assert_eq!(view.draft_project.as_ref(), Some(&project));
-                view.send_text("with project".into(), cx);
+                view.send_text("with project".into(), window, cx);
             });
         });
         let drained: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
@@ -1866,11 +1973,11 @@ mod tests {
             cmd,
             UiCmd::StartSession { project: Some(started), .. } if started == &project
         )));
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |view, cx| {
                 view.new_session(cx);
                 assert!(view.draft_project.is_none());
-                view.send_text("no project".into(), cx);
+                view.send_text("no project".into(), window, cx);
             });
         });
         let drained: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
@@ -1894,6 +2001,7 @@ mod tests {
             id: SessionId::new(id),
             project_id: None,
             title: Some(title.into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -1952,6 +2060,7 @@ mod tests {
             id: SessionId::new(id),
             project_id: pid.map(ProjectId::new),
             title: Some(id.into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -2020,6 +2129,21 @@ mod tests {
                 assert!(row.connected);
                 assert_eq!(service_card_dot(&row, &kit), kit.status_healthy);
 
+                // A failed title regeneration must not mark the connected service offline.
+                view.apply_update(
+                    0,
+                    UiUpdate::TitleRegenerated {
+                        session: SessionId::new("s-title"),
+                        result: Err("could not generate a session title".into()),
+                    },
+                    window,
+                    cx,
+                );
+                let row = view.service_menu_rows().into_iter().next().unwrap();
+                assert!(row.connected);
+                assert!(view.link.is_empty());
+                assert_eq!(service_card_dot(&row, &kit), kit.status_healthy);
+
                 // Connection errors switch the dot to unreachable (red).
                 view.apply_update(
                     0,
@@ -2034,6 +2158,237 @@ mod tests {
                 assert!(!row.connected);
                 assert_eq!(service_card_dot(&row, &kit), kit.status_unreachable);
             });
+        });
+    }
+
+    #[cfg(feature = "gpui")]
+    #[gpui::test]
+    fn disconnected_service_alert_can_be_dismissed_for_current_run(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_kit::init);
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.services = vec![crate::connection::SavedService::for_test("s1", "Work PC", "https://work.test")];
+                view.service_views.insert(
+                    "s1".into(),
+                    crate::connection::ServiceView { link: "connection refused".into(), ..Default::default() },
+                );
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("service-alerts").is_some());
+            assert!(window.try_find(("service-alert-dismiss", 0usize)).is_some());
+            window.click(("service-alert-dismiss", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("service-alerts").is_none());
+            assert!(app.read(cx).server.id.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn regenerating_title_shows_spinner_and_shimmer_until_finished(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let session = SessionSummary {
+            id: SessionId::new("s-regen"),
+            project_id: None,
+            title: Some("Original title".into()),
+            title_generating: false,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sessions = vec![session.clone()];
+                view.current = Some(session.id.clone());
+                view.begin_title_regeneration(&session.id, cx);
+                assert_eq!(super::session_badge(&session, &view.compacting), None);
+            });
+            window.render_frame(cx);
+            let service_key = crate::live::service_key(&app.read(cx).server);
+            let row_spinner: SharedString = format!("title-regen-spinner-{service_key}-s-regen").into();
+            let row_shimmer: SharedString = format!("title-regen-shimmer-{service_key}-s-regen").into();
+            assert!(window.try_find(row_spinner.clone()).is_some());
+            assert!(window.try_find(row_shimmer.clone()).is_some());
+            assert!(window.try_find("header-title-spinner").is_some());
+
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::TitleRegenerated { session: session.id.clone(), result: Ok(()) },
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(row_spinner.clone()).is_none());
+            assert!(window.try_find(row_shimmer.clone()).is_none());
+            assert!(window.try_find("header-title-spinner").is_none());
+
+            app.update(cx, |view, cx| {
+                view.begin_title_regeneration(&session.id, cx);
+                view.apply_update(
+                    0,
+                    UiUpdate::TitleRegenerated { session: session.id.clone(), result: Err("title failed".into()) },
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(row_spinner).is_none());
+            assert!(window.try_find(row_shimmer).is_none());
+            assert!(window.try_find("header-title-spinner").is_none());
+            assert_eq!(window.notifications(cx).len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn first_message_title_generation_shows_shimmer_until_finished(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use gpui_kit::SharedString;
+        use kith_client::SessionSnapshot;
+        use kith_protocol::event::{AgentEvent, EventEnvelope};
+
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let id = SessionId::new("s-auto-title");
+        let summary = SessionSummary {
+            id: id.clone(),
+            project_id: None,
+            title: Some("Fix parser bug".into()),
+            title_generating: false,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "running".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: id.clone(),
+            project_id: None,
+            title: Some("Fix parser bug".into()),
+            title_generating: true,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "running".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            generation: None,
+            messages: Vec::new(),
+            truncated: false,
+            history_cursor: None,
+            history_outline: Vec::new(),
+            todo_items: None,
+            entries: Vec::new(),
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: Vec::new(),
+            pending_questions: Vec::new(),
+            pending_memory_proposals: Vec::new(),
+            resolved_prompts: Vec::new(),
+            classifier_decisions: Default::default(),
+            process_timings: Default::default(),
+        };
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sessions = vec![summary];
+                view.current = Some(id.clone());
+                view.apply_update(0, UiUpdate::Snapshot(snapshot), window, cx);
+            });
+            window.render_frame(cx);
+            let service_key = crate::live::service_key(&app.read(cx).server);
+            let row_spinner: SharedString = format!("title-regen-spinner-{service_key}-s-auto-title").into();
+            let row_shimmer: SharedString = format!("title-regen-shimmer-{service_key}-s-auto-title").into();
+            // Running badge keeps the leading sidebar slot while the title shimmers.
+            assert!(window.try_find(row_spinner).is_none());
+            assert!(window.try_find(row_shimmer.clone()).is_some());
+            assert!(window.try_find("header-title-spinner").is_some());
+            assert!(window.try_find("header-title-shimmer").is_some());
+
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::Event(EventEnvelope {
+                        session_id: id.clone(),
+                        seq: 2,
+                        ts: 2,
+                        event: AgentEvent::SessionTitleUpdated { title: "Parser bug fix".into() },
+                    }),
+                    window,
+                    cx,
+                );
+                view.apply_update(
+                    0,
+                    UiUpdate::Event(EventEnvelope {
+                        session_id: id.clone(),
+                        seq: 3,
+                        ts: 3,
+                        event: AgentEvent::SessionTitleGenerating { generating: false },
+                    }),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(row_shimmer).is_none());
+            assert!(window.try_find("header-title-spinner").is_none());
+            assert!(window.try_find("header-title-shimmer").is_none());
+            assert_eq!(
+                app.read(cx).sessions.iter().find(|s| s.id == id).and_then(|s| s.title.as_deref()),
+                Some("Parser bug fix")
+            );
         });
     }
 }

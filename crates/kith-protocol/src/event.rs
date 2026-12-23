@@ -1,6 +1,8 @@
 //! Server -> client event stream (SSE `data:` payloads). `seq` is the per-session event sequence
 //! number used for SSE `Last-Event-ID` resumption (separate from `entries.seq`).
 
+pub mod timing;
+
 use crate::ids::{EntryId, ItemId, QuestionId, SessionId, ToolCallId};
 use crate::message::{Message, Role};
 use crate::permission::PermissionRequest;
@@ -257,6 +259,10 @@ pub enum AgentEvent {
     SessionTitleUpdated {
         title: String,
     },
+    /// Whether automatic or manual session title generation is currently running.
+    SessionTitleGenerating {
+        generating: bool,
+    },
     /// The model updated the session's task checklist (K-065).
     TodoUpdated {
         items: Vec<TodoItem>,
@@ -294,7 +300,7 @@ impl AgentEvent {
     /// Whether this event is persisted for reconnect replay or broadcast ephemerally (L5).
     pub fn durability(&self) -> EventDurability {
         match self {
-            AgentEvent::ItemDelta { .. } => EventDurability::Ephemeral,
+            AgentEvent::ItemDelta { .. } | AgentEvent::SessionTitleGenerating { .. } => EventDurability::Ephemeral,
             AgentEvent::TurnStarted { .. }
             | AgentEvent::ItemStarted { .. }
             | AgentEvent::ItemCompleted { .. }

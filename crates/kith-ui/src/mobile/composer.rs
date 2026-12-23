@@ -35,8 +35,8 @@ impl AppView {
                         .bordered(false)
                         .appearance(false)
                         .max_h(px(tokens::MOBILE_COMPOSER_MAX_HEIGHT))
-                        .on_paste(move |item, _, cx| {
-                            paste_view.update(cx, |this, cx| this.paste_images(item, cx)).unwrap_or(false)
+                        .on_paste(move |item, window, cx| {
+                            paste_view.update(cx, |this, cx| this.paste_images(item, window, cx)).unwrap_or(false)
                         }),
                 ),
             );

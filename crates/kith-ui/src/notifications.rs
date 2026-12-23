@@ -154,6 +154,7 @@ mod tests {
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("p-notify")),
             title: Some(title.into()),
+            title_generating: false,
             archived_at: None,
             cwd: None,
             model: None,
@@ -170,12 +171,18 @@ mod tests {
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("p-notify")),
             title: Some(title.into()),
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
             status: status.into(),
             leaf_entry_id: None,
             last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -185,6 +192,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         }
     }
 
@@ -209,7 +217,9 @@ mod tests {
             crate::notifications::init(cx);
         });
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary("s-notify", "Long task", "running")]))).unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("s-notify", "Long task", "running")))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot("s-notify", "Long task", "running")))))
+            .unwrap();
         cx.run_until_parked();
 
         update_tx
@@ -298,7 +308,9 @@ mod tests {
                 ]),
             ))
             .unwrap();
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("s-current", "Current", "running")))).unwrap();
+        update_tx
+            .unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot("s-current", "Current", "running")))))
+            .unwrap();
         cx.run_until_parked();
         assert!(cx.shown_system_notifications().is_empty());
 

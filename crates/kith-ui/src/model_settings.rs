@@ -39,6 +39,13 @@ pub(super) enum ModelView {
     AddProvider,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsModelKind {
+    Default,
+    Classifier,
+    Title,
+}
+
 pub(super) struct ModelEditorState {
     pub(super) provider: String,
     pub(super) model_id: String,
@@ -51,13 +58,11 @@ pub(super) struct ModelEditorState {
     tools: Option<bool>,
     images: Option<bool>,
     fast: Option<bool>,
-    error: Option<String>,
 }
 
 pub(super) struct ModelSettingsState {
     pub(super) view: ModelView,
     pub(super) message: Option<String>,
-    pub(super) message_is_error: bool,
     pub(super) pending_open_provider: Option<String>,
     pub(super) api_key: Entity<InputState>,
     edit_base_url: Entity<InputState>,
@@ -82,7 +87,6 @@ impl ModelSettingsState {
         Self {
             view: ModelView::Overview,
             message: None,
-            message_is_error: false,
             pending_open_provider: None,
             api_key: cx
                 .new(|cx| InputState::new(window, cx).masked(true).placeholder(t("settings-api-key-placeholder"))),
@@ -104,14 +108,12 @@ impl ModelSettingsState {
         }
     }
 
-    pub(super) fn set_status(&mut self, text: String, is_error: bool) {
+    pub(super) fn set_status(&mut self, text: String) {
         self.message = Some(text);
-        self.message_is_error = is_error;
     }
 
     pub(super) fn clear_status(&mut self) {
         self.message = None;
-        self.message_is_error = false;
     }
 
     pub(super) fn open_provider_detail(
@@ -323,28 +325,28 @@ impl AppView {
         &self,
         id: &'static str,
         label: SharedString,
-        for_classifier: bool,
+        kind: SettingsModelKind,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = if for_classifier {
-            self.config.model.classifier_model.as_deref()
-        } else {
-            self.config.model.default.as_deref().or(self.providers.default.as_deref())
+        let current = match kind {
+            SettingsModelKind::Default => self.config.model.default.as_deref().or(self.providers.default.as_deref()),
+            SettingsModelKind::Classifier => self.config.model.classifier_model.as_deref(),
+            SettingsModelKind::Title => self.config.model.title_model.as_deref(),
         };
-        let groups = self.model_picker_groups(current, for_classifier);
+        let groups = self.model_picker_groups(current, kind != SettingsModelKind::Default);
         let current_provider = current.and_then(|spec| spec.split_once('/').map(|(provider, _)| provider));
         let view = cx.weak_entity();
         let trigger = dropdown_trigger(id, label, &cx.kit())
             .when_some(current_provider, |btn, pid| btn.icon(provider_icon(pid, tokens::ICON_SIZE_SMALL)));
-        ModelPickerPopover::new(id, Anchor::TopRight, trigger, groups, move |chosen, _, cx| {
+        ModelPickerPopover::new(id, Anchor::TopRight, trigger, groups, move |chosen, window, cx| {
             let spec = chosen.map(|(provider, model)| format!("{provider}/{model}"));
             let _ = view.update(cx, |view, cx| {
-                if for_classifier {
-                    view.config.model.classifier_model = spec;
-                } else {
-                    view.config.model.default = spec;
+                match kind {
+                    SettingsModelKind::Default => view.config.model.default = spec,
+                    SettingsModelKind::Classifier => view.config.model.classifier_model = spec,
+                    SettingsModelKind::Title => view.config.model.title_model = spec,
                 }
-                view.save_config(false, cx);
+                view.save_config(false, window, cx);
                 cx.notify();
             });
         })
@@ -362,7 +364,14 @@ impl AppView {
             .classifier_model
             .as_deref()
             .map(|spec| format_model_spec_label(&self.providers.providers, spec))
-            .unwrap_or_else(|| t("settings-classifier-follow"));
+            .unwrap_or_else(|| t("settings-model-follow-session"));
+        let title_label = self
+            .config
+            .model
+            .title_model
+            .as_deref()
+            .map(|spec| format_model_spec_label(&self.providers.providers, spec))
+            .unwrap_or_else(|| t("settings-model-follow-session"));
 
         let defaults_card = settings_card(
             theme,
@@ -373,13 +382,24 @@ impl AppView {
                     theme,
                     t("settings-default-model"),
                     Some(t("settings-default-model-hint")),
-                    self.settings_model_picker("pick-default-model", default_label, false, cx),
+                    self.settings_model_picker("pick-default-model", default_label, SettingsModelKind::Default, cx),
                 ),
                 settings_row(
                     theme,
                     t("settings-classifier-model"),
                     Some(t("settings-classifier-hint")),
-                    self.settings_model_picker("pick-classifier-model", classifier_label, true, cx),
+                    self.settings_model_picker(
+                        "pick-classifier-model",
+                        classifier_label,
+                        SettingsModelKind::Classifier,
+                        cx,
+                    ),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-title-model"),
+                    Some(t("settings-title-model-hint")),
+                    self.settings_model_picker("pick-title-model", title_label, SettingsModelKind::Title, cx),
                 ),
             ],
         );
@@ -583,9 +603,13 @@ impl AppView {
             ));
         }
         if let Some(msg) = state.message.as_ref() {
-            let color = if state.message_is_error { theme.danger } else { theme.kit().text_muted };
             rows.push(
-                div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.kit().text_muted)
+                    .child(msg.clone())
+                    .into_any_element(),
             );
         }
         rows.push(
@@ -611,7 +635,7 @@ impl AppView {
                     action_button(Button::new("submit-add-provider"))
                         .primary()
                         .label(t("settings-provider-create"))
-                        .on_click(cx.listener(|this, _, _, cx| this.create_custom_provider(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.create_custom_provider(window, cx))),
                 )
                 .into_any_element(),
         );
@@ -619,7 +643,7 @@ impl AppView {
         vec![back_bar, settings_card(theme, kit, t("settings-provider-add"), rows)]
     }
 
-    fn create_custom_provider(&mut self, cx: &mut Context<Self>) {
+    fn create_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
         let id = page.models.new_id.read(cx).value().trim().to_owned();
         let base_url = page.models.new_base_url.read(cx).value().trim().to_owned();
@@ -628,23 +652,17 @@ impl AppView {
         let api_key = page.models.new_api_key.read(cx).value().trim().to_owned();
 
         if !is_valid_provider_id(&id) {
-            if let Some(page) = &mut self.settings {
-                page.models.set_status(t("settings-provider-invalid-id").to_string(), true);
-            }
+            super::error_ui::push_error(t("settings-provider-invalid-id"), window, cx);
             cx.notify();
             return;
         }
         if self.providers.providers.iter().any(|p| p.id == id) {
-            if let Some(page) = &mut self.settings {
-                page.models.set_status(t("settings-provider-exists").to_string(), true);
-            }
+            super::error_ui::push_error(t("settings-provider-exists"), window, cx);
             cx.notify();
             return;
         }
         if base_url.is_empty() {
-            if let Some(page) = &mut self.settings {
-                page.models.set_status(t("settings-provider-url-required").to_string(), true);
-            }
+            super::error_ui::push_error(t("settings-provider-url-required"), window, cx);
             cx.notify();
             return;
         }
@@ -661,10 +679,8 @@ impl AppView {
             page.models.pending_open_provider = Some(id);
             page.models.clear_status();
         }
-        if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err()
-            && let Some(page) = &mut self.settings
-        {
-            page.models.set_status(t("settings-link-closed").to_string(), true);
+        if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err() {
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
     }
@@ -780,7 +796,7 @@ impl AppView {
                     action_button(Button::new("chatgpt")).primary().label(label).on_click(cx.listener(
                         move |this, _, _, cx| {
                             if let Some(page) = &mut this.settings {
-                                page.models.set_status(t("plan-wait").to_string(), false);
+                                page.models.set_status(t("plan-wait").to_string());
                             }
                             let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(login));
                             cx.notify();
@@ -902,11 +918,9 @@ impl AppView {
                                 action_button(Button::new("confirm-delete-provider"))
                                     .danger()
                                     .label(t("settings-provider-delete-confirm"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.cmd_tx.unbounded_send(UiCmd::DeleteProvider(del_id.clone())).is_err()
-                                            && let Some(page) = &mut this.settings
-                                        {
-                                            page.models.set_status(t("settings-link-closed").to_string(), true);
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.cmd_tx.unbounded_send(UiCmd::DeleteProvider(del_id.clone())).is_err() {
+                                            super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                         }
                                         cx.notify();
                                     })),
@@ -944,17 +958,15 @@ impl AppView {
                         action_button(Button::new("clear-provider-key"))
                             .ghost()
                             .label(t("settings-provider-clear-key"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 let req = SaveProviderRequest {
                                     provider: clear_id.clone(),
                                     clear_api_key: true,
                                     set_default: Some(false),
                                     ..Default::default()
                                 };
-                                if this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_err()
-                                    && let Some(page) = &mut this.settings
-                                {
-                                    page.models.set_status(t("settings-link-closed").to_string(), true);
+                                if this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_err() {
+                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                 }
                                 cx.notify();
                             })),
@@ -963,16 +975,16 @@ impl AppView {
                 let test_id = pid.clone();
                 let save_id = pid.clone();
                 right_actions = right_actions
-                    .child(
-                        action_button(Button::new("test-provider"))
-                            .label(t("settings-provider-test"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.test_provider_detail(&test_id, cx))),
-                    )
+                    .child(action_button(Button::new("test-provider")).label(t("settings-provider-test")).on_click(
+                        cx.listener(move |this, _, window, cx| this.test_provider_detail(&test_id, window, cx)),
+                    ))
                     .child(
                         action_button(Button::new("save-provider"))
                             .primary()
                             .label(t("settings-provider-save"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.save_provider_detail(&save_id, cx))),
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.save_provider_detail(&save_id, window, cx)),
+                            ),
                     );
 
                 rows.push(
@@ -991,9 +1003,13 @@ impl AppView {
         }
 
         if let Some(msg) = state.message.as_ref() {
-            let color = if state.message_is_error { theme.danger } else { theme.kit().text_muted };
             rows.push(
-                div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.kit().text_muted)
+                    .child(msg.clone())
+                    .into_any_element(),
             );
         }
 
@@ -1026,49 +1042,42 @@ impl AppView {
         })
     }
 
-    fn save_provider_detail(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+    fn save_provider_detail(&mut self, provider_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.build_detail_request(provider_id, cx) {
             Ok(req) => {
                 let Some(option) = self.providers.providers.iter().find(|p| p.id == provider_id) else { return };
                 let needs_key = req.require_api_key.unwrap_or(option.require_api_key);
                 if !option.editable && needs_key && !option.has_key && req.api_key.is_none() {
-                    if let Some(page) = &mut self.settings {
-                        page.models.set_status(t("settings-provider-key-required").to_string(), true);
-                    }
+                    super::error_ui::push_error(t("settings-provider-key-required"), window, cx);
                     cx.notify();
                     return;
                 }
-                if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_err()
-                    && let Some(page) = &mut self.settings
-                {
-                    page.models.set_status(t("settings-link-closed").to_string(), true);
+                if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_err() {
+                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                 }
             }
             Err(err) => {
-                if let Some(page) = &mut self.settings {
-                    page.models.set_status(err, true);
-                }
+                super::error_ui::push_error(err, window, cx);
             }
         }
         cx.notify();
     }
 
-    fn test_provider_detail(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+    fn test_provider_detail(&mut self, provider_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.build_detail_request(provider_id, cx) {
             Ok(req) => {
                 if let Some(page) = &mut self.settings {
-                    page.models.set_status(t("settings-provider-testing").to_string(), false);
+                    page.models.set_status(t("settings-provider-testing").to_string());
                 }
-                if self.cmd_tx.unbounded_send(UiCmd::TestProvider(req)).is_err()
-                    && let Some(page) = &mut self.settings
-                {
-                    page.models.set_status(t("settings-link-closed").to_string(), true);
+                if self.cmd_tx.unbounded_send(UiCmd::TestProvider(req)).is_err() {
+                    if let Some(page) = &mut self.settings {
+                        page.models.clear_status();
+                    }
+                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
                 }
             }
             Err(err) => {
-                if let Some(page) = &mut self.settings {
-                    page.models.set_status(err, true);
-                }
+                super::error_ui::push_error(err, window, cx);
             }
         }
         cx.notify();
@@ -1140,7 +1149,7 @@ impl AppView {
                                 let Some(page) = &mut this.settings else { return };
                                 let model_id = page.models.new_model_id.read(cx).value().trim().to_owned();
                                 if !is_valid_model_id(&model_id) {
-                                    page.models.set_status(t("settings-provider-invalid-model").to_string(), true);
+                                    super::error_ui::push_error(t("settings-provider-invalid-model"), window, cx);
                                     cx.notify();
                                     return;
                                 }
@@ -1333,9 +1342,9 @@ impl AppView {
                             .child(settings_switch(("model-enabled", index), enabled, cx, {
                                 let provider = provider.clone();
                                 let model_id = model_id.clone();
-                                move |this, value, _, cx| {
+                                move |this, value, window, cx| {
                                     this.config.model.options_mut(&provider, &model_id).enabled = Some(value);
-                                    this.save_config(false, cx);
+                                    this.save_config(false, window, cx);
                                     cx.notify();
                                 }
                             })),
@@ -1434,7 +1443,6 @@ impl AppView {
             tools: matches!(detected.tools, Capability::Unknown).then_some(opts.tools).flatten(),
             images: matches!(detected.images, Capability::Unknown).then_some(opts.images).flatten(),
             fast: matches!(detected.fast, Capability::Unknown).then_some(opts.fast).flatten(),
-            error: None,
         };
         if let Some(page) = &mut self.settings {
             page.models.editing_model = Some(editor);
@@ -1702,16 +1710,11 @@ impl AppView {
                     .child(fast_control),
             );
 
-        if let Some(err) = editor.error.as_ref() {
-            panel = panel.child(div().text_ui_small().text_color(theme.danger).child(err.clone()));
-        }
-
-        // 4. Footer actions.
         let mut left = h_flex().gap(px(tokens::SPACE_2)).child(
             action_button(Button::new("reset-model-overrides"))
                 .ghost()
                 .label(t("model-reset-defaults"))
-                .on_click(cx.listener(|this, _, _, cx| this.reset_editing_model(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.reset_editing_model(window, cx))),
         );
         if item.custom {
             let pid = option.id.clone();
@@ -1762,7 +1765,7 @@ impl AppView {
                             action_button(Button::new("apply-model"))
                                 .primary()
                                 .label(t("model-apply"))
-                                .on_click(cx.listener(|this, _, _, cx| this.apply_editing_model(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.apply_editing_model(window, cx))),
                         ),
                 ),
         );
@@ -1770,7 +1773,7 @@ impl AppView {
         panel.into_any_element()
     }
 
-    fn reset_editing_model(&mut self, cx: &mut Context<Self>) {
+    fn reset_editing_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((provider, model_id, clear_protocol)) =
             self.settings.as_ref().and_then(|p| p.models.editing_model.as_ref()).map(|ed| {
                 let clear_proto = self
@@ -1796,7 +1799,7 @@ impl AppView {
         if let Some(page) = &mut self.settings {
             page.models.editing_model = None;
         }
-        self.save_config(false, cx);
+        self.save_config(false, window, cx);
         if clear_protocol {
             let req = SaveProviderRequest {
                 provider,
@@ -1810,7 +1813,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn apply_editing_model(&mut self, cx: &mut Context<Self>) {
+    fn apply_editing_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         let Some(ed) = &mut page.models.editing_model else { return };
         let parse_opt_u32 = |input: &Entity<InputState>| -> Option<Option<u32>> {
@@ -1824,7 +1827,7 @@ impl AppView {
         let (Some(context_window), Some(max_output)) =
             (parse_opt_u32(&ed.context_window), parse_opt_u32(&ed.max_output))
         else {
-            ed.error = Some(t("model-invalid-limit").to_string());
+            super::error_ui::push_error(t("model-invalid-limit"), window, cx);
             cx.notify();
             return;
         };
@@ -1866,7 +1869,7 @@ impl AppView {
         opts.fast = matches!(detected.fast, Capability::Unknown).then_some(fast).flatten();
 
         page.models.editing_model = None;
-        self.save_config(false, cx);
+        self.save_config(false, window, cx);
 
         if provider_allows_protocol && protocol != existing_protocol {
             let req = SaveProviderRequest {

@@ -1060,6 +1060,7 @@ fn install_theme(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.light_theme = light;
         theme.dark_theme = dark;
+        theme.notification.placement = gpui_kit::Anchor::TopCenter;
     });
     Theme::change(mode, None, cx);
     soften_placeholder_color(cx);
@@ -1274,6 +1275,15 @@ mod tests {
                 );
                 assert_eq!(theme.background, try_parse_color(surface_bg).unwrap(), "{editor_theme:?} {mode:?} surface");
             }
+        });
+    }
+
+    #[gpui::test]
+    fn notifications_use_top_center_placement(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            assert_eq!(Theme::global(cx).notification.placement, gpui_kit::Anchor::TopCenter);
         });
     }
 

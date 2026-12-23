@@ -63,7 +63,7 @@ kith service install --enable --now --allow-remote --allow-insecure-http
 
 ## 本地运行
 
-安装与 `Cargo.lock` 中 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`（目前为 0.2.130），然后在仓库根目录执行：
+安装与 `Cargo.lock` 中 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`（目前为 0.2.130）。release 构建还需要 Binaryen 的 `wasm-opt`。CI 使用固定的 [version_134.a](https://github.com/WebAssembly/binaryen/releases/tag/version_134.a)，本地建议使用同一版本。macOS 可以用 `brew install binaryen`，Linux 和 Windows 可下载对应的官方 release 压缩包，将其中的 `bin` 加入 `PATH`。然后在仓库根目录执行：
 
 ```sh
 just web-build
@@ -74,9 +74,21 @@ just kithd
 
 打开 `http://127.0.0.1:9495/`，输入用户目录中 `credentials/token` 文件的内容。用户目录优先使用 `--home`，其次使用 `KITH_HOME`，默认是 `~/.kith`。刷新后可继续使用；设置页可以退出登录。会话最多保持 12 小时，`kithd` 重启后需重新登录。
 
-`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。`just web-build`（以及 `packaging/dist.sh` 和 prerelease workflow）还会运行 `precompress`，为 pkg 里的 `.js`、`.wasm`、`.css` 生成 `.br` 和 `.gz` 同级文件；只重新生成资源而不想重跑 cargo 时可以用 `just web-precompress`。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<KITH_DATA_HOME>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。 Web 登录页根据生成的 JS 和 WASM 文件修改时间及大小生成相同的资源版本参数，重新构建后刷新即可加载新界面。
+`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。release 构建、`packaging/dist.sh` 和 prerelease workflow 共用 `packaging/build-web.sh`：执行 wasm-bindgen 后用 `wasm-opt -Oz` 优化 WASM，再运行 `precompress`，为 `.js`、`.wasm`、`.css` 生成 `.br` 和 `.gz` 同级文件。构建成功后才替换 pkg 目录，并输出 WASM 优化前后及预压缩后的字节数。debug 构建省略优化与预压缩；只重新生成预压缩文件时可以用 `just web-precompress`。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<KITH_DATA_HOME>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。Web 登录页根据生成的 JS 和 WASM 文件修改时间及大小生成相同的资源版本参数，重新构建后刷新即可加载新界面。
 
 手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`manifest.webmanifest`、`sw.js`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
+
+### WASM 体积
+
+2026-12-23，在 Apple Silicon Mac 上使用 Binaryen 134（`version_134.a`）对现有 release WASM 执行 `wasm-opt -Oz`，并使用项目的 `precompress` 生成压缩文件。表中是同一份 WASM 优化前后的字节数，产物早于 K-263、K-265 的本轮改动。
+
+| 文件       | 优化前（字节） | 优化后（字节） |   减少 |
+| ---------- | -------------: | -------------: | -----: |
+| `.wasm`    |     37,355,995 |     24,846,035 | 33.49% |
+| `.wasm.br` |      6,797,621 |      6,514,595 |  4.16% |
+| `.wasm.gz` |     10,742,761 |      9,614,934 | 10.50% |
+
+优化前后的 `.br` 和 `.gz` 均已解压比对原始文件。最新源码的 release 构建和浏览器运行已验证。
 
 ## 跨域访问
 
@@ -93,15 +105,15 @@ KITHD_CORS_ORIGINS=https://app.example.com,http://localhost:3000 just kithd
 - `crates/kith-web/www/` 提供 `manifest.webmanifest`、PNG 应用图标（`192x192`、`512x512`、maskable `512x512` 与 `180x180` `apple-touch-icon.png`）以及手写静态 `sw.js`（不引入 Node 工具链）。
 - `sw.js` 仅对静态应用壳（`/`、`/manifest.webmanifest`、`/pkg/*`、`/assets/*`）采用缓存策略，严格绕过所有 `/v1/*` 接口、SSE 流、非 `GET` 请求与登录流程；其中带版本参数的 `/pkg/*` 是缓存优先（直接命中缓存，未命中再取网络），其余壳资源仍为网络优先加缓存兜底。页面启动时把当前资源版本发给 Service Worker，旧的 `/pkg/*` 缓存条目会被清理（K-260）。
 - `kithd` 在客户端支持时用 brotli 或 gzip 压缩 JSON 和接口响应（SSE、图片和小于 32 字节的响应除外）；Web 构建会预压缩生成 `pkg/*.br` 和 `pkg/*.gz`，静态托管直接发送预压缩文件。带版本参数 `v` 的 `/pkg/*` 返回 `Cache-Control: public, max-age=31536000, immutable`，不带参数的 `/pkg/*`、`/`、`/index.html`、`sw.js`、`manifest.webmanifest` 返回 `no-cache`。
-- 打开会话时，客户端对 `GET /v1/sessions/{id}` 用 15 秒超时，失败后按 1 秒、2 秒、4 秒退避重试三次，等待期间对话区显示加载状态（K-260）。
+- 打开未缓存的会话时，客户端对 `GET /v1/sessions/{id}?tail=true` 用 15 秒超时，失败后按 1 秒、2 秒、4 秒退避重试三次，等待期间对话区显示加载状态（K-260）。会话分页、内存缓存与失效规则见 [architecture.md](architecture.md#143-桌面和-web-的界面k-170k-205)。
 - 视口宽度小于 `768px` 时，界面切换到独立的移动端外壳（`crates/kith-ui/src/mobile/`）：画布铺满状态栏和 home indicator 区域并按安全区留白（iOS 主屏独立 PWA 下修正视口高度不足造成的底部重复留白）、单行顶部栏、全宽对话与带标签条的预览、滑出式左侧会话与右侧面板抽屉、单行胶囊输入栏（`+` 打开添加图片、权限、模型（含思考强度）、上下文用量环与草稿项目的合并面板，点其他区域收起软键盘），以及列表/详情两段式设置页；桌面宽度布局保持不变。尺寸见[界面设计规范](design.md#移动端外壳)。
 - 页面背景、顶部状态栏条和 `theme-color` 跟随应用内当前主题更新，而不只跟随系统深浅色。
-- 事件流在页面回到前台（`visibilitychange` / `pageshow`）、网络恢复（`online`）时重新拉取会话并从快照重连；前台超过 45 秒没有收到数据或心跳时中止这条可能已失效的连接并重连。
+- 事件流在页面回到前台（`visibilitychange` / `pageshow`）、网络恢复（`online`）时刷新会话列表并按最后收到的持久事件序号续订；前台超过 45 秒没有收到数据或心跳时中止这条可能已失效的连接并重连。
 - Web Push 长任务完成推送与真机中文输入法验证（K-118）尚未完成。
 
 ## 当前限制
 
 - Web 通过服务端浏览接口选择项目目录、查看工作区文件树和文本预览，遵循 [architecture.md](architecture.md) §14 的远程浏览限制。
-- release WASM 约 36 MiB（37757719 字节），预压缩后 `.br` 约 6.8 MiB（6799192 字节）、`.gz` 约 10.7 MiB（10744808 字节）；kithd 的静态托管直接发送预压缩文件，未再做 wasm-opt（K-264）。会话快照仍是完整历史、客户端没有按会话缓存，打开长会话和切回会话的耗时见 K-263、K-265。登录后显示下载量、编译和图形界面初始化阶段，下载停滞或初始化超时可重新加载。登录页按深浅色自适应，显示应用图标和当前访问的主机名，凭据输入框带显示/隐藏按钮，并提示可在桌面端「设置 → 远程访问」获取访问令牌和快速登录链接。
+- 长会话渲染采用与桌面端共用的虚拟列表，见 [architecture.md §14.3](architecture.md#143-桌面和-web-的界面k-170k-205)。登录后显示下载量、编译和图形界面初始化阶段，下载停滞或初始化超时可重新加载。登录页按深浅色自适应，显示应用图标和当前访问的主机名，凭据输入框带显示/隐藏按钮，并提示可在桌面端「设置 → 远程访问」获取访问令牌和快速登录链接。
 - 手机可直接通过 Tailscale Serve 的 HTTPS 地址用口令登录。使用设备 IP 的 HTTP 地址时，浏览器无法访问要求安全上下文的 WebGPU，Kith 使用 WebGL2。HTTPS 地址优先使用 WebGPU，可回退 WebGL2；最终取决于浏览器和设备的图形支持。
 - 聊天内容和控件尚未完整暴露到浏览器无障碍树，见 K-117。真实中文输入法的组字和候选框位置仍需真机验证，见 K-118。

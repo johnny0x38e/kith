@@ -46,7 +46,6 @@ impl AppView {
             rule.map_or("", |rule| rule.resource.as_str()),
         );
         let Some(page) = &mut self.settings else { return };
-        page.error = None;
         page.rule_editor = Some(RuleEditor {
             id: rule.map(|r| r.id.clone()),
             scope: rule.map_or(RuleScope::Global, |r| r.scope),
@@ -87,7 +86,7 @@ impl AppView {
         }
     }
 
-    fn save_rule(&mut self, cx: &mut Context<Self>) {
+    fn save_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         let Some(editor) = &mut page.rule_editor else { return };
         if editor.saving {
@@ -127,13 +126,12 @@ impl AppView {
             })
         });
         if invalid {
-            page.error = Some(t("settings-rule-invalid").to_string());
+            super::super::error_ui::push_error(t("settings-rule-invalid"), window, cx);
         } else if duplicate {
-            page.error = Some(t("settings-rule-duplicate").to_string());
+            super::super::error_ui::push_error(t("settings-rule-duplicate"), window, cx);
         } else if self.cmd_tx.unbounded_send(UiCmd::SaveRules(editor.id.clone(), inputs)).is_err() {
-            page.error = Some(t("settings-link-closed").to_string());
+            super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
         } else {
-            page.error = None;
             editor.saving = true;
         }
         cx.notify();
@@ -225,7 +223,6 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(page) = &mut this.settings {
                                     page.rule_editor = None;
-                                    page.error = None;
                                     cx.notify();
                                 }
                             })),
@@ -235,7 +232,7 @@ impl AppView {
                             .disabled(editor.saving)
                             .primary()
                             .label(t("settings-rule-save"))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_rule(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.save_rule(window, cx))),
                     ),
             )
             .into_any_element()
@@ -286,9 +283,9 @@ impl AppView {
                         t("settings-rule-delete"),
                     )
                     .disabled(editing.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
-                            this.link = t("settings-link-closed").to_string();
+                            super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
                             cx.notify();
                         }
                     })),
@@ -342,7 +339,7 @@ mod tests {
                 assert_eq!(editor.rows.len(), 1);
                 editor.rows[0].action.update(cx, |s, cx| s.set_value("shell.exec", window, cx));
                 editor.rows[0].resource.update(cx, |s, cx| s.set_value("git push*", window, cx));
-                view.save_rule(cx);
+                view.save_rule(window, cx);
             });
             let (id, inputs) = std::iter::from_fn(|| commands.try_recv().ok())
                 .find_map(|cmd| match cmd {
@@ -378,7 +375,7 @@ mod tests {
                 assert_eq!(editor.id.as_ref(), Some(&rule.id));
                 assert_eq!(editor.rows[0].resource.read(cx).value().as_ref(), "git push*");
                 view.change_rule(cx, |editor| editor.effect = Effect::Ask);
-                view.save_rule(cx);
+                view.save_rule(window, cx);
             });
             assert!(matches!(
                 commands.try_recv(),
@@ -420,7 +417,7 @@ mod tests {
                 editor.rows[2].action.update(cx, |s, cx| s.set_value("net.fetch", window, cx));
                 editor.rows[2].resource.update(cx, |s, cx| s.set_value("example.com", window, cx));
                 view.remove_rule_row(2, cx);
-                view.save_rule(cx);
+                view.save_rule(window, cx);
             });
             let (id, inputs) = std::iter::from_fn(|| commands.try_recv().ok())
                 .find_map(|cmd| match cmd {

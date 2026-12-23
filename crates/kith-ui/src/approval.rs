@@ -1,3 +1,4 @@
+use super::error_ui;
 use super::i18n::t;
 use super::live::UiCmd;
 use super::settings::action_button;
@@ -34,7 +35,6 @@ pub(super) struct ApprovalForm {
     submitting: bool,
     pub(super) diff_changes: DiffChangeStyle,
     pub(super) diff_soft_wrap: bool,
-    error: Option<String>,
 }
 
 pub(super) struct ApprovalFormParams {
@@ -64,7 +64,6 @@ impl ApprovalForm {
             submitting: false,
             diff_changes: display.diff_changes,
             diff_soft_wrap: display.diff_soft_wrap,
-            error: None,
         };
         if take_focus {
             form.focus(window, cx);
@@ -76,7 +75,11 @@ impl ApprovalForm {
         self.focus_handle.focus(window, cx);
     }
 
-    fn submit(&mut self, reply: PermissionReply, cx: &mut Context<Self>) {
+    pub(super) fn conversation_focus(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    fn submit(&mut self, reply: PermissionReply, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
         }
@@ -84,17 +87,23 @@ impl ApprovalForm {
             .tx
             .unbounded_send(UiCmd::Resolve { session: self.session.clone(), id: self.request.id.clone(), reply })
             .is_ok();
-        self.error = (!self.submitting).then(|| t("approval-disconnected").to_string());
+        if !self.submitting {
+            error_ui::push_error(t("approval-disconnected"), window, cx);
+        }
         cx.notify();
     }
 
-    fn deny(&mut self, cx: &mut Context<Self>) {
+    fn deny(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reason = self.reason.read(cx).value().trim().to_owned();
-        self.submit(PermissionReply::Deny { reason: (!reason.is_empty()).then_some(reason) }, cx);
+        self.submit(PermissionReply::Deny { reason: (!reason.is_empty()).then_some(reason) }, window, cx);
     }
 
-    fn allow_always(&mut self, rule_scope: RuleScope, cx: &mut Context<Self>) {
-        self.submit(PermissionReply::AllowAlways { rule_scope, pattern: self.request.default_allow_pattern() }, cx);
+    fn allow_always(&mut self, rule_scope: RuleScope, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(
+            PermissionReply::AllowAlways { rule_scope, pattern: self.request.default_allow_pattern() },
+            window,
+            cx,
+        );
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,28 +113,28 @@ impl ApprovalForm {
         let Some(key) = shortcut_key(event) else { return };
         match key.as_str() {
             "1" | "y" => {
-                self.submit(PermissionReply::AllowOnce, cx);
+                self.submit(PermissionReply::AllowOnce, window, cx);
                 cx.stop_propagation();
             }
             "2" | "s" => {
-                self.allow_always(RuleScope::Session, cx);
+                self.allow_always(RuleScope::Session, window, cx);
                 cx.stop_propagation();
             }
             "3" | "a" if self.has_project => {
-                self.allow_always(RuleScope::Project, cx);
+                self.allow_always(RuleScope::Project, window, cx);
                 cx.stop_propagation();
             }
             "4" | "d" => {
-                self.deny(cx);
+                self.deny(window, cx);
                 cx.stop_propagation();
             }
             _ => {}
         }
     }
 
-    pub fn failed(&mut self, error: String, cx: &mut Context<Self>) {
+    pub fn failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
         self.submitting = false;
-        self.error = Some(error);
+        error_ui::push_error(error, window, cx);
         cx.notify();
     }
 }
@@ -311,32 +320,30 @@ impl Render for ApprovalForm {
             let button = if primary { button.primary() } else { button };
             button.child(action_label(label, keys))
         };
-        body = body.child(Textarea::new(&self.reason).rounded(px(tokens::CARD_RADIUS))).child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    action("once", t("permission-allow-once"), "1 / Y", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(PermissionReply::AllowOnce, cx))),
-                )
-                .child(
-                    action("allow-session", t("permission-allow-session"), "2 / S", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Session, cx))),
-                )
-                .when(self.has_project, |row| {
-                    row.child(
-                        action("allow-project", t("permission-allow-project"), "3 / A", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Project, cx))),
+        body =
+            body.child(Textarea::new(&self.reason).rounded(px(tokens::CARD_RADIUS))).child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(action("once", t("permission-allow-once"), "1 / Y", true).on_click(
+                        cx.listener(|this, _, window, cx| this.submit(PermissionReply::AllowOnce, window, cx)),
+                    ))
+                    .child(
+                        action("allow-session", t("permission-allow-session"), "2 / S", false).on_click(
+                            cx.listener(|this, _, window, cx| this.allow_always(RuleScope::Session, window, cx)),
+                        ),
                     )
-                })
-                .child(
-                    action("deny", t("permission-deny"), "4 / D", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.deny(cx))),
-                ),
-        );
-        body.when_some(self.error.as_ref(), |el, err| {
-            el.child(div().w_full().min_w_0().text_ui().text_color(theme.danger).whitespace_normal().child(err.clone()))
-        })
+                    .when(self.has_project, |row| {
+                        row.child(action("allow-project", t("permission-allow-project"), "3 / A", false).on_click(
+                            cx.listener(|this, _, window, cx| this.allow_always(RuleScope::Project, window, cx)),
+                        ))
+                    })
+                    .child(
+                        action("deny", t("permission-deny"), "4 / D", false)
+                            .on_click(cx.listener(|this, _, window, cx| this.deny(window, cx))),
+                    ),
+            );
+        body
     }
 }
 
@@ -372,12 +379,18 @@ mod tests {
             id: SessionId::new("s1"),
             project_id: Some(ProjectId::new("p1")),
             title: None,
+            title_generating: false,
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
             messages: vec![],
             entries: vec![],
             usage: Default::default(),
@@ -387,6 +400,7 @@ mod tests {
             pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
+            process_timings: Default::default(),
         }
     }
 
@@ -414,7 +428,7 @@ mod tests {
         };
 
         // y and 1 allow once.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("ry")))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_for("ry"))))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -432,7 +446,7 @@ mod tests {
             other => panic!("expected Resolve, got {other:?}"),
         }
 
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("r1")))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_for("r1"))))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -450,7 +464,7 @@ mod tests {
         }
 
         // 2 allows always for this session and 3 allows always for this project, both without a confirmation step.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rs")))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_for("rs"))))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -470,7 +484,7 @@ mod tests {
             other => panic!("expected Resolve, got {other:?}"),
         }
 
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rp")))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_for("rp"))))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -491,7 +505,7 @@ mod tests {
         }
 
         // The focused reason field keeps its keys; 4 denies with the typed reason.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rr")))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot_for("rr"))))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -531,7 +545,7 @@ mod tests {
         });
         let mut snap = snapshot();
         snap.project_id = None;
-        tx.unbounded_send((0, UiUpdate::Snapshot(snap))).unwrap();
+        tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snap)))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
@@ -556,7 +570,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
 
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot()))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot())))).unwrap();
         cx.run_until_parked();
         while cmd_rx.try_recv().is_ok() {}
 

@@ -47,7 +47,7 @@ async fn reads_outside_the_git_root_require_approval_but_project_files_do_not() 
     // Neither file should trigger the separate protection for Kith's private home.
     let home = tempfile::tempdir().unwrap();
     let store = open_and_reconcile_store(home.path()).unwrap();
-    let mut config = SessionManagerConfig::new(provider);
+    let mut config = SessionManagerConfig::new(provider).without_model_titles();
     config.default_cwd = nested.clone();
     config.data_layout = Some(DataLayout::new(home.path()));
     let manager = SessionManager::new(store.clone(), config);

@@ -4,82 +4,65 @@ use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
-use kith_protocol::message::{ContentBlock, Message, Role};
-use std::{cell::Cell, rc::Rc};
+use kith_protocol::history::{HistoryPrompt, reply_preview, summary_excerpt};
 
 #[derive(Default)]
 pub(super) struct History {
-    positions: Vec<Rc<Cell<Pixels>>>,
     hovered: Option<(usize, Pixels)>,
     scroll: ScrollHandle,
     active: Option<usize>,
 }
 
 impl History {
-    pub(super) fn anchor(&mut self, ordinal: usize, scroll: ScrollHandle, bubble: Div) -> Div {
-        if ordinal == self.positions.len() {
-            self.positions.push(Rc::default());
-        }
-        let position = self.positions[ordinal].clone();
-        bubble.on_children_prepainted(move |bounds, _, _| {
-            if let Some(child) = bounds.first() {
-                // Keep offsets in content coordinates across scrolling and reflow.
-                position.set(child.top() - scroll.bounds().top() - scroll.offset().y);
-            }
-        })
+    pub(super) fn clear_hover(&mut self) {
+        self.hovered = None;
     }
 }
 
-fn preview(messages: &[Message], draft: &str) -> String {
-    let mut reply = String::new();
-    for message in messages {
-        if message.role == Role::User {
-            if message.content.iter().any(|b| matches!(b, ContentBlock::Text { text } if !text.is_empty()))
-                || message.has_images()
-            {
-                return reply;
-            }
-            continue;
-        }
-        for block in &message.content {
-            if let ContentBlock::Text { text } = block {
-                append_excerpt(&mut reply, text);
-            }
-        }
-        if reply.len() >= 600 {
-            return reply;
-        }
-    }
-    append_excerpt(&mut reply, draft);
-    reply
+enum HistoryTick<'a> {
+    Unloaded(&'a HistoryPrompt),
+    Loaded { message_index: usize, local_index: usize, item_ix: usize },
 }
 
-fn append_excerpt(output: &mut String, text: &str) {
-    if !text.is_empty() && output.len() < 600 {
-        if !output.is_empty() {
-            output.push(' ');
+impl HistoryTick<'_> {
+    fn message_index(&self) -> usize {
+        match self {
+            Self::Unloaded(entry) => entry.message_index,
+            Self::Loaded { message_index, .. } => *message_index,
         }
-        output.extend(text.chars().take(300));
     }
 }
 
 impl AppView {
-    pub(super) fn render_history(&mut self, indices: &[usize], cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_history(&mut self, indices: &[(usize, usize)], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let base = self.conversation_layout.base;
+        let unloaded: Vec<&HistoryPrompt> =
+            self.transcript.history_outline.iter().filter(|entry| entry.message_index < base).collect();
+        let unloaded_count = unloaded.len();
+        let mut ticks: Vec<HistoryTick<'_>> = unloaded.into_iter().map(HistoryTick::Unloaded).collect();
+        ticks.extend(indices.iter().map(|&(local_index, item_ix)| HistoryTick::Loaded {
+            message_index: base + local_index,
+            local_index,
+            item_ix,
+        }));
         let history = &mut self.history;
-        history.positions.truncate(indices.len());
-        let bounds = self.chat_scroll.bounds();
-        if indices.len() < 2 || bounds.size.width < px(tokens::HISTORY_MIN_WIDTH) {
+        let bounds = self.chat_scroll.viewport_bounds();
+        if ticks.len() < 2 || bounds.size.width < px(tokens::HISTORY_MIN_WIDTH) {
             history.active = None;
             history.hovered = None;
             return None;
         }
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let active = if self.stick_bottom {
-            indices.len() - 1
+        let active = if let Some(target) = self.pending_history_jump
+            && let Some(ordinal) = ticks.iter().position(|tick| tick.message_index() == target)
+        {
+            ordinal
+        } else if self.stick_bottom {
+            ticks.len() - 1
         } else {
-            let top = -self.chat_scroll.offset().y + px(24.);
-            history.positions.iter().rposition(|y| y.get() <= top).unwrap_or(0)
+            let top = self.chat_scroll.logical_scroll_top().item_ix;
+            (unloaded_count + indices.iter().rposition(|&(_, row)| row <= top).unwrap_or(0)).min(ticks.len() - 1)
         };
         if history.active != Some(active) {
             history.active = Some(active);
@@ -89,7 +72,12 @@ impl AppView {
         let rail_width = px(if hover.is_some() { 32. } else { 24. });
         let mut rail =
             v_flex().id("history-rail").w(rail_width).max_h_full().overflow_y_scroll().track_scroll(&history.scroll);
-        for (ordinal, &index) in indices.iter().enumerate() {
+        for (ordinal, tick_entry) in ticks.iter().enumerate() {
+            let message_index = tick_entry.message_index();
+            let loaded_item = match tick_entry {
+                HistoryTick::Loaded { item_ix, .. } => Some(*item_ix),
+                HistoryTick::Unloaded(_) => None,
+            };
             let distance = hover.map(|i| i.abs_diff(ordinal)).unwrap_or(usize::MAX);
             let emphasized = distance == 0 || (hover.is_none() && ordinal == active);
             let width = match distance {
@@ -101,7 +89,7 @@ impl AppView {
             };
             let color = if emphasized { theme.foreground } else { theme.kit().text_muted.opacity(0.42) };
             let tick = div()
-                .id(("history-tick", index))
+                .id(("history-tick", message_index))
                 .test_support()
                 .w_full()
                 .h(px(12.))
@@ -112,21 +100,25 @@ impl AppView {
                 .cursor_pointer()
                 .on_hover(cx.listener(move |this, over, window, cx| {
                     if *over {
-                        let y = window.mouse_position().y - this.chat_scroll.bounds().top();
+                        let y = window.mouse_position().y - this.chat_scroll.viewport_bounds().top();
                         this.history.hovered = Some((ordinal, y));
                     } else if this.history.hovered.is_some_and(|(i, _)| i == ordinal) {
                         this.history.hovered = None;
                     }
                     cx.notify();
                 }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(position) = this.history.positions.get(ordinal) else { return };
-                    let y = (position.get() - px(16.)).max(px(0.)).min(this.chat_scroll.max_offset().y);
-                    this.stick_bottom = false;
-                    this.scroll_to_bottom = false;
-                    this.chat_scroll.set_offset(point(px(0.), -y));
-                    this.history.hovered = None;
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(item_ix) = loaded_item {
+                        this.stick_bottom = false;
+                        this.scroll_to_bottom = false;
+                        this.pending_history_jump = None;
+                        this.history_autoload_paused = item_ix <= 1;
+                        this.chat_scroll.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+                        this.history.hovered = None;
+                        cx.notify();
+                    } else {
+                        this.jump_to_history(message_index, window, cx);
+                    }
                 }))
                 .child(div().flex_none().h(px(2.)).w(px(width)).bg(color));
             rail = rail.child(tick);
@@ -143,10 +135,18 @@ impl AppView {
             .justify_center()
             .child(gpui_kit::base::ScrollBounce::new("history-rail-bounce", &history.scroll, rail));
         if let Some((ordinal, y)) = history.hovered
-            && let Some(&index) = indices.get(ordinal)
+            && let Some(tick_entry) = ticks.get(ordinal)
         {
-            let question = summary(&self.transcript.messages[index].text());
-            let answer = summary(&preview(&self.transcript.messages[index + 1..], &self.transcript.draft));
+            let (question, answer) = match tick_entry {
+                HistoryTick::Unloaded(entry) => (entry.question.clone(), entry.answer.clone()),
+                HistoryTick::Loaded { local_index, .. } => (
+                    summary_excerpt(&self.transcript.messages[*local_index].text(), 240),
+                    summary_excerpt(
+                        &reply_preview(&self.transcript.messages[*local_index + 1..], &self.transcript.draft),
+                        360,
+                    ),
+                ),
+            };
             let line = px((tokens::UI_LINE_HEIGHT * kit.ui_scale).ceil());
             let padding = px(10.);
             let gap = px(6.);
@@ -203,38 +203,5 @@ impl AppView {
             layer = layer.child(card);
         }
         Some(layer.into_any_element())
-    }
-}
-
-fn summary(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with("```"))
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ContentBlock, Message, Role, preview};
-    use kith_protocol::ids::ToolCallId;
-
-    #[test]
-    fn history_preview_skips_tool_output_and_stops_before_the_next_question() {
-        let messages = [
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::tool_result(
-                    ToolCallId::new("t"),
-                    "hidden",
-                    kith_protocol::message::ToolResultStatus::Ok,
-                )],
-            },
-            Message::assistant(vec![ContentBlock::Text { text: "answer".into() }]),
-            Message::user_text("another question"),
-        ];
-        assert_eq!(preview(&messages, "later"), "answer");
-        assert_eq!(preview(&messages[..2], "streaming"), "answer streaming");
-        assert_eq!(preview(&messages[2..], "later"), "");
     }
 }
