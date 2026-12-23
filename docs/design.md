@@ -507,27 +507,27 @@ GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和
 
 ### 映射表
 
-| OpenCode 元素         | Kith 元素                                             | gpui-kit 0.13.0 组件                                              | 缺口 / 自绘                                                            |
-| --------------------- | ----------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| 标题栏                | 窗口和各栏顶部（`chrome.rs`、`chrome/window_bar.rs`） | `TitleBar`                                                        | 平台差异见[窗口与标题栏](#窗口与标题栏)                                |
-| 侧栏会话列表          | 项目 / 会话侧栏（`sidebar.rs`）                       | `sidebar::{Sidebar, SidebarMenu, SidebarMenuItem}`、`collapsible` | 行高 28、缩进、当前行底色需调样式；折叠项目计数徽标用 `Badge` 或 `Tag` |
-| 侧栏底部状态          | 连接状态 + 设置入口                                   | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
-| 服务器指示            | 服务器切换（桌面端）                                  | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 本地和每台已保存的远程服务                                             |     |
-| 会话头部              | 会话名称与预览标签（`chrome.rs`）                     | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
-| 用户气泡              | 用户消息（`chat.rs`）                                 | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 12、最大宽 570.5                                   |
-| 回复正文              | 回复 Markdown                                         | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
-| 思考折叠行            | 思考过程                                              | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
-| 工具触发行            | 工具调用（会话流内）                                  | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 右侧悬停箭头、左侧竖线需自绘                                           |
-| edit / write 文件卡片 | 内联 diff 卡片                                        | `diff::Diff`                                                      | 卡片圆角 12                                                            |
-| 审批 / 提问卡片       | 内联审批、提问（`approval.rs`、`question.rs`）        | `Button`、自定义卡片                                              | 卡片底色 layer-01 + border-muted                                       |
-| 输入框                | 输入框（`chat.rs`）                                   | `input::{Input, Textarea}`                                        | 圆角 20、composer_fill                                                 |
-| 模型按钮 + 对话框     | 模型选择                                              | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
-| 模型按钮 + 思考强度弹层 | 模型选择与思考强度                                    | `Button`（ghost）+ `popover::Popover` + `slider::Slider`          | 按钮显示模型名和当前档位，同一个弹层里切换模型并调整思考强度          |
-| 上下文占用环          | 上下文用量面板                                        | `Button`（ghost）+ `canvas` + `popover::Popover`                  | 模型按钮与发送按钮之间显示占用环，点开查看分类 token 和缓存命中率     |
-| 右侧面板              | 会话面板（`drawer.rs`）                               | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
-| 设置外壳              | 设置（`settings.rs`）                                 | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
-| 命令面板              | 搜索（`palette.rs`）                                  | `command::Command`                                                | 无                                                                     |
-| 空状态                | 列表、面板、设置卡片和对话框的无内容占位              | `empty::{Empty, EmptyHeader, EmptyMedia, EmptyTitle}`             | 面板用铺满的 `Empty`，卡片和弹层用紧凑样式；标题用短名词短语           |
+| OpenCode 元素           | Kith 元素                                             | gpui-kit 0.13.0 组件                                              | 缺口 / 自绘                                                            |
+| ----------------------- | ----------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 标题栏                  | 窗口和各栏顶部（`chrome.rs`、`chrome/window_bar.rs`） | `TitleBar`                                                        | 平台差异见[窗口与标题栏](#窗口与标题栏)                                |
+| 侧栏会话列表            | 项目 / 会话侧栏（`sidebar.rs`）                       | `sidebar::{Sidebar, SidebarMenu, SidebarMenuItem}`、`collapsible` | 行高 28、缩进、当前行底色需调样式；折叠项目计数徽标用 `Badge` 或 `Tag` |
+| 侧栏底部状态            | 连接状态 + 设置入口                                   | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
+| 服务器指示              | 服务器切换（桌面端）                                  | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 本地和每台已保存的远程服务                                             |     |
+| 会话头部                | 会话名称与预览标签（`chrome.rs`）                     | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
+| 用户气泡                | 用户消息（`chat.rs`）                                 | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 12、最大宽 570.5                                   |
+| 回复正文                | 回复 Markdown                                         | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
+| 思考折叠行              | 思考过程                                              | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
+| 工具触发行              | 工具调用（会话流内）                                  | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 右侧悬停箭头、左侧竖线需自绘                                           |
+| edit / write 文件卡片   | 内联 diff 卡片                                        | `diff::Diff`                                                      | 卡片圆角 12                                                            |
+| 审批 / 提问卡片         | 内联审批、提问（`approval.rs`、`question.rs`）        | `Button`、自定义卡片                                              | 卡片底色 layer-01 + border-muted                                       |
+| 输入框                  | 输入框（`chat.rs`）                                   | `input::{Input, Textarea}`                                        | 圆角 20、composer_fill                                                 |
+| 模型按钮 + 对话框       | 模型选择                                              | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
+| 模型按钮 + 思考强度弹层 | 模型选择与思考强度                                    | `Button`（ghost）+ `popover::Popover` + `slider::Slider`          | 按钮显示模型名和当前档位，同一个弹层里切换模型并调整思考强度           |
+| 上下文占用环            | 上下文用量面板                                        | `Button`（ghost）+ `canvas` + `popover::Popover`                  | 模型按钮与发送按钮之间显示占用环，点开查看分类 token 和缓存命中率      |
+| 右侧面板                | 会话面板（`drawer.rs`）                               | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
+| 设置外壳                | 设置（`settings.rs`）                                 | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
+| 命令面板                | 搜索（`palette.rs`）                                  | `command::Command`                                                | 无                                                                     |
+| 空状态                  | 列表、面板、设置卡片和对话框的无内容占位              | `empty::{Empty, EmptyHeader, EmptyMedia, EmptyTitle}`             | 面板用铺满的 `Empty`，卡片和弹层用紧凑样式；标题用短名词短语           |
 
 ## Do's and Don'ts
 

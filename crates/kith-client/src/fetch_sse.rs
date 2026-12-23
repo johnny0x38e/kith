@@ -409,9 +409,9 @@ impl FetchSse {
 
     pub async fn save_config(
         &self,
-        config: &kith_protocol::config::Config,
+        request: &kith_protocol::config::SaveConfigRequest,
     ) -> Result<kith_protocol::config::Config, ClientError> {
-        let body = serde_json::to_value(config).map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body = serde_json::to_value(request).map_err(|err| ClientError::Transport(err.to_string()))?;
         self.json("PUT", "/v1/config", Some(body)).await
     }
 

@@ -24,7 +24,7 @@ use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedKind, QueuedMessage};
-use kith_protocol::config::Config;
+use kith_protocol::config::{Config, SaveConfigRequest};
 use kith_protocol::context::{
     ContextPlugin, ContextSegment, ContextTokenParts, ContextTokens, ContextTool, SessionContext, approx_tokens,
     segment_tokens, split_message_tokens,
@@ -68,6 +68,8 @@ pub enum SessionError {
     Invalid(String),
     #[error("busy: {0}")]
     Busy(&'static str),
+    #[error("conflict: {0}")]
+    Conflict(String),
 }
 
 /// Parameters for creating a new top-level session.
@@ -1021,8 +1023,6 @@ struct ManagerInner {
     /// Current provider registry. Replaced after provider settings are saved so new turns and
     /// sessions created before any key existed pick up the new configuration without a restart.
     providers: Arc<RwLock<ProviderRegistry>>,
-    /// Serializes settings writes, including detached blocking work after caller cancellation.
-    config_write_lock: Arc<tokio::sync::Mutex<()>>,
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
@@ -1071,7 +1071,7 @@ impl SessionManager {
     }
 
     /// Snapshot of the current provider registry.
-    fn providers(&self) -> ProviderRegistry {
+    pub(crate) fn providers(&self) -> ProviderRegistry {
         self.inner.providers.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
@@ -1138,7 +1138,12 @@ impl SessionManager {
     }
 
     /// Persist owner settings. Existing sessions reload model preferences at turn start.
-    pub async fn save_config(&self, config: Config) -> Result<Config, SessionError> {
+    ///
+    /// `request.previous` must equal the stored settings; otherwise the save is rejected with a
+    /// conflict and the stored file is left untouched. The provider registry is rebuilt inside the
+    /// same lock whenever the outbound proxy changed, so a concurrent provider save cannot be
+    /// overwritten by an older configuration.
+    pub async fn save_config(&self, request: SaveConfigRequest) -> Result<Config, SessionError> {
         let home = self
             .inner
             .config
@@ -1146,29 +1151,34 @@ impl SessionManager {
             .as_ref()
             .map(|layout| layout.home().to_path_buf())
             .ok_or_else(|| SessionError::Invalid("owner settings unavailable".into()))?;
-        crate::validate_proxy_url(config.proxy_url.as_deref()).map_err(|err| SessionError::Invalid(err.to_string()))?;
-        let saved = config.clone();
+        crate::validate_proxy_url(request.config.proxy_url.as_deref())
+            .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        let saved = request.config.clone();
         let manager = self.clone();
         tokio::task::spawn_blocking(move || {
-            let _guard = manager.inner.config_write_lock.blocking_lock();
-            let previous =
-                crate::load_config(&home).map_err(|_| SessionError::Invalid("could not load owner settings".into()))?;
-            let proxy_changed = previous.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                != config.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            // Prepare before touching disk: a failed registry build leaves all settings unchanged.
-            let registry = if proxy_changed {
-                Some(crate::load_provider_registry_with_config(&home, &config).map_err(|_| {
-                    SessionError::Invalid("could not reload provider registry; owner settings not saved".into())
-                })?)
-            } else {
-                None
-            };
-            crate::write_config(&home, &config)
-                .map_err(|_| SessionError::Invalid("could not save owner settings".into()))?;
-            if let Some(registry) = registry {
-                manager.set_providers(registry);
-            }
-            Ok::<(), SessionError>(())
+            crate::with_config_lock(&home, || {
+                let current = crate::load_config(&home)
+                    .map_err(|_| SessionError::Invalid("could not load owner settings".into()))?;
+                if current != request.previous {
+                    return Err(SessionError::Conflict("owner settings changed; reload before saving".into()));
+                }
+                let proxy_changed = current.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    != request.config.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                // Prepare before touching disk: a failed registry build leaves all settings unchanged.
+                let registry = if proxy_changed {
+                    Some(crate::load_provider_registry_with_config(&home, &request.config).map_err(|_| {
+                        SessionError::Invalid("could not reload provider registry; owner settings not saved".into())
+                    })?)
+                } else {
+                    None
+                };
+                crate::write_config(&home, &request.config)
+                    .map_err(|_| SessionError::Invalid("could not save owner settings".into()))?;
+                if let Some(registry) = registry {
+                    manager.set_providers(registry);
+                }
+                Ok::<(), SessionError>(())
+            })
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))??;
@@ -1205,7 +1215,6 @@ impl SessionManager {
             inner: Arc::new(ManagerInner {
                 store,
                 providers: Arc::new(RwLock::new(config.providers.clone())),
-                config_write_lock: Arc::new(tokio::sync::Mutex::new(())),
                 config,
                 memory_plugin,
                 plugins,
@@ -2612,15 +2621,17 @@ impl SessionManager {
     ) -> Result<kith_protocol::config::WebSearchSettings, SessionError> {
         let home = self.home().ok_or_else(|| SessionError::Invalid("data directory is not configured".into()))?;
         if req.clear_api_key {
-            crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", None)
+            crate::with_config_lock(&home, || crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", None))
                 .map_err(|err| SessionError::Invalid(err.to_string()))?;
         } else if let Some(raw) = &req.api_key {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 return Err(SessionError::Invalid("API key must not be empty".into()));
             }
-            crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", Some(trimmed))
-                .map_err(|err| SessionError::Invalid(err.to_string()))?;
+            crate::with_config_lock(&home, || {
+                crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", Some(trimmed))
+            })
+            .map_err(|err| SessionError::Invalid(err.to_string()))?;
         } else {
             return Err(SessionError::Invalid("nothing to update".into()));
         }
@@ -3289,7 +3300,8 @@ mod tests {
         options.data_layout = Some(DataLayout::new(home.path()));
         let manager = SessionManager::new(store, options);
         let config = Config { proxy_url: Some("http://user:secret@localhost:8080".into()), ..Config::default() };
-        let error = manager.save_config(config.clone()).await.unwrap_err().to_string();
+        let request = SaveConfigRequest { previous: Config::default(), config };
+        let error = manager.save_config(request).await.unwrap_err().to_string();
         assert!(!error.contains("secret"));
         assert!(!home.path().join("config.toml").exists());
         std::fs::write(home.path().join("config.toml"), "proxy_url = 'http://user:secret@localhost:8080'\n").unwrap();
@@ -3309,7 +3321,8 @@ mod tests {
         std::fs::write(home.path().join("providers.toml"), "not valid toml = [").unwrap();
         let mut config = Config::default();
         config.persona.name = Some("Test".into());
-        manager.save_config(config).await.unwrap();
+        let request = SaveConfigRequest { previous: Config::default(), config };
+        manager.save_config(request).await.unwrap();
         let (current, _, _) = manager.providers().resolve(None).unwrap();
         assert!(Arc::ptr_eq(&provider, &current));
     }
@@ -3327,12 +3340,107 @@ mod tests {
         crate::write_config(home.path(), &old).unwrap();
         let old_file = std::fs::read(home.path().join("config.toml")).unwrap();
         let config = Config { proxy_url: Some("http://127.0.0.1:8080".into()), ..Config::default() };
-        assert!(manager.save_config(config.clone()).await.is_err());
+        let request = SaveConfigRequest { previous: old.clone(), config: config.clone() };
+        assert!(manager.save_config(request).await.is_err());
         assert_eq!(manager.config().await.unwrap().proxy_url, old.proxy_url);
         assert_eq!(std::fs::read(home.path().join("config.toml")).unwrap(), old_file);
         std::fs::write(&providers_file, "[providers]\n").unwrap();
-        manager.save_config(config).await.unwrap();
+        let request = SaveConfigRequest { previous: old, config };
+        manager.save_config(request).await.unwrap();
         assert_eq!(manager.default_model_spec(), "unconfigured/unconfigured");
+    }
+
+    #[tokio::test]
+    async fn stale_config_snapshot_is_rejected_with_conflict_and_keeps_newer_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let store = crate::open_and_reconcile_store(home.path()).unwrap();
+        let mut options = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        options.data_layout = Some(DataLayout::new(home.path()));
+        let manager = SessionManager::new(store, options);
+        let fresh = Config { proxy_url: Some("http://127.0.0.1:8081".into()), ..Config::default() };
+        let mut newer = fresh.clone();
+        newer.persona.name = Some("Newer".into());
+        manager.save_config(SaveConfigRequest { previous: Config::default(), config: fresh.clone() }).await.unwrap();
+        // A second client still holds the original (empty) snapshot and edits another field.
+        let mut stale = Config::default();
+        stale.permissions.mode = kith_protocol::permission::PermissionMode::Beast;
+        let error =
+            manager.save_config(SaveConfigRequest { previous: Config::default(), config: stale }).await.unwrap_err();
+        assert!(matches!(error, SessionError::Conflict(_)), "got {error:?}");
+        let on_disk = crate::load_config(home.path()).unwrap();
+        assert_eq!(on_disk, fresh);
+        assert_eq!(on_disk.persona.name, None);
+        // After reloading, the save succeeds.
+        manager.save_config(SaveConfigRequest { previous: on_disk.clone(), config: newer.clone() }).await.unwrap();
+        assert_eq!(manager.config().await.unwrap(), newer);
+    }
+
+    /// A second settings writer waits for the first instead of reading and writing around it.
+    /// The hook pauses the first writer after it acquires the lock; the second writer cannot
+    /// enter until the hook releases it, so neither update is lost.
+    #[tokio::test]
+    async fn concurrent_config_writes_serialize_on_one_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let home = tempfile::tempdir().unwrap();
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let paused = Arc::new(AtomicBool::new(true));
+        let (e, r, p) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&paused));
+        let target = home.path().to_path_buf();
+        crate::test_hooks::set_after_lock(Some(Arc::new(move |path| {
+            if path != target.as_path() || !p.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            *e.0.lock().unwrap() = true;
+            e.1.notify_all();
+            let mut released = r.0.lock().unwrap();
+            while !*released {
+                released = r.1.wait(released).unwrap();
+            }
+        })));
+        let home_path = home.path().to_path_buf();
+        let first = {
+            let home_path = home_path.clone();
+            tokio::task::spawn_blocking(move || crate::with_config_lock(&home_path, || "first"))
+        };
+        wait_flag(&entered);
+        let second_started = Arc::new(AtomicBool::new(false));
+        let second = {
+            let home_path = home_path.clone();
+            let flag = Arc::clone(&second_started);
+            tokio::task::spawn_blocking(move || {
+                crate::with_config_lock(&home_path, || {
+                    flag.store(true, Ordering::SeqCst);
+                    "second"
+                })
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!second_started.load(Ordering::SeqCst), "second writer entered while the first held the lock");
+        assert!(!second.is_finished());
+        set_flag(&release);
+        assert_eq!(first.await.unwrap(), "first");
+        assert_eq!(second.await.unwrap(), "second");
+        assert!(second_started.load(Ordering::SeqCst));
+        crate::test_hooks::set_after_lock(None);
+    }
+
+    /// Block the calling thread until the condvar flag is set.
+    fn wait_flag(flag: &(Mutex<bool>, std::sync::Condvar)) {
+        let (lock, cv) = flag;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = cv.wait(ready).unwrap();
+        }
+    }
+
+    /// Set the condvar flag and wake waiters.
+    fn set_flag(flag: &(Mutex<bool>, std::sync::Condvar)) {
+        let (lock, cv) = flag;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
     }
 
     #[test]

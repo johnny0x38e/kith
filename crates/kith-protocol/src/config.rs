@@ -268,6 +268,15 @@ pub struct Config {
     pub proxy_url: Option<String>,
 }
 
+/// Body of `PUT /v1/config`: the settings to store plus the full snapshot the client last read or
+/// wrote. `kithd` rejects the save with a conflict when the stored settings no longer match
+/// `previous`, so a stale client snapshot cannot overwrite a newer change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveConfigRequest {
+    pub previous: Config,
+    pub config: Config,
+}
+
 /// How wide the conversation column draws. `Standard` is the 744 pt centered column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

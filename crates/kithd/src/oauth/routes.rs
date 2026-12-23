@@ -33,9 +33,12 @@ fn error(err: impl std::fmt::Display) -> ApiError {
 }
 
 fn reload(state: &AppState) -> Result<(), ApiError> {
-    let registry = crate::load_provider_registry(&home(state)?).map_err(error)?;
-    state.sessions.set_providers(registry);
-    Ok(())
+    let home = home(state)?;
+    crate::with_config_lock(&home, || {
+        let registry = crate::load_provider_registry(&home).map_err(error)?;
+        state.sessions.set_providers(registry);
+        Ok(())
+    })
 }
 
 pub(crate) async fn begin(State(state): State<AppState>) -> Result<Json<LoginStart>, ApiError> {

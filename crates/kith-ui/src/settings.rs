@@ -326,7 +326,12 @@ impl AppView {
         input.update(cx, |state, cx| state.set_value(&value, window, cx));
         let mut config = self.config.clone();
         config.proxy_url = (!value.is_empty()).then_some(value);
-        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: false }).is_err()
+        let cmd = UiCmd::SaveConfig {
+            previous: Box::new(self.config_base.clone()),
+            config: Box::new(config),
+            dismiss: false,
+        };
+        if self.cmd_tx.unbounded_send(cmd).is_err()
             && let Some(page) = &mut self.settings
         {
             page.error = Some(t("settings-link-closed").to_string());
@@ -3474,10 +3479,10 @@ mod tests {
             expected.sandbox.network = SandboxNetwork::Enabled;
             window.click("setting-sandbox-network-1", cx);
             let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
-                UiCmd::SaveConfig { config, dismiss: false } => Some(*config),
+                UiCmd::SaveConfig { previous, config, dismiss: false } => Some((*previous, *config)),
                 _ => None,
             });
-            assert_eq!(saved.as_ref(), Some(&expected));
+            assert_eq!(saved, Some((kith_protocol::config::Config::default(), expected.clone())));
             app.update(cx, |view, cx| {
                 view.apply_update(0, UiUpdate::ConfigSaved { result: Ok(expected), dismiss: false }, window, cx);
             });

@@ -1023,15 +1023,17 @@ async fn handle_sandbox(action: Option<SandboxCmd>, home: &std::path::Path, ep: 
             ],
         ),
         Some(SandboxCmd::Set { value }) => {
+            let previous = config.clone();
             config.sandbox.enabled = matches!(value, SandboxSwitchArg::On);
-            if let Err(code) = save_sandbox(&client, &config, locale).await {
+            if let Err(code) = save_sandbox(&client, &previous, &config, locale).await {
                 return code;
             }
             ("cli-sandbox-set", vec![("enabled", if config.sandbox.enabled { "on" } else { "off" }.to_owned())])
         }
         Some(SandboxCmd::Network { value }) => {
+            let previous = config.clone();
             config.sandbox.network = value.into();
-            if let Err(code) = save_sandbox(&client, &config, locale).await {
+            if let Err(code) = save_sandbox(&client, &previous, &config, locale).await {
                 return code;
             }
             ("cli-sandbox-network", vec![("network", config.sandbox.network.as_str().to_owned())])
@@ -1068,10 +1070,12 @@ async fn handle_sandbox(action: Option<SandboxCmd>, home: &std::path::Path, ep: 
 
 async fn save_sandbox(
     client: &HttpSseTransport,
+    previous: &kith_protocol::config::Config,
     config: &kith_protocol::config::Config,
     locale: &str,
 ) -> Result<(), ExitCode> {
-    match client.save_config(config).await {
+    let request = kith_protocol::config::SaveConfigRequest { previous: previous.clone(), config: config.clone() };
+    match client.save_config(&request).await {
         Ok(_) => Ok(()),
         Err(err) => {
             let rendered = kith::localize_client_error(locale, &err);

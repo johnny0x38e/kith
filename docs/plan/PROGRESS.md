@@ -3,18 +3,30 @@
 > 最新的在最上面。每完成一项工作，在顶部加一条：日期、做了什么、做了哪些决定、下一步。
 > 接手先读下面的「当前状态」（不超过 10 行的现状，不放已完成任务清单），再看 [`TASKS.md`](TASKS.md)。本文只留最近两天的日志，更早的按日期段原文移到 `archive/`：[2026-12-18 至 2026-12-21](archive/PROGRESS-2026-12-18_21.md)、[2026-12-17](archive/PROGRESS-2026-12-17.md)、[2026-12-16](archive/PROGRESS-2026-12-16.md)、[2026-12-09 至 2026-12-15](archive/PROGRESS-2026-12-09_15.md)、[2026-12-06 至 2026-12-08](archive/PROGRESS-2026-12-06_08.md)。日志里的章节引用是写日志时的编号，之后 ROADMAP 和 architecture 做过重排，不再逐条回改。时间用 Asia/Singapore（UTC+8）。
 
-## 当前状态（2026-12-22）
+## 当前状态（2026-12-23）
 
 **在哪里**
 
 - 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。会话工具行已改成动作行，连续查阅可折叠，文件卡片默认收起。回合审核可打开全部差异。
-- 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.10`，alpha.9 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
+- 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.11`，alpha.9 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
 1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；近期执行队列仍按 K-223 → K-090 → K-181 → K-180 推进。
 
 **阻塞**：没有。
+
+---
+
+## 2026-12-23
+
+### 完成并归档 K-259（配置并发更新）
+
+- `kithd::with_config_lock` 按 `KITH_HOME` 划分写锁，`config.toml`、`providers.toml`、`credentials/api-keys.toml` 的读改写和 provider 注册表重建都在锁内完成：owner 配置保存、provider 保存 / 删除、模型刷新、OAuth 刷新、Web 搜索 key 写入全部经过同一把锁；注册表在同一临界区重建并生效，不会被旧配置覆盖。
+- `PUT /v1/config` 改为提交 `{ previous, config }`（`kith_protocol::config::SaveConfigRequest`）：`previous` 是客户端上次读到或最近一次保存的完整配置，与磁盘不一致返回 409（`error-conflict`）。CLI（`kith memory`、`kith sandbox`）、桌面端和 Web 端都改为发送该结构；界面用 `config_base` 记录服务端确认的快照，编辑只改 `config`。
+- 新增确定性回归测试：锁串行化（测试钩子暂停持锁方）、并发 `PUT /v1/config` 与 `PUT /v1/providers` 不丢更新且注册表一致、旧快照 409、`failed_proxy_reload` 等既有测试按新签名更新。
+- 文档同步：`reference.md` §1、`architecture.md` §11.2 / §19 / §20、`data-model.md` §7、中英 `CHANGELOG.md`、`TASKS.md`（K-259 移入归档，共 270 个，done 211，todo 40，后续 36 个）与本文。
+- 新增 K-260 / K-261 / K-262（PWA 性能、工具结果状态、PWA 长消息溢出），统计随之更新。
 
 ---
 
@@ -27,7 +39,6 @@
 - 会话工具行改为动作行，连续查阅可折叠；回合结果卡片默认列出五个文件并支持展开、审核打开全部差异与上一个 / 下一个切换；「变更」列表、内容标签右键菜单、输入框描边与托盘底色、雪白深色开关对比度和待办托盘标题高度一并调整。
 - 文档同步：`CHANGELOG.md`、`architecture.md` §6 / §9.5 / §10 / §12 / §14.3 / §16 / §20、`data-model.md` §5 / §7、`design.md`、`reference.md`、`usage.md`、`web.md`、`ROADMAP.md` §2.0.1 / §2.1、`TASKS.md` 与本文。
 - K-240、K-242 与本批其余界面改动均由 Johnny 验收通过；K-240、K-242 随提交 `fe35363` 归档为 done。
-
 
 ### 待办托盘标题高度
 

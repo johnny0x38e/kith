@@ -357,7 +357,7 @@ impl IntoResponse for ApiError {
                 SessionError::Invalid(_) | SessionError::Store(StoreError::Invalid(_)) => {
                     (StatusCode::BAD_REQUEST, ErrorPayload::new(ErrorCode::InvalidRequest, err.to_string()))
                 }
-                SessionError::Store(StoreError::Conflict(_)) | SessionError::Busy(_) => {
+                SessionError::Store(StoreError::Conflict(_)) | SessionError::Conflict(_) | SessionError::Busy(_) => {
                     (StatusCode::CONFLICT, ErrorPayload::new(ErrorCode::Conflict, err.to_string()))
                 }
                 other => {
@@ -733,18 +733,21 @@ async fn save_provider(
     Json(request): Json<SaveProviderRequest>,
 ) -> Result<Json<ProviderSettings>, ApiError> {
     let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
-    let reload_home = home.clone();
+    let sessions = state.sessions.clone();
     let settings = tokio::task::spawn_blocking(move || {
-        let settings = crate::provider_config::save_provider(&home, request)?;
-        // Rebuild the registry so the saved key or default model is used without restarting kithd.
-        let registry = crate::load_provider_registry(&reload_home)?;
-        Ok::<_, anyhow::Error>((settings, registry))
+        crate::with_config_lock(&home, || {
+            let settings = crate::provider_config::save_provider(&home, request)?;
+            // Rebuild the registry so the saved key or default model is used without restarting kithd.
+            // Runs in the same critical section as the file writes so a concurrent config save
+            // cannot install a registry built from an older snapshot (K-259).
+            let registry = crate::load_provider_registry(&home)?;
+            sessions.set_providers(registry);
+            Ok::<_, anyhow::Error>(settings)
+        })
     })
     .await
     .map_err(|err| ApiError::BadRequest(err.to_string()))?
     .map_err(|err| ApiError::BadRequest(err.to_string()))?;
-    let (settings, registry) = settings;
-    state.sessions.set_providers(registry);
     Ok(Json(settings))
 }
 
@@ -753,16 +756,18 @@ async fn delete_provider(
     Path(id): Path<String>,
 ) -> Result<Json<ProviderSettings>, ApiError> {
     let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
-    let reload_home = home.clone();
-    let (settings, registry) = tokio::task::spawn_blocking(move || {
-        let settings = crate::provider_config::delete_provider(&home, &id)?;
-        let registry = crate::load_provider_registry(&reload_home)?;
-        Ok::<_, anyhow::Error>((settings, registry))
+    let sessions = state.sessions.clone();
+    let settings = tokio::task::spawn_blocking(move || {
+        crate::with_config_lock(&home, || {
+            let settings = crate::provider_config::delete_provider(&home, &id)?;
+            let registry = crate::load_provider_registry(&home)?;
+            sessions.set_providers(registry);
+            Ok::<_, anyhow::Error>(settings)
+        })
     })
     .await
     .map_err(|err| ApiError::BadRequest(err.to_string()))?
     .map_err(|err| ApiError::BadRequest(err.to_string()))?;
-    state.sessions.set_providers(registry);
     Ok(Json(settings))
 }
 
@@ -786,11 +791,15 @@ async fn refresh_provider_models(
     let settings =
         crate::provider_config::refresh_models(&home, id).await.map_err(|err| ApiError::BadRequest(err.to_string()))?;
     if id == "openai" {
-        let reload_home = home.clone();
-        if let Ok(Ok(registry)) = tokio::task::spawn_blocking(move || crate::load_provider_registry(&reload_home)).await
-        {
-            state.sessions.set_providers(registry);
-        }
+        let sessions = state.sessions.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::with_config_lock(&home, || {
+                if let Ok(registry) = crate::load_provider_registry(&home) {
+                    sessions.set_providers(registry);
+                }
+            });
+        })
+        .await;
     }
     Ok(Json(settings))
 }
@@ -853,9 +862,9 @@ async fn delete_rule(State(state): State<AppState>, Path(id): Path<String>) -> R
 
 async fn save_config(
     State(state): State<AppState>,
-    Json(config): Json<kith_protocol::config::Config>,
+    Json(request): Json<kith_protocol::config::SaveConfigRequest>,
 ) -> Result<Json<kith_protocol::config::Config>, ApiError> {
-    Ok(Json(state.sessions.save_config(config).await?))
+    Ok(Json(state.sessions.save_config(request).await?))
 }
 
 async fn create_session(
@@ -1791,5 +1800,122 @@ mod tests {
         assert_eq!(v["protocol"], kith_protocol::PROTOCOL_VERSION);
         assert!(v["os_id"].as_str().is_some_and(|id| !id.is_empty()));
         assert!(v["os"].as_str().is_some_and(|name| !name.is_empty()));
+    }
+
+    /// A provider save and a config save that overlap must neither lose an update nor leave the
+    /// registry built from an older snapshot (K-259). The provider save starts first and is paused
+    /// inside the lock; the config save cannot read or write until it finishes.
+    ///
+    /// Multi-threaded because the test blocks a worker on a condvar while tasks run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_config_and_provider_saves_keep_both_updates_and_one_registry() {
+        use crate::session::SessionManagerConfig;
+        use axum::{
+            body::Body,
+            http::{Method, Request, StatusCode, header},
+        };
+        use http_body_util::BodyExt;
+        use kith_protocol::config::{Config, SaveConfigRequest};
+        use kith_protocol::provider::SaveProviderRequest;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use tower::ServiceExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let store = kith_store::StoreHandle::spawn(kith_store::Store::open_in_memory().unwrap()).unwrap();
+        let mut cfg = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        cfg.data_layout = Some(kith_store::layout::DataLayout::new(home.path()));
+        let sessions = SessionManager::new(store, cfg);
+        let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let paused = Arc::new(AtomicBool::new(true));
+        let (e, r, p) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&paused));
+        let target = home.path().to_path_buf();
+        crate::test_hooks::set_after_lock(Some(Arc::new(move |path| {
+            if path != target.as_path() || !p.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            *e.0.lock().unwrap() = true;
+            e.1.notify_all();
+            let mut released = r.0.lock().unwrap();
+            while !*released {
+                released = r.1.wait(released).unwrap();
+            }
+        })));
+
+        let send = |method: Method, uri: String, body: Option<serde_json::Value>| {
+            let app = app.clone();
+            async move {
+                let mut builder =
+                    Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, "Bearer test-token");
+                let body = match body {
+                    Some(value) => {
+                        builder = builder.header(header::CONTENT_TYPE, "application/json");
+                        Body::from(serde_json::to_vec(&value).unwrap())
+                    }
+                    None => Body::empty(),
+                };
+                let resp = app.oneshot(builder.body(body).unwrap()).await.unwrap();
+                let status = resp.status();
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
+            }
+        };
+
+        // Provider save (paused inside the lock after it gains the lock).
+        let provider_task = {
+            let request = SaveProviderRequest {
+                provider: "deepseek".into(),
+                model: "deepseek-flash".into(),
+                api_key: Some("test-key".into()),
+                ..Default::default()
+            };
+            let send = send(Method::PUT, "/v1/providers".into(), Some(serde_json::to_value(request).unwrap()));
+            tokio::spawn(send)
+        };
+        wait_flag(&entered);
+        // Config save starts while the provider save is paused in its critical section.
+        let config_previous = sessions.config().await.unwrap();
+        let config = Config { proxy_url: Some("http://127.0.0.1:8080".into()), ..Config::default() };
+        let config_task = {
+            let request = SaveConfigRequest { previous: config_previous, config: config.clone() };
+            let send = send(Method::PUT, "/v1/config".into(), Some(serde_json::to_value(request).unwrap()));
+            tokio::spawn(send)
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        set_flag(&release);
+        let (provider_status, _) = provider_task.await.unwrap();
+        assert_eq!(provider_status, StatusCode::OK);
+        let (config_status, _) = config_task.await.unwrap();
+        assert_eq!(config_status, StatusCode::OK);
+        crate::test_hooks::set_after_lock(None);
+
+        // Both updates landed in config.toml and providers.toml.
+        let on_disk = crate::load_config(home.path()).unwrap();
+        assert_eq!(on_disk.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+        let providers = std::fs::read_to_string(home.path().join(crate::PROVIDERS_CONFIG_FILE)).unwrap();
+        assert!(providers.contains("deepseek"), "{providers}");
+        // The live registry reflects the provider that was just saved.
+        let (_, model, spec) = sessions.providers().resolve(None).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(spec, "deepseek/deepseek-flash");
+        assert_eq!(model, "deepseek-flash");
+    }
+
+    /// Block the calling thread until the condvar flag is set.
+    fn wait_flag(flag: &(std::sync::Mutex<bool>, std::sync::Condvar)) {
+        let (lock, cv) = flag;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = cv.wait(ready).unwrap();
+        }
+    }
+
+    /// Set the condvar flag and wake waiters.
+    fn set_flag(flag: &(std::sync::Mutex<bool>, std::sync::Condvar)) {
+        let (lock, cv) = flag;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
     }
 }

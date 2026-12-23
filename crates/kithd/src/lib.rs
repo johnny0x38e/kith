@@ -21,7 +21,57 @@ use kith_core::audit::now_ms;
 use kith_core::provider::ProviderRegistry;
 use kith_store::layout::DataLayout;
 use kith_store::{Store, StoreHandle};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+/// Per-home write lock for `config.toml`, `providers.toml`, and `credentials/api-keys.toml`.
+///
+/// Every read-modify-write of these files and every provider registry reload runs inside
+/// [`with_config_lock`], so concurrent saves (owner settings, provider settings, OAuth refreshes)
+/// cannot lose an update or apply a registry built from an older snapshot (K-259).
+static CONFIG_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn config_lock(home: &Path) -> Arc<Mutex<()>> {
+    let key = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut map = CONFIG_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(map.entry(key).or_default())
+}
+
+/// Run `work` while holding the settings write lock for `home`.
+///
+/// The lock is a process-wide re-entrant-free mutex; `work` must not call back into any function
+/// that also acquires it.
+pub fn with_config_lock<T>(home: &Path, work: impl FnOnce() -> T) -> T {
+    let lock = config_lock(home);
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    test_hooks::after_lock(home);
+    work()
+}
+
+/// Test-only hooks for pausing a settings write inside the lock, to prove that a second writer
+/// waits for it (K-259).
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
+
+    static AFTER_LOCK: Mutex<Option<Hook>> = Mutex::new(None);
+
+    pub(crate) fn set_after_lock(hook: Option<Hook>) {
+        *AFTER_LOCK.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    pub(crate) fn after_lock(home: &Path) {
+        let hook = AFTER_LOCK.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
+            hook(home);
+        }
+    }
+}
 
 /// `MakeWriter` wrapper that masks secret tokens and private keys in `tracing` logs (K-143).
 #[derive(Clone)]

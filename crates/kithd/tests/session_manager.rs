@@ -6,6 +6,7 @@ use kith_core::provider::{
     ChatRequest, FakeOutcome, FakeProvider, ModelInfo, Provider, ProviderError, ProviderEvent, ProviderStop,
     ProviderStream,
 };
+use kith_protocol::config::SaveConfigRequest;
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, StopReason};
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::{PermissionMode, PermissionReply};
@@ -812,7 +813,8 @@ async fn auto_classifier_tracks_settings_and_model_switches_in_one_session() {
     let mut prefs = manager.config().await.unwrap();
     prefs.permissions.mode = PermissionMode::Auto;
     prefs.model.classifier_model = Some("cheap/first".into());
-    manager.save_config(prefs.clone()).await.unwrap();
+    let previous = manager.config().await.unwrap();
+    manager.save_config(SaveConfigRequest { previous, config: prefs.clone() }).await.unwrap();
     let session = manager.create_session(Default::default()).await.unwrap();
 
     let run = async |id: &str| {
@@ -822,10 +824,12 @@ async fn auto_classifier_tracks_settings_and_model_switches_in_one_session() {
     };
     run("first").await;
     prefs.model.classifier_model = Some("cheap/vendor/second".into());
-    manager.save_config(prefs.clone()).await.unwrap();
+    let previous = manager.config().await.unwrap();
+    manager.save_config(SaveConfigRequest { previous, config: prefs.clone() }).await.unwrap();
     run("second").await;
     prefs.model.classifier_model = None;
-    manager.save_config(prefs).await.unwrap();
+    let previous = manager.config().await.unwrap();
+    manager.save_config(SaveConfigRequest { previous, config: prefs }).await.unwrap();
     run("follow").await;
     manager.select_model(&session.id, "other".into(), "new-model".into()).await.unwrap();
     run("switched").await;
@@ -857,7 +861,8 @@ async fn auto_classifier_unavailable_on_resume_asks_for_the_whole_turn() {
     let manager = env.manager(main.clone());
     let mut prefs = manager.config().await.unwrap();
     prefs.model.classifier_model = Some("missing/reviewer".into());
-    manager.save_config(prefs.clone()).await.unwrap();
+    let previous = manager.config().await.unwrap();
+    manager.save_config(SaveConfigRequest { previous, config: prefs.clone() }).await.unwrap();
     manager.send_message(&session.id, "write both files".into()).await.unwrap();
     for id in ["first", "second"] {
         let request = tokio::time::timeout(Duration::from_secs(5), async {
@@ -873,7 +878,8 @@ async fn auto_classifier_unavailable_on_resume_asks_for_the_whole_turn() {
         assert!(!external.path().join(id).exists());
         if id == "first" {
             prefs.model.classifier_model = None;
-            manager.save_config(prefs.clone()).await.unwrap();
+            let previous = manager.config().await.unwrap();
+            manager.save_config(SaveConfigRequest { previous, config: prefs.clone() }).await.unwrap();
         }
         manager.resolve_permission(&session.id, &request.id, PermissionReply::AllowOnce).await.unwrap();
     }

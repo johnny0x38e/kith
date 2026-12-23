@@ -107,6 +107,9 @@ pub struct AppView {
     /// Whether the Projects section is folded in the sidebar.
     pub(super) collapsed_project_list: bool,
     pub(super) config: Config,
+    /// Last settings snapshot confirmed by the service. Edits update `config` only; this stays the
+    /// `previous` value sent with `PUT /v1/config` so a stale edit is rejected with a conflict.
+    pub(super) config_base: Config,
     /// Interface preferences of this device or browser (K-229); never taken from a service.
     pub(super) ui_prefs: super::ui_prefs::UiPrefs,
     pub(super) web_search: kith_protocol::config::WebSearchSettings,
@@ -409,6 +412,7 @@ impl AppView {
             collapsed_space: false,
             collapsed_project_list: false,
             config: Config::default(),
+            config_base: Config::default(),
             ui_prefs: super::ui_prefs::load(),
             web_search: kith_protocol::config::WebSearchSettings::default(),
             rules: Vec::new(),
@@ -615,7 +619,8 @@ impl AppView {
                 page.proxy_url.update(cx, |state, cx| state.set_value(proxy, window, cx));
             }
         }
-        self.config = config;
+        self.config = config.clone();
+        self.config_base = config;
         if self.current.is_none() && !self.draft_permission_overridden {
             self.draft_permission_mode = self.config.permissions.mode;
         }
@@ -786,6 +791,7 @@ impl AppView {
         self.listed_memories.clear();
         self.editing_memory = None;
         self.config = Default::default();
+        self.config_base = Default::default();
         self.providers = ProviderSettings { default: None, providers: Vec::new() };
         self.rules.clear();
         self.devices.clear();
@@ -945,7 +951,12 @@ impl AppView {
     }
 
     pub(super) fn save_config(&mut self, dismiss: bool, cx: &mut Context<Self>) {
-        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(self.config.clone()), dismiss }).is_err() {
+        let cmd = UiCmd::SaveConfig {
+            previous: Box::new(self.config_base.clone()),
+            config: Box::new(self.config.clone()),
+            dismiss,
+        };
+        if self.cmd_tx.unbounded_send(cmd).is_err() {
             self.link = t("settings-link-closed").to_string();
             cx.notify();
         }

@@ -144,6 +144,7 @@ pub(super) enum UiCmd {
         id: QuestionId,
     },
     SaveConfig {
+        previous: Box<Config>,
         config: Box<Config>,
         dismiss: bool,
     },
@@ -1134,8 +1135,9 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::SaveConfig { config, dismiss } => {
-            match client.save_config(&config).await {
+        UiCmd::SaveConfig { previous, config, dismiss } => {
+            let request = kith_protocol::config::SaveConfigRequest { previous: *previous, config: *config };
+            match client.save_config(&request).await {
                 Ok(saved) => {
                     out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss });
                     let _ = publish_providers(client, out).await;
@@ -1375,7 +1377,11 @@ mod tests {
                         status = "400 Bad Request";
                         "model disabled".into()
                     }
-                    ["PUT", "/v1/config", _] => String::from_utf8(data).unwrap(),
+                    ["PUT", "/v1/config", _] => {
+                        let body: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                        assert!(body.get("previous").is_some(), "save sends the snapshot it read");
+                        serde_json::to_string(&body["config"]).unwrap()
+                    }
                     _ => panic!("unexpected request {request}"),
                 };
                 let response =
@@ -1411,7 +1417,13 @@ mod tests {
         let (sender, mut cmds) = futures::channel::mpsc::unbounded();
         let mut config = Config::default();
         config.model.default = Some("example/enabled".into());
-        sender.unbounded_send(UiCmd::SaveConfig { config: Box::new(config.clone()), dismiss: true }).unwrap();
+        sender
+            .unbounded_send(UiCmd::SaveConfig {
+                previous: Box::new(Config::default()),
+                config: Box::new(config.clone()),
+                dismiss: true,
+            })
+            .unwrap();
         drop(sender);
         tokio::time::timeout(Duration::from_secs(5), follow(&client, &mut out, &mut cmds, current)).await.unwrap();
         drop(out);
@@ -1469,7 +1481,11 @@ mod tests {
                         status = "404 Not Found";
                         r#"{"error":{"code":"not_found","message":"session not found"}}"#.into()
                     }
-                    ["PUT", "/v1/config", _] => String::from_utf8(data).unwrap(),
+                    ["PUT", "/v1/config", _] => {
+                        let body: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                        assert!(body.get("previous").is_some(), "save sends the snapshot it read");
+                        serde_json::to_string(&body["config"]).unwrap()
+                    }
                     _ => panic!("unexpected request {request}"),
                 };
                 let response =
@@ -1488,7 +1504,13 @@ mod tests {
         // If `follow` starts on a session that is already deleted (404), it must recover and still serve commands.
         let (sender, mut cmds) = futures::channel::mpsc::unbounded();
         let config = Config::default();
-        sender.unbounded_send(UiCmd::SaveConfig { config: Box::new(config.clone()), dismiss: true }).unwrap();
+        sender
+            .unbounded_send(UiCmd::SaveConfig {
+                previous: Box::new(Config::default()),
+                config: Box::new(config.clone()),
+                dismiss: true,
+            })
+            .unwrap();
         drop(sender);
         tokio::time::timeout(Duration::from_secs(5), follow(&client, &mut out, &mut cmds, Some(gone.clone())))
             .await

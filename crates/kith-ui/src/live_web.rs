@@ -137,6 +137,7 @@ pub(super) enum UiCmd {
         id: QuestionId,
     },
     SaveConfig {
+        previous: Box<Config>,
         config: Box<Config>,
         dismiss: bool,
     },
@@ -1303,8 +1304,9 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::SaveConfig { config, dismiss } => {
-            match client.save_config(&config).await {
+        UiCmd::SaveConfig { previous, config, dismiss } => {
+            let request = kith_protocol::config::SaveConfigRequest { previous: *previous, config: *config };
+            match client.save_config(&request).await {
                 Ok(saved) => {
                     out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss });
                     let _ = publish_providers(client, out).await;

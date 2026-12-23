@@ -640,11 +640,11 @@ impl HttpSseTransport {
 
     pub async fn save_config(
         &self,
-        config: &kith_protocol::config::Config,
+        request: &kith_protocol::config::SaveConfigRequest,
     ) -> Result<kith_protocol::config::Config, ClientError> {
         let resp = self
             .with_auth(self.client.put(self.url("/v1/config")))
-            .json(config)
+            .json(request)
             .send()
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;

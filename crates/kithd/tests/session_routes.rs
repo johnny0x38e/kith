@@ -171,7 +171,9 @@ async fn config_is_authenticated_and_reads_current_file() {
     assert_eq!(body["memory"]["recall_limit"], 7);
     let memory = json!({"global": false, "recall_limit": 5, "write_mode": "ask"});
     let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"memory":memory,"busy_mode":"follow_up"});
-    let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
+    let previous = body.clone();
+    let (status, body) =
+        send_json(&app, Method::PUT, "/v1/config", Some(json!({"previous": previous, "config": config})), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["permissions"]["mode"], "auto");
     let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
@@ -198,6 +200,16 @@ async fn config_is_authenticated_and_reads_current_file() {
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
     assert_eq!(created.permission_mode, PermissionMode::Auto);
+
+    // A stale client snapshot (the settings read before the previous save) is rejected with 409
+    // and leaves the stored settings untouched.
+    let stale = json!({"previous": previous, "config": {"persona": {"name": "Stale"}}});
+    let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(stale), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "conflict");
+    let (_, current) = send_json(&app, Method::GET, "/v1/config", None, None).await;
+    assert_eq!(current["memory"], memory);
+    assert!(current.get("persona").and_then(|p| p.get("name")).is_none_or(|n| n.is_null()));
 }
 
 #[tokio::test]
