@@ -7,19 +7,21 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 279 个，done 224，doing 0，todo 35，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 279 个，done 225，doing 0，todo 34，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
 - K-260–K-273 与 `kithd` 本地时间日志已提交；Johnny 确认 CI 通过、macOS / Windows / Linux 原生编译通过，安装和各平台使用没有问题。K-148 随 K-260 与 K-264 完成而关闭。
 - 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.13`，alpha.9–alpha.12 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 近期执行队列按 K-090 → K-181 → K-180 推进。
+1. 近期执行队列按 K-181 → K-180 推进。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-25
+
+- 完成 K-090（`5cef146`）：Auto 模式分类器现在复核 subagent 委派与返回，委派 `Block` 直接拒绝，返回 `Block` 只在 `SubagentResult.warning` 中警告；Ask / Beast 不跑分类器。`task` 支持可选 `resume: child_session_id`，从持久化子会话历史续跑一个 turn，`SessionStore::load_child_session` 由 `kith-store` 实现。测试覆盖委派拒绝、返回警告、resume 续跑和错误路径；`just fmt-check`、`just lint` 与 `just test` 全部通过。K-090 移入归档，新用例见 `agent::tests` 与 `permission::auto::tests`。
 
 - 思考和工具调用的读秒紧跟标题，右侧面板底栏增高 4px，左下角服务卡片改为单行，悬停可查看 `kithd` 版本。`just test-ui`、`just check-desktop` 和 `just fmt-check` 通过。
 

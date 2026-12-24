@@ -13,6 +13,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Auto mode now also reviews subagent delegation and returns: a blocked delegation is denied, while a flagged return still returns the summary with an `auto-review warning` in `SubagentResult.warning`. Ask and Beast modes do not run the classifier for subagents.
+- `task` accepts an optional `resume` child session id and continues that subagent from its saved history instead of starting fresh.
+
 - Fix the Settings service hint text overflowing the card edge instead of wrapping inside it.
 - Keep the live timer next to the thinking or tool heading, raise the drawer footer divider by 4 px, and move the `kithd` version into the compact service card’s tooltip.
 - Increase the spacing around dialog titles and actions, align the close button with the dialog content, and place the provider protocol dropdown on the same row as its label.
@@ -120,6 +123,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Input placeholders now use the fainter text color, so hint text sits behind typed content. The sidebar footer no longer adds extra padding below the service card.
 
 ### 简体中文
+
+- Auto 模式现在也检查 subagent 的委派和返回：委派被拦截时直接拒绝，返回被标记时仍返回摘要并在 `SubagentResult.warning` 中给出 `auto-review warning`。Ask 和 Beast 模式不对 subagent 运行分类器。
+- `task` 支持可选的 `resume` 子会话 id，从保存的历史继续该子会话，而不是重新开始。
 
 - 修复设置页服务列表说明超卡片右边界溢出的问题。
 - 思考和工具调用的读秒紧跟标题，右侧面板底栏分隔线上移 4px。左下角服务卡片缩为一行，悬停可查看 `kithd` 版本。
