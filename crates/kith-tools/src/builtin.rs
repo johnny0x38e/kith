@@ -19,7 +19,10 @@ pub use edit::EditTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use read::ReadTool;
-pub use shell::{CommandAnalysis, ShellTool, SubCommand, WriteRedirect, analyze_command};
+pub use shell::{
+    CommandAnalysis, PowerShellVersion, ShellDialect, ShellTool, SubCommand, WriteRedirect, analyze_command,
+    analyze_powershell_command, analyze_shell_command, analyze_shell_command_for,
+};
 pub use todo::TodoTool;
 pub use web_fetch::{WebFetchPolicy, WebFetchTool};
 pub use web_search::{SearchBackend, SearchResult, TavilyBackend, WebSearchTool};

@@ -51,22 +51,35 @@ impl ActionAssessment {
             "fs.write" => protected(&self.resource),
             "shell.exec" => {
                 // Only static targets are knowable before starting an unsandboxed process.
-                let analysis = crate::builtin::analyze_command(&self.resource);
-                analysis.write_redirects.iter().any(|r| !r.is_dynamic && protected(&r.target))
-                    || analysis.subcommands.iter().any(|cmd| {
-                        let program = cmd.program.as_deref().and_then(|s| s.rsplit('/').next());
-                        match program {
-                            Some(
-                                "tee" | "touch" | "mkdir" | "rm" | "mv" | "rmdir" | "chmod" | "chown" | "truncate",
-                            ) => cmd.args.iter().any(|arg| !arg.starts_with('-') && protected(arg)),
-                            Some("cp" | "install" | "ln") => cmd.args.last().is_some_and(|arg| protected(arg)),
-                            _ => false,
-                        }
-                    })
+                let analysis = crate::builtin::analyze_shell_command(&self.resource);
+                shell_protected_write(&analysis, protected)
             }
             _ => false,
         }
     }
+}
+
+/// Whether a static write found in `analysis` targets a protected path.
+///
+/// PowerShell write cmdlets report their static targets in `write_redirects`; bash commands are
+/// matched by program name and arguments.
+fn shell_protected_write(analysis: &crate::builtin::CommandAnalysis, protected: impl Fn(&str) -> bool) -> bool {
+    if analysis.write_redirects.iter().any(|redirect| !redirect.is_dynamic && protected(&redirect.target)) {
+        return true;
+    }
+    analysis.subcommands.iter().any(|cmd| {
+        let Some(program) = cmd.program.as_deref() else {
+            return false;
+        };
+        let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        match base {
+            "tee" | "touch" | "mkdir" | "rm" | "mv" | "rmdir" | "chmod" | "chown" | "truncate" => {
+                cmd.args.iter().any(|arg| !arg.starts_with('-') && protected(arg))
+            }
+            "cp" | "install" | "ln" => cmd.args.last().is_some_and(|arg| protected(arg)),
+            _ => false,
+        }
+    })
 }
 
 /// Tracks files read (or newly created) during a session to enforce read-before-write safety.
@@ -536,6 +549,40 @@ mod path_tests {
         assert!(protected("touch .git/hooks/pre-commit"));
         assert!(!protected("cat .git/config"));
         assert!(!protected("echo x > ordinary.txt"));
+    }
+
+    #[test]
+    fn protected_shell_write_detects_powershell_write_cmdlets() {
+        use crate::builtin::{PowerShellVersion, analyze_powershell_command};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+        let ctx = ctx(dir.path());
+        let is_protected = |target: &str| {
+            let path = if let Some(relative) = target.strip_prefix("~/")
+                && let Some(home) = home_dir()
+            {
+                canonicalize_nearest(&home.join(relative))
+            } else {
+                resolve_canonical(&ctx, target)
+            };
+            protected_target(&ctx, &path)
+        };
+        for version in [PowerShellVersion::WindowsPowerShell51, PowerShellVersion::PowerShell7] {
+            let protected = |cmd: &str| shell_protected_write(&analyze_powershell_command(cmd, version), is_protected);
+            assert!(protected("Set-Content -Path .git/hooks/pre-commit -Value x"));
+            assert!(protected("Set-Content .git/config x"));
+            assert!(protected("Add-Content .git/config x"));
+            assert!(protected("Out-File .git/config"));
+            assert!(protected("Remove-Item .git/config"));
+            assert!(protected("Copy-Item a.txt .git/config"));
+            assert!(protected("Move-Item a.txt .git/config"));
+            assert!(protected("New-Item -ItemType File -Path .git/config"));
+            assert!(protected("echo x > .git/config"));
+            assert!(protected("Set-Content ~/.ssh/authorized_keys x"));
+            assert!(!protected("Set-Content ordinary.txt hi"));
+            assert!(!protected("Get-Content .git/config"));
+            assert!(!protected("Set-Content -Path $target -Value x"));
+        }
     }
 
     #[test]

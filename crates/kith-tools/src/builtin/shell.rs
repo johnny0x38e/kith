@@ -1,8 +1,46 @@
 mod analyze;
+mod powershell;
 #[cfg(any(windows, test))]
 mod windows;
 
 pub use analyze::{CommandAnalysis, SubCommand, WriteRedirect, analyze_command};
+pub use powershell::{PowerShellVersion, analyze_powershell_command};
+
+/// 当前平台 `shell` 实际使用的命令语言。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellDialect {
+    /// POSIX sh / bash（Unix 与 Windows 的 Git Bash）。
+    Bash,
+    /// PowerShell 7 或 Windows PowerShell 5.1。
+    PowerShell(PowerShellVersion),
+}
+
+/// 按当前平台实际使用的解释器分析 `command` 的风险。
+///
+/// Unix 与 Windows 的 Git Bash 用 `tree-sitter-bash`；Windows 的 PowerShell 7 / 5.1 用
+/// `tree-sitter-powershell` 并按对应版本解析别名。
+pub fn analyze_shell_command(command: &str) -> CommandAnalysis {
+    analyze_shell_command_for(command, current_dialect())
+}
+
+/// 按指定语言分析 `command` 的风险，供测试与需要显式选择解释器的调用方使用。
+pub fn analyze_shell_command_for(command: &str, dialect: ShellDialect) -> CommandAnalysis {
+    match dialect {
+        ShellDialect::Bash => analyze_command(command),
+        ShellDialect::PowerShell(version) => analyze_powershell_command(command, version),
+    }
+}
+
+fn current_dialect() -> ShellDialect {
+    #[cfg(windows)]
+    match windows::SHELL.as_ref().map(|shell| shell.kind) {
+        Some(windows::Kind::Pwsh) => ShellDialect::PowerShell(PowerShellVersion::PowerShell7),
+        Some(windows::Kind::WindowsPowerShell) => ShellDialect::PowerShell(PowerShellVersion::WindowsPowerShell51),
+        _ => ShellDialect::Bash,
+    }
+    #[cfg(not(windows))]
+    ShellDialect::Bash
+}
 
 use crate::tool::*;
 use async_trait::async_trait;
@@ -11,8 +49,9 @@ use std::time::Duration;
 
 /// Runs a command via `sh -c` on Unix and the detected interpreter on Windows in the session cwd with a timeout.
 ///
-/// `assess` parses the command line with `tree-sitter-bash`, classifies every sub-command and
-/// output redirection, and reports the highest risk across the command.
+/// `assess` parses the command line with the tree-sitter parser that matches the active shell
+/// (bash for `sh` / Git Bash, PowerShell for `pwsh` / Windows PowerShell), classifies every
+/// sub-command and output redirection, and reports the highest risk across the command.
 /// When the session sandbox is on, the same shell is started by the OS sandbox helper.
 pub struct ShellTool;
 
@@ -64,7 +103,7 @@ impl Tool for ShellTool {
 
     fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
         let cmd = str_field(input, "command")?;
-        let analysis = analyze_command(cmd);
+        let analysis = analyze_shell_command(cmd);
         Ok(ActionAssessment {
             action: "shell.exec".into(),
             resource: cmd.to_string(),
@@ -357,5 +396,20 @@ mod tests {
         let broken = analyze_command("ls && (echo 'unterminated");
         assert!(broken.parse_error);
         assert!(broken.risk >= Risk::Exec);
+    }
+
+    #[test]
+    fn analyzes_a_command_with_the_interpreter_dialect() {
+        use super::{ShellDialect, analyze_shell_command_for};
+        use kith_protocol::permission::Risk;
+
+        assert_eq!(analyze_shell_command_for("rm -rf x", ShellDialect::Bash).risk, Risk::Critical);
+        assert_eq!(analyze_shell_command_for("Remove-Item -Recurse x", ShellDialect::Bash).risk, Risk::Exec);
+        for version in [PowerShellVersion::WindowsPowerShell51, PowerShellVersion::PowerShell7] {
+            let dialect = ShellDialect::PowerShell(version);
+            assert_eq!(analyze_shell_command_for("Remove-Item -Recurse x", dialect).risk, Risk::Critical);
+            assert_eq!(analyze_shell_command_for("sed -i 's/a/b/' f", dialect).risk, Risk::LocalWrite);
+            assert_eq!(analyze_shell_command_for("Get-ChildItem", dialect).risk, Risk::ReadOnly);
+        }
     }
 }

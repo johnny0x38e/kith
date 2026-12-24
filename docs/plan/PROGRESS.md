@@ -7,13 +7,13 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 279 个，done 223，doing 0，todo 36，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 279 个，done 224，doing 0，todo 35，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
 - K-260–K-273 与 `kithd` 本地时间日志已提交；Johnny 确认 CI 通过、macOS / Windows / Linux 原生编译通过，安装和各平台使用没有问题。K-148 随 K-260 与 K-264 完成而关闭。
 - 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.12`，alpha.9–alpha.11 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 近期执行队列按 K-223 → K-090 → K-181 → K-180 推进。
+1. 近期执行队列按 K-090 → K-181 → K-180 推进。
 
 **阻塞**：没有。
 
@@ -21,11 +21,19 @@
 
 ## 2026-12-24
 
+### K-223 PowerShell 命令风险分析
+
+- `kith-tools` 引入 `tree-sitter-powershell`（0.26.6），新增 `builtin::shell::powershell`：解析 PowerShell 的命令、管道、`&&`/`||` 链、`if`/`foreach`/`try` 语句块、`$(...)` 与 `(...)` 子表达式、脚本块和 `>`/`>>`/`2>`/`*>`/`2>&1` 重定向。
+- 按实际解释器版本（PowerShell 7 / Windows PowerShell 5.1）解析别名与 cmdlet：`curl`、`wget`、`sc` 在 5.1 分别映射到 `Invoke-WebRequest` / `Set-Content`，7 里按外部程序分析；`rm`、`del`、`rmdir`、`iex`、`iwr`、`irm` 等映射到对应 cmdlet。`Invoke-Expression` 接收下载结果或 `curl | iex` 等管道判定为 R3；递归删除、格式化磁盘、改执行策略、写注册表等判定为 R3。
+- 写入类 cmdlet（`Set-Content`、`Add-Content`、`Out-File`、`New-Item`、`Remove-Item`、`Copy-Item` 等）的静态目标写入 `write_redirects`，与重定向目标一起参与受保护路径检查；`~`、`$HOME`、`$env:USERPROFILE`、`$PROFILE` 和 Windows 系统目录按 R3 处理。
+- `ShellTool::assess` 与 `tool.rs::protected_write` 改为按当前平台解释器分发（`analyze_shell_command`）；新增 `ShellDialect`、`PowerShellVersion` 和 `analyze_powershell_command` 供测试显式指定版本。
+- 新增 11 组测试，覆盖 5.1 与 7 的条件执行、管道、重定向、版本别名差异、写入类 cmdlet、下载执行、嵌套命令、解析错误下限和受保护写入判断。
+
 ### 完成并归档 K-263、K-264、K-265、K-270–K-273
 
 - Johnny 确认 `just ci`、macOS / Windows / Linux 原生编译通过，安装及各平台使用均无问题。工作区版本号随本次改动升到 `0.1.0-alpha.12`，同时用 `just dist` 在 Linux 上打了 Desktop 的 `.deb` / `.rpm` 与 Server 压缩包。
 - K-263、K-264、K-265、K-270、K-271、K-272、K-273 移入[归档](archive/TASKS-done.md)，`kithd` 日志本地时间一并记录。K-148 随 K-260（压缩、预压缩、缓存头）与 K-264（`wasm-opt`）完成而关闭，移入「已取消」。
-- 统计：共 279 个，done 223，doing 0，todo 36，blocked 7，canceled 12。近期执行队列剩 K-223 → K-090 → K-181 → K-180。
+- 统计：共 279 个，done 224，doing 0，todo 35，blocked 7，canceled 12。近期执行队列剩 K-090 → K-181 → K-180。
 - 文档同步：`architecture.md` §14.3 / §20（去掉「待验证」）、`web.md` 的 WASM 体积、`ROADMAP.md` §2.9 的版本记录和暂缓 / 已取消清单、`TASKS.md`、归档和本文。2026-12-22 的日志原文移到 [archive/PROGRESS-2026-12-22.md](archive/PROGRESS-2026-12-22.md)。
 
 ### `kithd` 日志使用本地时间

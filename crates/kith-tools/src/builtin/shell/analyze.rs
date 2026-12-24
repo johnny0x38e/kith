@@ -458,7 +458,7 @@ fn is_pipe_exec_sink(base: &str, args: &[String]) -> bool {
     false
 }
 
-fn classify_redirect_target(target: &str, is_dynamic: bool) -> Risk {
+pub(super) fn classify_redirect_target(target: &str, is_dynamic: bool) -> Risk {
     if is_dynamic {
         return Risk::Exec;
     }
@@ -486,7 +486,7 @@ fn classify_redirect_target(target: &str, is_dynamic: bool) -> Risk {
     Risk::LocalWrite
 }
 
-fn classify_command(program: &str, args: &[String], args_dynamic: bool, depth: usize) -> Risk {
+pub(super) fn classify_command(program: &str, args: &[String], args_dynamic: bool, depth: usize) -> Risk {
     let base = base_program(program);
 
     // 1. Always-critical commands (privilege escalation, filesystem destruction, raw block IO).

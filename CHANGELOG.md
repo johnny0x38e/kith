@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Windows PowerShell commands are now risk-classified with `tree-sitter-powershell` for the interpreter that will run them. PowerShell 7 and Windows PowerShell 5.1 are analyzed separately, including version-specific aliases (`curl`, `wget`, `sc`), conditional execution (`if ($?)`, `&&`, `||`), pipelines, redirections, and write cmdlets; static writes to protected paths are treated as protected writes.
 - `kithd` logs (`kithd.log` and stderr) now use RFC 3339 local timestamps with an explicit UTC offset and millisecond precision (for example, `2026-12-24T01:44:04.123+08:00`), falling back to UTC if the local offset cannot be read.
 - Fix the Changes panel's Last turn filter staying on Loading turn changes… for a new empty session, and request turn changes when switching to it if none have been loaded yet.
 - Unify error notifications at the top-center of the window. Error toasts stay open until manually dismissed, deduplicate identical errors, and include Copy and Close buttons. One-shot command errors are separated from the persistent connection status. Turn errors, compaction failures, connection errors, plugin/MCP/service failures, remote-access errors, preview/drawer errors, and failed tool output now support one-click copying.
@@ -96,6 +97,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Windows 上的 PowerShell 命令改用 `tree-sitter-powershell`，按实际执行的解释器分别分析 PowerShell 7 与 Windows PowerShell 5.1，覆盖各版本不同的别名（`curl`、`wget`、`sc`）、条件执行（`if ($?)`、`&&`、`||`）、管道、重定向和写入类 cmdlet；写入受保护路径的静态目标按受保护写入处理。
 - `kithd` 日志（`kithd.log` 和 stderr）改用带时区偏移和三位毫秒的 RFC 3339 本地时间（例如 `2026-12-24T01:44:04.123+08:00`）；读取不到本机偏移时回退到 UTC。
 - 修复新会话尚未发送消息时，右侧变更「自上回合」一直显示“正在加载回合变更…”的问题，并在切换到该筛选且尚未拉取数据时发起一次加载。
 - 统一在窗口顶部居中弹出错误通知：错误通知默认不自动关闭、重复错误去重替换，并提供常显的复制与关闭按钮；单次命令失败不再覆盖连接状态。对话回合错误、压缩失败、连接失败、插件/MCP/服务失败、远程访问错误、预览与抽屉错误以及失败的工具输出均支持一键复制。
