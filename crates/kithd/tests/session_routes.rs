@@ -2159,7 +2159,9 @@ async fn desktop_browses_authenticated_server_files_within_session() {
     let request = |kind: &str, path: &str| Some(json!({"kind":kind,"session":session["id"],"path":path}));
     let (_, tree) = send_json(&app, Method::POST, "/v1/browse", request("tree", ""), None).await;
     assert_eq!(tree["entries"][0]["name"], "src");
-    assert!(!tree["entries"].as_array().unwrap().iter().any(|e| e["name"] == "target"));
+    // Ignored entries are listed and stamped; the client filters them.
+    let target = tree["entries"].as_array().unwrap().iter().find(|e| e["name"] == "target").expect("target listed");
+    assert_eq!(target["ignored"], json!(true));
     let (_, file) = send_json(&app, Method::POST, "/v1/browse", request("preview", "src/main.rs"), None).await;
     assert_eq!(file["text"], "from A");
     let (status, _) = send_json(&app, Method::POST, "/v1/browse", request("preview", "../outside"), None).await;

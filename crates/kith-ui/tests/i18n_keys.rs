@@ -56,6 +56,7 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("render_inline_diff_box(")
             || s.ends_with("render_memory_change_row(")
             || s.ends_with("process_elapsed(")
+            || s.ends_with("changes_empty(")
             || s.ends_with("error_card(")
             || s.ends_with("error_inline_note(")
     };

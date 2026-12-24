@@ -1,6 +1,10 @@
 use super::app::{AppView, CachedGitDiff, CachedToolDiff};
 use super::empty::empty_state;
 use super::i18n::t;
+#[cfg(not(target_family = "wasm"))]
+use super::i18n::t_args;
+#[cfg(not(target_family = "wasm"))]
+use super::live::UiCmd;
 use super::tabs::{SessionTabs, TabKind, preview_language};
 use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
@@ -269,13 +273,35 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open a file from the tree with the system's default application (desktop only).
-    pub(super) fn open_external(&self, rel_path: &str, cx: &mut Context<Self>) {
-        if self.file_tree.remote {
-            return;
-        }
-        if let Some(root) = self.file_tree.root() {
-            cx.open_with_system(&root.join(rel_path));
+    /// Open a file from the tree with the system's default application.
+    /// Local trees open in place; remote trees download the bytes first and
+    /// open the local copy (see the `FileDownloaded` update in `app.rs`).
+    pub(super) fn open_external(&self, rel_path: &str, _cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        let _ = rel_path;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let cx = _cx;
+            if self.file_tree.remote {
+                if let Some(session) = self.current.clone() {
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::DownloadFile { session, path: rel_path.to_owned() });
+                }
+                return;
+            }
+            if let Some(root) = self.file_tree.root() {
+                let path = root.join(rel_path);
+                if path.exists() {
+                    cx.open_with_system(&path);
+                } else if let Some(handle) = cx.active_window() {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        super::error_ui::push_error(
+                            t_args("files-open-missing", &[("path", rel_path.into())]),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            }
         }
     }
 

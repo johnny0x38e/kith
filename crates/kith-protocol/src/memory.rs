@@ -1,7 +1,7 @@
 //! Memory vocabulary.
 //! Storage and retrieval belong to the memory plugin.
 
-use crate::ids::{ProjectId, SessionId};
+use crate::ids::{EntryId, ProjectId, SessionId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +75,9 @@ pub struct MemoryProposal {
     pub id: String,
     pub session_id: SessionId,
     pub reason: MemoryProposalReason,
+    /// Last visible conversation entry when the proposal was raised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_entry: Option<EntryId>,
     pub changes: Vec<MemoryChange>,
 }
 

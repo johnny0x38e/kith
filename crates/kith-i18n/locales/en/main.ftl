@@ -37,8 +37,16 @@ chat-diff-unavailable = Diff unavailable
 chat-jump-latest = Jump to latest
 settings-busy-mode = Sending while a turn is running
 settings-busy-mode-hint = Steer at the next step, queue for the next turn, or interrupt to send now.
-settings-notifications = Completion notifications
-settings-notifications-hint = Send a system notification when a turn finishes or needs approval.
+settings-notifications-heading = Desktop notifications
+settings-notifications = Turn-finish notifications
+settings-notifications-hint = Choose when to be reminded after a turn finishes.
+settings-notifications-never = Never
+settings-notifications-unfocused = Only when unfocused
+settings-notifications-always = Always
+settings-notification-approval = Approval notifications
+settings-notification-approval-hint = Show a reminder when a conversation needs your approval.
+settings-notification-question = Question notifications
+settings-notification-question-hint = Show a reminder when a conversation asks you a question.
 settings-web-search = Web search
 settings-web-search-key = Tavily API key
 settings-web-search-keep-key = Leave blank to keep the current key
@@ -47,10 +55,12 @@ settings-web-search-saved = Search API key saved.
 settings-web-search-cleared = Search API key cleared.
 notification-approval = Approval needed: { $summary }
 notification-approval-fallback = Approval needed
+notification-attention = User input needed
 notification-turn-finished = Turn finished
 notification-turn-error = Turn error
 notification-turn-stopped = Turn stopped
 notification-turn-ended = Turn ended
+notification-service-unavailable = This notification belongs to a service that is no longer available.
 queue-steer = Steer
 queue-follow = Queue
 queue-now = Send now
@@ -271,6 +281,8 @@ settings-rules = Saved permission rules
 settings-rules-empty = No saved rules
 settings-rule-add = Add rule
 settings-rule-edit = Edit
+settings-rule-edit-title = Edit permission rule
+settings-rule-delete-title = Delete this permission rule?
 settings-rule-save = Save
 settings-rule-cancel = Cancel
 settings-rule-deny = Deny
@@ -430,6 +442,14 @@ files-no-cwd = This session has no working directory
 files-empty = Directory is empty
 files-truncated = Some directories were truncated to the first 1000 entries
 files-show-hidden = Show hidden
+files-show-ignored = Show ignored files
+files-filter = Display filters
+files-search-placeholder = Search files…
+files-searching = Searching…
+files-search-none = No matching files
+drawer-changes-search-placeholder = Search changed files…
+drawer-changes-search-none = No matching changed files
+files-open-missing = File not found: { $path }
 files-loading-folders = Loading folders…
 files-no-subfolders = No subfolders
 files-only-hidden-subfolders = Only hidden folders
@@ -621,12 +641,12 @@ settings-tab-server = Services
 server-this-mac = This Mac
 server-this-pc = This PC
 server-alert-approval = { $service } · { $count ->
-    [one] 1 waiting for approval
-   *[other] { $count } waiting for approval
+    [one] 1 session needs attention
+   *[other] { $count } sessions need attention
 }
 server-alert-approval-detail = { $count ->
-    [one] 1 waiting for approval
-   *[other] { $count } waiting for approval
+    [one] 1 session needs attention
+   *[other] { $count } sessions need attention
 }
 server-alert-link = { $service } · Connection failed
 server-alert-link-detail = Connection failed
@@ -670,7 +690,7 @@ server-this-device = This Device
 server-allow-others = Let other devices connect to me
 server-allow-others-hint = When on, other devices can use a device token to reach sessions on this device. SSH tunnels and reverse proxies are not controlled by this switch.
 server-other-computers = Services on other devices
-server-other-computers-hint = Desktop can stay connected to these services. Use the service menu at the bottom of the sidebar to change which one is shown.
+server-other-computers-hint = Desktop can stay connected to multiple services. Get notified about completed turns, approval requests, questions, and proposed memory changes from any connected service. Use the menu at the bottom of the sidebar to switch services, or select a pending alert to open its session.
 server-other-empty = No other devices
 server-remote-access = Allow LAN and direct access
 server-remote-access-hint = When on, other devices can reach Kith on this device at the addresses below. SSH tunnels and reverse proxies are not controlled by this switch.
@@ -710,6 +730,8 @@ settings-mcp-unavailable = Server unavailable
 settings-mcp-global-in-project = Global servers
 settings-mcp-project-heading = Project servers
 settings-mcp-add = Add server
+settings-mcp-edit = Edit server
+settings-mcp-delete-title = Delete this MCP server?
 settings-mcp-delete = Delete
 settings-mcp-confirm-delete = Confirm delete
 settings-mcp-name = Server name
@@ -785,6 +807,9 @@ settings-memory-empty = No memories
 settings-memory-on = On
 settings-memory-off = Off
 settings-memory-delete = Delete
+settings-memory-edit-title = Edit memory
+settings-memory-delete-title = Delete this memory?
+settings-memory-content-required = Enter the memory content.
 settings-project-empty = No projects
 settings-project-summary = Sandbox: { $sandbox } · Memory: { $memory }
 settings-skills = Skills

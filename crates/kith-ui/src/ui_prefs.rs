@@ -19,6 +19,17 @@ pub(super) enum ConversationDetail {
     Detailed,
 }
 
+/// When to post a system notification for a finished turn (ChatGPT-style).
+/// The window being active counts as focused, regardless of which session is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TurnFinishNotify {
+    Never,
+    #[default]
+    UnfocusedOnly,
+    Always,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct UiPrefs {
@@ -32,8 +43,13 @@ pub(super) struct UiPrefs {
     pub(super) conversation_width: ConversationWidth,
     /// How a message sent while a turn is running is delivered (`steer` / `follow_up` / `send_now`).
     pub(super) busy_mode: BusyMode,
-    /// Desktop system notifications when a turn finishes or needs approval. Default on.
-    pub(super) notifications: bool,
+    /// Completion (turn-finished) notification timing. Default: unfocused only.
+    /// Legacy `notifications: false` maps to `Never` on load (see `parse`).
+    pub(super) turn_finish_notify: TurnFinishNotify,
+    /// Notify when a session needs approval. Default on.
+    pub(super) notify_approval: bool,
+    /// Notify when a session asks a question or needs input. Default on.
+    pub(super) notify_question: bool,
     pub(super) display: DisplayPrefs,
 }
 
@@ -48,7 +64,9 @@ impl Default for UiPrefs {
             conversation_detail: ConversationDetail::default(),
             conversation_width: ConversationWidth::default(),
             busy_mode: BusyMode::default(),
-            notifications: true,
+            turn_finish_notify: TurnFinishNotify::default(),
+            notify_approval: true,
+            notify_question: true,
             display: DisplayPrefs::default(),
         }
     }
@@ -56,7 +74,19 @@ impl Default for UiPrefs {
 
 impl UiPrefs {
     fn parse(text: &str) -> Self {
+        // Legacy stores carried a single `notifications: bool`, where `false`
+        // meant "never notify". Map it onto the completion timing and re-enable
+        // the approval/question switches; `true` keeps the defaults.
+        let legacy_off = serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .as_ref()
+            .and_then(|value| value.get("notifications"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(false);
         let mut prefs: Self = serde_json::from_str(text).unwrap_or_default();
+        if legacy_off {
+            prefs.turn_finish_notify = TurnFinishNotify::Never;
+        }
         prefs.locale = prefs.locale.as_deref().and_then(kith_protocol::locale::normalize_locale).map(str::to_owned);
         let defaults = DisplayPrefs::default();
         if !DisplayPrefs::UI_RANGE.contains(&prefs.display.ui_font_size) {
@@ -169,6 +199,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_notifications_flag_migrates_to_turn_finish_timing() {
+        let off = UiPrefs::parse(r#"{"notifications":false}"#);
+        assert_eq!(off.turn_finish_notify, TurnFinishNotify::Never);
+        assert!(off.notify_approval);
+        assert!(off.notify_question);
+
+        let on = UiPrefs::parse(r#"{"notifications":true}"#);
+        assert_eq!(on.turn_finish_notify, TurnFinishNotify::UnfocusedOnly);
+
+        let absent = UiPrefs::parse(r#"{}"#);
+        assert_eq!(absent.turn_finish_notify, TurnFinishNotify::UnfocusedOnly);
+    }
+
+    #[test]
     fn prefs_round_trip_and_invalid_values_are_normalized() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui.json");
@@ -177,7 +221,9 @@ mod tests {
             color_mode: ColorMode::Dark,
             accent_color: AccentColor::Sage,
             busy_mode: BusyMode::FollowUp,
-            notifications: false,
+            turn_finish_notify: TurnFinishNotify::Never,
+            notify_approval: false,
+            notify_question: false,
             display: DisplayPrefs { ui_font_size: 18, ..DisplayPrefs::default() },
             ..UiPrefs::default()
         };

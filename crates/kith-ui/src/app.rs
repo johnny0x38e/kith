@@ -11,7 +11,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState, Transition, transition};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, WindowExt as _, v_flex};
@@ -57,6 +57,15 @@ pub(super) enum CachedGitDiff {
     Empty,
     Unavailable,
 }
+
+/// One server file-search response shown in the drawer Files tab.
+#[derive(Clone, Debug)]
+pub(super) struct FileSearchOutcome {
+    pub entries: Vec<kith_protocol::files::FileEntry>,
+}
+
+/// Debounce for drawer file search keystrokes before they hit the server.
+pub(super) const FILE_SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 const SESSION_CACHE_CAPACITY: usize = 8;
 const SESSION_CACHE_TTL_MS: f64 = 600_000.;
@@ -232,6 +241,9 @@ pub struct AppView {
     /// Session status before a manual compact, restored when that compact ends.
     compact_restore: HashMap<SessionId, String>,
     pub(super) has_project: bool,
+    /// Session the drawer searches were last cleared for; rendering clears
+    /// stale search text when the active session no longer matches.
+    pub(super) drawer_search_session: Option<SessionId>,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
     pub(super) turn_files: Option<Result<Vec<kith_protocol::files::TurnFileResult>, String>>,
     /// Turns whose result card is showing every changed file, not just the first five.
@@ -240,6 +252,16 @@ pub struct AppView {
     /// Separate unified-mode diff states for inline expansion in turn summary cards.
     pub(super) turn_inline_diffs: HashMap<(u32, String), CachedGitDiff>,
     pub(super) turn_baseline: bool,
+    /// Drawer file search: the bottom-bar input, its in-flight query id, and
+    /// the last server result. `Some(query)` means the flat result list is
+    /// showing instead of the lazy tree.
+    pub(super) file_search: Entity<InputState>,
+    pub(super) file_search_query: Option<String>,
+    pub(super) file_search_seq: u64,
+    pub(super) file_search_results: Option<Result<FileSearchOutcome, String>>,
+    /// Drawer changes search: filters the already-loaded git/turn lists by
+    /// path substring. Purely client-side, no request.
+    pub(super) changes_search: Entity<InputState>,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
     pub(super) session_artifacts: Vec<kith_protocol::artifact::Artifact>,
     pub(super) project_artifacts: Vec<kith_protocol::artifact::Artifact>,
@@ -347,6 +369,19 @@ impl AppView {
             InputEvent::Focus | InputEvent::Blur => this.sync_composer_placeholder(window, cx),
             _ => {}
         });
+        let file_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("files-search-placeholder")));
+        let file_search_sub = cx.subscribe_in(&file_search, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.on_file_search_edited(window, cx);
+            }
+        });
+        let changes_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("drawer-changes-search-placeholder")));
+        let changes_search_sub = cx.subscribe_in(&changes_search, window, |_this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         if first {
             if !cx.has_global::<ShortcutTarget>() {
                 App::on_action(cx, |_: &super::palette::OpenPalette, cx| {
@@ -357,6 +392,8 @@ impl AppView {
                 });
             }
             let view = cx.weak_entity();
+            #[cfg(feature = "gpui")]
+            super::notifications::register_click_handler(view.clone(), window.window_handle(), cx);
             cx.set_global(ShortcutTarget { handle: window.window_handle(), view });
         }
         let theme_env = super::theme_env_override();
@@ -387,7 +424,7 @@ impl AppView {
                 }
             });
         });
-        let subscriptions = vec![enter, theme_sub];
+        let subscriptions = vec![enter, file_search_sub, changes_search_sub, theme_sub];
         #[cfg(feature = "gpui")]
         let subscriptions = {
             let mut subscriptions = subscriptions;
@@ -548,12 +585,18 @@ impl AppView {
             server_title_generating: HashSet::new(),
             compact_restore: HashMap::new(),
             has_project: false,
+            drawer_search_session: None,
             git_status: None,
             turn_files: None,
             turn_files_expanded: HashSet::new(),
             turn_diffs: HashMap::new(),
             turn_inline_diffs: HashMap::new(),
             turn_baseline: false,
+            file_search,
+            file_search_query: None,
+            file_search_seq: 0,
+            file_search_results: None,
+            changes_search,
             git_diffs: HashMap::new(),
             session_artifacts: Vec::new(),
             project_artifacts: Vec::new(),
@@ -608,8 +651,11 @@ impl AppView {
         };
         explicit
             .filter(|spec| spec.contains('/'))
-            .or_else(|| self.providers.default.clone().filter(|spec| spec.contains('/')))
+            // The settings-page default model wins over the providers.toml
+            // default; the server resolves new sessions the same way
+            // (`config.model.default` else registry default).
             .or_else(|| self.config.model.default.clone().filter(|spec| spec.contains('/')))
+            .or_else(|| self.providers.default.clone().filter(|spec| spec.contains('/')))
             .or_else(|| {
                 let ready = |option: &&kith_protocol::provider::ProviderOption| {
                     option.has_key || !option.require_api_key || option.plan_account.is_some()
@@ -638,11 +684,6 @@ impl AppView {
         }
         self.draft_project = project;
         cx.notify();
-    }
-
-    #[cfg(feature = "gpui")]
-    pub(super) fn session_status(&self, id: &SessionId) -> Option<&str> {
-        self.sessions.iter().find(|session| &session.id == id).map(|session| session.status.as_str())
     }
 
     pub(super) fn apply_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
@@ -994,6 +1035,93 @@ impl AppView {
         }
     }
 
+    /// Drawer file search input changed. Empty input returns to the tree;
+    /// otherwise bump the sequence (invalidating older replies) and let the
+    /// debounce task send the newest query. Only the latest sequence ever
+    /// reaches the server, so a burst of keystrokes costs one request.
+    pub(super) fn on_file_search_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.file_search.read(cx).value().trim().to_owned();
+        self.file_search_seq += 1;
+        let seq = self.file_search_seq;
+        if query.is_empty() {
+            self.file_search_query = None;
+            self.file_search_results = None;
+            cx.notify();
+            return;
+        }
+        self.file_search_query = Some(query.clone());
+        let session = self.current.clone();
+        let show_hidden = self.file_tree.show_hidden();
+        let include_ignored = self.file_tree.include_ignored();
+        let cmd_tx = self.cmd_tx.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FILE_SEARCH_DEBOUNCE).await;
+            let _ = this.update_in(cx, |this, _, _| {
+                if this.file_search_seq != seq || this.file_search_query.as_deref() != Some(query.as_str()) {
+                    return;
+                }
+                if let Some(session) = session.clone() {
+                    let _ = cmd_tx.unbounded_send(UiCmd::SearchFiles {
+                        session,
+                        query: query.clone(),
+                        show_hidden,
+                        include_ignored,
+                        seq,
+                    });
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Re-run the active file search after visibility toggles change, so the
+    /// result list always matches the toggles shown in the bottom bar.
+    pub(super) fn refresh_file_search(&mut self) {
+        let Some(query) = self.file_search_query.clone() else { return };
+        let Some(session) = self.current.clone() else { return };
+        self.file_search_seq += 1;
+        let seq = self.file_search_seq;
+        let _ = self.cmd_tx.unbounded_send(UiCmd::SearchFiles {
+            session,
+            query,
+            show_hidden: self.file_tree.show_hidden(),
+            include_ignored: self.file_tree.include_ignored(),
+            seq,
+        });
+    }
+
+    /// Clear both drawer search boxes (session switch). The file-search
+    /// sequence bump in `reset_transcript` already discards in-flight replies.
+    pub(super) fn clear_drawer_searches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_search_query = None;
+        self.file_search_results = None;
+        self.file_search.update(cx, |state, cx| state.set_value("", window, cx));
+        self.changes_search.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
+    /// Reveal a file-search directory hit in the tree: clear the search,
+    /// expand every ancestor, and load anything not yet fetched.
+    pub(super) fn reveal_search_dir(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_drawer_searches(window, cx);
+        let mut parts: Vec<&str> = rel_path.split('/').collect();
+        parts.pop();
+        let mut prefix = String::new();
+        for part in parts {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if !self.file_tree.is_expanded(&prefix) {
+                self.file_tree.toggle_dir(&prefix);
+            }
+            if self.file_tree.needs_load(&prefix) {
+                self.load_tree(&prefix);
+            }
+        }
+        cx.notify();
+    }
+
     fn set_file_tree_cwd(&mut self, cwd: Option<&str>) {
         let root = cwd.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
         #[cfg(feature = "gpui")]
@@ -1246,6 +1374,9 @@ impl AppView {
         self.turn_diffs.clear();
         self.turn_inline_diffs.clear();
         self.turn_baseline = false;
+        self.file_search_seq += 1;
+        self.file_search_query = None;
+        self.file_search_results = None;
         self.git_diffs.clear();
         self.git_pending = false;
         self.transcript = Transcript::default();
@@ -1658,6 +1789,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let shown = live::service_key(&self.server);
+        if let UiUpdate::SummaryChange { session, kind, stop_reason } = &update {
+            self.notify_summary_change(&service, session, *kind, *stop_reason, window, cx);
+            return;
+        }
         if service == shown {
             match &update {
                 UiUpdate::SummaryAvailable(available) => {
@@ -1694,7 +1829,9 @@ impl AppView {
         if let UiUpdate::Sessions(sessions) = &update {
             let sessions: Vec<_> = sessions.iter().filter(|session| session.archived_at.is_none()).cloned().collect();
             #[cfg(feature = "gpui")]
-            self.notify_service_status_changes(&service, &sessions, window, cx);
+            if !self.service_views.get(&service).is_some_and(|view| view.summary) {
+                self.notify_service_status_changes(&service, &sessions, window, cx);
+            }
         }
         let entry = self.service_views.entry(service.clone()).or_default();
         match update {
@@ -1749,6 +1886,7 @@ impl AppView {
                 | UiUpdate::PasswordAction(_)
                 | UiUpdate::WebSearchSettings(_)
                 | UiUpdate::McpDocument { .. }
+                | UiUpdate::McpSaved { .. }
                 | UiUpdate::Version(_)
                 | UiUpdate::CompactStarted(_)
                 | UiUpdate::CompactFinished { .. }
@@ -1780,6 +1918,14 @@ impl AppView {
             UiUpdate::Browsed(req, tool, result) => {
                 self.receive_files(req, tool, result, window, cx);
                 cx.notify();
+                return;
+            }
+            UiUpdate::FileSearchResults { seq, result } => {
+                // Stale replies (older keystrokes, previous session) are dropped.
+                if seq == self.file_search_seq && self.file_search_query.is_some() {
+                    self.file_search_results = Some(result);
+                    cx.notify();
+                }
                 return;
             }
             UiUpdate::ApprovalResult { id, result } => match result {
@@ -1982,6 +2128,38 @@ impl AppView {
                 cx.notify();
                 return;
             }
+            UiUpdate::FileDownloaded { path, result } => {
+                match result {
+                    Ok((file_name, bytes)) => {
+                        #[cfg(not(target_family = "wasm"))]
+                        {
+                            let dir = std::env::temp_dir().join("kith-downloads");
+                            let _ = std::fs::create_dir_all(&dir);
+                            let target = dir.join(&file_name);
+                            if std::fs::write(&target, &bytes).is_ok() {
+                                cx.open_with_system(&target);
+                            } else {
+                                super::error_ui::push_error(
+                                    t_args("files-open-missing", &[("path", path.into())]),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                        #[cfg(target_family = "wasm")]
+                        {
+                            let _ = file_name;
+                            let _ = bytes;
+                            let _ = &path;
+                        }
+                    }
+                    Err(err) => {
+                        super::error_ui::push_error(err, window, cx);
+                    }
+                }
+                cx.notify();
+                return;
+            }
             UiUpdate::GitDiff { session, path, staged, diff } => {
                 if self.current.as_ref() != Some(&session) {
                     return;
@@ -2092,6 +2270,17 @@ impl AppView {
                     page.mcp.apply(result);
                 }
             }
+            UiUpdate::McpSaved { project, result } => {
+                if let Err(error) = &result {
+                    error_ui::push_error(error.clone(), window, cx);
+                }
+                if let Some(page) = &mut self.settings
+                    && page.mcp.project == project
+                    && page.mcp.finish_save(result)
+                {
+                    self.close_settings_editor(super::settings::dialogs::SettingsEditor::Mcp, window, cx);
+                }
+            }
             UiUpdate::Projects(projects) => {
                 self.projects = projects;
                 if let Some(selected) = self.draft_project.as_ref().map(|p| p.id.clone()) {
@@ -2112,8 +2301,11 @@ impl AppView {
             UiUpdate::Rules(rules) => self.rules = rules,
             UiUpdate::RuleSaved(result) => match result {
                 Ok(()) => {
-                    if let Some(page) = &mut self.settings {
+                    if let Some(page) = &mut self.settings
+                        && page.rule_editor.as_ref().is_some_and(|editor| editor.saving)
+                    {
                         page.rule_editor = None;
+                        self.close_settings_editor(super::settings::dialogs::SettingsEditor::Rule, window, cx);
                     }
                 }
                 Err(message) => {
@@ -2125,25 +2317,24 @@ impl AppView {
                     error_ui::push_error(message, window, cx);
                 }
             },
-            UiUpdate::LoginLink(origin, result) => {
+            UiUpdate::LoginLink(request, result) => {
                 if let Some(page) = &mut self.settings
-                    && page.login_link_pending
-                    && page.login_link_origin.as_deref() == Some(origin.as_str())
+                    && page.login_link_pending == Some(request)
                 {
-                    page.login_link_pending = false;
+                    page.login_link_pending = None;
                     match result {
                         Ok(link) => {
                             let expires_in = link.expires_in_seconds;
                             let expiring = link.clone();
-                            cx.spawn(async move |this, cx| {
+                            cx.spawn_in(window, async move |this, cx| {
                                 cx.background_executor().timer(std::time::Duration::from_secs(expires_in)).await;
-                                let _ = this.update(cx, |view, cx| {
-                                    if let Some(page) = &mut view.settings
-                                        && page.login_link.as_ref() == Some(&expiring)
+                                let _ = this.update_in(cx, |view, window, cx| {
+                                    if view
+                                        .settings
+                                        .as_ref()
+                                        .is_some_and(|page| page.login_link.as_ref() == Some(&expiring))
                                     {
-                                        page.login_link = None;
-                                        page.login_link_origin = None;
-                                        cx.notify();
+                                        view.clear_login_link(window, cx);
                                     }
                                 });
                             })
@@ -2151,8 +2342,7 @@ impl AppView {
                             page.login_link = Some(link);
                         }
                         Err(message) => {
-                            page.login_link = None;
-                            page.login_link_origin = None;
+                            self.clear_login_link(window, cx);
                             error_ui::push_error(message, window, cx);
                         }
                     }
@@ -2186,7 +2376,7 @@ impl AppView {
             UiUpdate::DevicesForbidden => {
                 self.devices_forbidden = true;
                 self.devices.clear();
-                self.clear_login_link();
+                self.clear_login_link(window, cx);
                 self.owner_password_enabled = None;
                 if let Some(page) = &mut self.settings {
                     page.device_result = None;
@@ -2273,6 +2463,7 @@ impl AppView {
                     if let Some(id) = pending
                         && let Some(option) = self.providers.providers.iter().find(|p| p.id == id).cloned()
                     {
+                        self.close_settings_editor(super::settings::dialogs::SettingsEditor::Provider, window, cx);
                         let should_refresh = option.supports_discovery && option.has_key;
                         if let Some(page) = &mut self.settings {
                             page.models.open_provider_detail(&option, window, cx);
@@ -2360,6 +2551,10 @@ impl AppView {
                     && !memories.iter().any(|memory| &memory.id == id)
                 {
                     self.editing_memory = None;
+                    if let Some(page) = &mut self.settings {
+                        page.memory_saving = false;
+                    }
+                    self.close_settings_editor(super::settings::dialogs::SettingsEditor::Memory, window, cx);
                 }
                 self.listed_memories = memories;
             }
@@ -2389,12 +2584,21 @@ impl AppView {
                     self.daemon_os = os;
                 }
             }
-            UiUpdate::MemoryAction(result) => match result {
-                Ok(()) => {
-                    self.editing_memory = None;
+            UiUpdate::MemoryAction(id, result) => {
+                if self.editing_memory.as_ref() == Some(&id)
+                    && let Some(page) = &mut self.settings
+                    && page.memory_saving
+                {
+                    page.memory_saving = false;
+                    if result.is_ok() {
+                        self.editing_memory = None;
+                        self.close_settings_editor(super::settings::dialogs::SettingsEditor::Memory, window, cx);
+                    }
                 }
-                Err(message) => error_ui::push_error(message, window, cx),
-            },
+                if let Err(message) = result {
+                    error_ui::push_error(message, window, cx);
+                }
+            }
             UiUpdate::ProviderTest(result) => {
                 if let Some(page) = &mut self.settings {
                     page.models.clear_status();
@@ -2455,7 +2659,9 @@ impl AppView {
                 self.initialized = true;
                 let rows: Vec<_> = rows.into_iter().filter(|session| session.archived_at.is_none()).collect();
                 #[cfg(feature = "gpui")]
-                self.notify_status_changes(&rows, window, cx);
+                if !self.service_views.get(&live::service_key(&self.server)).is_some_and(|view| view.summary) {
+                    self.notify_status_changes(&rows, window, cx);
+                }
                 self.sessions = rows;
                 self.server_title_generating = self
                     .sessions
@@ -2490,6 +2696,9 @@ impl AppView {
                     row.cwd.clone_from(&snap.cwd);
                     row.permission_mode = snap.permission_mode;
                     row.status.clone_from(&snap.status);
+                    row.pending_attention = !snap.pending_permissions.is_empty()
+                        || !snap.pending_questions.is_empty()
+                        || !snap.pending_memory_proposals.is_empty();
                 }
                 self.set_server_title_generating(&snap.id, snap.title_generating);
                 self.current_usage = snap.usage.clone();
@@ -2688,7 +2897,7 @@ impl AppView {
                 }
             }
             #[cfg(feature = "gpui")]
-            UiUpdate::SummaryAvailable(_) | UiUpdate::FromService(_, _) => {}
+            UiUpdate::SummaryAvailable(_) | UiUpdate::SummaryChange { .. } | UiUpdate::FromService(_, _) => {}
             #[cfg(not(feature = "gpui"))]
             UiUpdate::Services(services) => {
                 self.web_local_session = true;
@@ -2943,21 +3152,6 @@ impl Render for AppView {
                     ),
             ),
         );
-        #[cfg(feature = "gpui")]
-        if !self.sidebar_open {
-            let alerts = self.other_service_alerts();
-            if !alerts.is_empty() {
-                let theme = cx.theme().clone();
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(tokens::SPACE_2))
-                        .bottom(px(tokens::SPACE_2))
-                        .w(px(tokens::SIDEBAR_MIN_WIDTH))
-                        .child(self.render_service_alert_card(&alerts, &theme, cx)),
-                );
-            }
-        }
         #[cfg(target_family = "wasm")]
         {
             root = root.child(web_ime_anchor());

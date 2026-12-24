@@ -98,6 +98,13 @@ impl PromptCard {
             _ => None,
         }
     }
+
+    pub(super) fn memory_proposal(&self) -> Option<&kith_protocol::memory::MemoryProposal> {
+        match self {
+            Self::Memory(proposal) | Self::Resolved(PromptRecord::Memory { proposal, .. }) => Some(proposal),
+            _ => None,
+        }
+    }
 }
 
 /// Fluent key for an answered card, plus the text it quotes (deny reason or answer).
@@ -180,9 +187,8 @@ pub(super) fn pending_hint_visible(pending: usize, offset_y: f32, max_y: f32) ->
 /// Tool name whose calls raise a question card.
 const ASK_TOOL: &str = "ask_user";
 
-/// For each card, the message and content block containing its tool call. Questions match the
-/// n-th `ask_user` call in order. Memory proposals have no tool-call anchor. They appear at the
-/// end of the conversation along with unmatched pending cards.
+/// For each tool-related card, the message and content block containing its tool call.
+/// Questions match the n-th `ask_user` call in order.
 pub(super) fn prompt_anchors(
     messages: &[Message],
     prompts: &[PromptCard],
@@ -246,6 +252,17 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
+    fn last_visible_entry(&self) -> Option<kith_protocol::ids::EntryId> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.kind == "assistant"
+                    || (entry.kind == "user" && (!entry.text.is_empty() || entry.preview == "[image]"))
+            })
+            .map(|entry| entry.id.clone())
+    }
+
     pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
         self.messages = snap.messages.clone();
         self.history_cursor.clone_from(&snap.history_cursor);
@@ -261,7 +278,13 @@ impl Transcript {
         self.prompts = snap.resolved_prompts.iter().cloned().map(PromptCard::Resolved).collect();
         self.prompts.extend(snap.pending_permissions.iter().cloned().map(PromptCard::Permission));
         self.prompts.extend(snap.pending_questions.iter().cloned().map(PromptCard::Question));
-        self.prompts.extend(snap.pending_memory_proposals.iter().cloned().map(PromptCard::Memory));
+        let last_visible_entry = self.last_visible_entry();
+        self.prompts.extend(snap.pending_memory_proposals.iter().cloned().map(|mut proposal| {
+            if proposal.after_entry.is_none() {
+                proposal.after_entry.clone_from(&last_visible_entry);
+            }
+            PromptCard::Memory(proposal)
+        }));
         self.draft.clear();
         self.thinking.clear();
         self.tools.clear();
@@ -389,7 +412,11 @@ impl Transcript {
                 if !self.pending_memory_proposals.iter().any(|item| item.id == proposal.id) {
                     self.pending_memory_proposals.push(proposal.clone());
                 }
-                let card = PromptCard::Memory(proposal.clone());
+                let mut proposal = proposal.clone();
+                if proposal.after_entry.is_none() {
+                    proposal.after_entry = self.last_visible_entry();
+                }
+                let card = PromptCard::Memory(proposal);
                 if !self.prompts.iter().any(|item| item.key() == card.key()) {
                     self.prompts.push(card);
                 }

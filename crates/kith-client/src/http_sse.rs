@@ -1431,7 +1431,11 @@ fn decode_summary(frame: crate::sse::SseFrame) -> Option<Result<crate::ServiceSu
         ),
         Some("change") => Some(
             serde_json::from_str::<SummaryChangeWire>(&frame.data)
-                .map(|change| crate::ServiceSummaryEvent::Change { session_id: change.session_id, kind: change.kind })
+                .map(|change| crate::ServiceSummaryEvent::Change {
+                    session_id: change.session_id,
+                    kind: change.kind,
+                    stop_reason: change.stop_reason,
+                })
                 .map_err(|e| ClientError::Server(e.to_string())),
         ),
         Some("resync") => Some(Ok(crate::ServiceSummaryEvent::Resync)),
@@ -1443,6 +1447,8 @@ fn decode_summary(frame: crate::sse::SseFrame) -> Option<Result<crate::ServiceSu
 struct SummaryChangeWire {
     session_id: kith_protocol::ids::SessionId,
     kind: crate::SummaryChangeKind,
+    #[serde(default)]
+    stop_reason: Option<kith_protocol::event::StopReason>,
 }
 
 #[derive(serde::Deserialize)]

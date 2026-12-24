@@ -109,9 +109,15 @@ pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
 pub const DRAWER_SUBHEADER_HEIGHT: f32 = 34.;
-pub const DRAWER_FOOTER_HEIGHT: f32 = 48.;
+pub const DRAWER_FOOTER_HEIGHT: f32 = 50.;
+/// All controls in the drawer footer (dropdown trigger, filter button, search
+/// input) share one height so they align on the same baseline.
+pub const DRAWER_FOOTER_CONTROL_HEIGHT: f32 = SETTINGS_CHOICE_HEIGHT;
 pub const DRAWER_ROOT_LABEL_MAX_WIDTH: f32 = 120.;
 pub const DRAWER_FILE_ROW_HEIGHT: f32 = 26.;
+/// File-name budget in a flat search row: long names truncate here so the
+/// parent-directory caption after them always stays visible.
+pub const DRAWER_SEARCH_NAME_MAX_WIDTH: f32 = 160.;
 pub const GIT_STATUS_WIDTH: f32 = 16.;
 
 pub const COMPOSER_RADIUS: f32 = 20.;
@@ -164,11 +170,12 @@ pub const MOBILE_COMPOSER_TRIGGER_HEIGHT: f32 = 38.;
 pub const MOBILE_SMALL_BUTTON: f32 = 36.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
-pub const DIALOG_WIDTH: f32 = 480.;
-/// Space between a dialog title and the content under it.
-pub const DIALOG_TITLE_GAP: f32 = 12.;
-pub const PALETTE_WIDTH: f32 = 720.;
-pub const SESSION_DETAIL_WIDTH: f32 = 640.;
+pub const DIALOG_WIDTH: f32 = 600.;
+pub const DIALOG_PADDING_X: f32 = 24.;
+pub const DIALOG_PADDING_Y: f32 = 16.;
+pub const DIALOG_FORM_MAX_HEIGHT: f32 = 560.;
+/// Space between the dialog content and its title or actions.
+pub const DIALOG_SECTION_GAP: f32 = 20.;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 /// Vertical padding shared by standard and two-line settings rows.
 pub const SETTINGS_ROW_PAD_Y: f32 = 12.;
@@ -186,6 +193,7 @@ pub const DIALOG_ACTION_HEIGHT: f32 = SETTINGS_CONTROL_HEIGHT;
 pub const SETTINGS_CHOICE_HEIGHT: f32 = 28.;
 pub const SETTINGS_CHOICE_PADDING: f32 = 10.;
 pub const SETTINGS_SEGMENT_INSET: f32 = 2.;
+pub const SCROLLBAR_THUMB_INSET: f32 = SPACE_0_5;
 pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 pub const MODEL_PICKER_WIDTH: f32 = 380.;

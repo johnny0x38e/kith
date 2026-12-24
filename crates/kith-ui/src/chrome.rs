@@ -242,14 +242,18 @@ impl AppView {
                                 .child(Spinner::new().xsmall().color(theme.kit().text_muted)),
                         )
                         .child(
-                            div().min_w_0().when(compact, |title| title.max_w(px(154.))).child(
-                                ShimmerText::new(session_label(session))
-                                    .id("header-title-shimmer")
-                                    .spread(0.55)
-                                    .highlight_color(theme.foreground)
-                                    .text_color(theme.kit().text_muted)
-                                    .truncate(),
-                            ),
+                            div()
+                                .id("header-title-shimmer")
+                                .test_support()
+                                .min_w_0()
+                                .when(compact, |title| title.max_w(px(154.)))
+                                .child(
+                                    ShimmerText::new(session_label(session))
+                                        .spread(0.55)
+                                        .highlight_color(theme.foreground)
+                                        .text_color(theme.kit().text_muted)
+                                        .truncate(),
+                                ),
                         )
                         .into_any_element()
                 } else {
@@ -635,6 +639,7 @@ mod tests {
                     model: None,
                     permission_mode: Default::default(),
                     status: "idle".into(),
+                    pending_attention: false,
                     last_event_seq: 0,
                     created_at: 0,
                     updated_at: 0,

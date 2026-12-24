@@ -16,7 +16,7 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 #[tokio::test]
-async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
+async fn records_write_deliverable_artifact_serves_content_and_streams_event() {
     let repo = tempfile::tempdir().unwrap();
     std::process::Command::new("git").current_dir(repo.path()).arg("init").output().unwrap();
 
@@ -65,7 +65,8 @@ async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
     let send_resp = app.clone().oneshot(send_req).await.unwrap();
     assert_eq!(send_resp.status(), StatusCode::ACCEPTED);
 
-    // Poll until turn completes and both file and link artifacts are persisted.
+    // Poll until turn completes and the file artifact is persisted. The link
+    // in the reply is a reference, not an artifact, and is not collected.
     let mut session_artifacts = Vec::new();
     for _ in 0..80 {
         let req = Request::builder()
@@ -80,21 +81,21 @@ async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
         let list: ArtifactListResponse =
             serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         session_artifacts = list.artifacts;
-        if session_artifacts.len() >= 2 {
+        if !session_artifacts.is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 
-    assert_eq!(session_artifacts.len(), 2, "expected write + link artifacts: {session_artifacts:?}");
+    assert_eq!(session_artifacts.len(), 1, "expected only the write artifact: {session_artifacts:?}");
     let file_art = session_artifacts.iter().find(|a| a.kind == ArtifactKind::Document).unwrap();
     assert_eq!(file_art.source, ArtifactSource::Write);
     assert_eq!(file_art.target, "docs/summary.md");
     assert!(file_art.created_at > 0);
-
-    let link_art = session_artifacts.iter().find(|a| a.kind == ArtifactKind::Link).unwrap();
-    assert_eq!(link_art.source, ArtifactSource::Message);
-    assert_eq!(link_art.target, "https://example.com/kith");
+    assert!(
+        session_artifacts.iter().all(|a| a.kind != ArtifactKind::Link),
+        "links must not be collected as artifacts: {session_artifacts:?}",
+    );
 
     // Global list filtered by kind=document returns only the file artifact.
     let filter_req = Request::builder()
@@ -138,18 +139,7 @@ async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
     assert_eq!(dl_resp.status(), StatusCode::OK);
     assert!(dl_resp.headers().get("content-disposition").unwrap().to_str().unwrap().starts_with("attachment;"));
 
-    // Link artifacts cannot be fetched as binary content.
-    let link_content_req = Request::builder()
-        .method("GET")
-        .uri(format!("/v1/artifacts/{}/content", link_art.id))
-        .header("host", "127.0.0.1:9495")
-        .header("authorization", "Bearer test-token")
-        .body(Body::empty())
-        .unwrap();
-    let link_content_resp = app.clone().oneshot(link_content_req).await.unwrap();
-    assert_eq!(link_content_resp.status(), StatusCode::BAD_REQUEST);
-
-    // Live subscribers received durable `ArtifactsRecorded` events for both the write and the link.
+    // Live subscribers received a durable `ArtifactsRecorded` event for the write.
     let mut recorded = Vec::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     while tokio::time::Instant::now() < deadline {
@@ -157,7 +147,7 @@ async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
             Ok(Ok(env)) => {
                 if let AgentEvent::ArtifactsRecorded { artifacts } = env.event {
                     recorded.extend(artifacts);
-                    if recorded.len() >= 2 {
+                    if !recorded.is_empty() {
                         break;
                     }
                 }
@@ -166,5 +156,8 @@ async fn records_write_and_link_artifacts_serves_content_and_streams_event() {
         }
     }
     assert!(recorded.iter().any(|a| a.target == "docs/summary.md"), "recorded={recorded:?}");
-    assert!(recorded.iter().any(|a| a.target == "https://example.com/kith"), "recorded={recorded:?}");
+    assert!(
+        recorded.iter().all(|a| a.kind != ArtifactKind::Link),
+        "links must not be recorded as artifacts: {recorded:?}",
+    );
 }

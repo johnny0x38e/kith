@@ -4,8 +4,11 @@ use super::live::UiCmd;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::base::{InteractiveElementExt as _, ScrollBounce, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::collapsible::Collapsible;
+use gpui_kit::component::dialog::{Dialog, DialogClose};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex, v_flex,
 };
@@ -21,25 +24,80 @@ use kith_protocol::ids::{CheckpointId, SessionId};
 use std::collections::HashSet;
 use std::path::Path;
 
-/// Dialog header row that keeps the title and close icon vertically centered on one baseline.
-///
-/// The dialog body already leaves 8px under the title; this padding brings the gap to
-/// [`tokens::DIALOG_TITLE_GAP`].
-pub(super) fn dialog_header(title: SharedString) -> impl IntoElement {
-    h_flex()
+pub(super) fn titled_dialog(dialog: Dialog, title: SharedString) -> Dialog {
+    // The dialog body already leaves 8px under the title.
+    let header =
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(tokens::SPACE_2))
+            .pb(px(tokens::DIALOG_SECTION_GAP - tokens::SPACE_2))
+            .child(div().id("dialog-heading").test_support().min_w_0().truncate().text_dialog_title().child(title))
+            .child(div().id("dialog-close-button").test_support().flex_none().child(DialogClose::new().trigger(
+                |button| button.small().ghost().icon(IconName::Close).accessibility_label(t("settings-close")),
+            )));
+    dialog
+        .w(px(tokens::DIALOG_WIDTH))
+        .px(px(tokens::DIALOG_PADDING_X))
+        .py(px(tokens::DIALOG_PADDING_Y))
+        .rounded(px(tokens::CARD_RADIUS))
+        .close_button(false)
+        .title(header)
+}
+
+pub(super) fn form_dialog_content(dialog: Dialog, form: impl IntoElement + Clone + 'static) -> Dialog {
+    dialog.content(move |content, window, _| {
+        let max_height = (window.viewport_size().height * 0.7).min(px(tokens::DIALOG_FORM_MAX_HEIGHT));
+        content.min_h_0().max_h(max_height).child(form.clone())
+    })
+}
+
+#[derive(IntoElement)]
+struct DialogFormViewport {
+    body: AnyElement,
+}
+
+impl RenderOnce for DialogFormViewport {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window.use_keyed_state("dialog-form-scroll", cx, |_, _| ScrollHandle::default()).read(cx).clone();
+        let focus_gutter = px(tokens::SPACE_1);
+        let side_padding = px(tokens::DIALOG_PADDING_X);
+        let area = v_flex()
+            .id("dialog-form-scroll-area")
+            .min_h_0()
+            .flex_auto()
+            .track_scroll(&scroll)
+            .overflow_y_scroll()
+            .lock_scroll_axis()
+            .child(div().flex_none().p(focus_gutter).pr(side_padding).child(self.body));
+        let scrollbar = Scrollbar::vertical(&scroll).viewport_from_layout();
+
+        // Run the viewport up to the border and restore the form's alignment with padding inside it.
+        v_flex()
+            .id("dialog-scroll-viewport")
+            .test_support()
+            .relative()
+            .min_h_0()
+            .flex_auto()
+            .overflow_hidden()
+            .ml(-focus_gutter)
+            .mr(-side_padding)
+            .my(-focus_gutter)
+            .child(ScrollBounce::new("dialog-form-scroll-bounce", &scroll, area))
+            .child(div().absolute().inset_0().child(scrollbar))
+    }
+}
+
+pub(super) fn dialog_form(body: impl IntoElement, actions: impl IntoElement) -> AnyElement {
+    v_flex()
         .w_full()
-        .items_center()
-        .justify_between()
-        .gap(px(tokens::SPACE_2))
-        .pb(px(tokens::DIALOG_TITLE_GAP - tokens::SPACE_2))
-        .child(div().min_w_0().truncate().text_dialog_title().child(title))
-        .child(
-            Button::new("dialog-close")
-                .small()
-                .ghost()
-                .icon(IconName::Close)
-                .on_click(|_, window, cx| window.close_dialog(cx)),
-        )
+        .min_h_0()
+        .flex_auto()
+        .gap(px(tokens::DIALOG_SECTION_GAP))
+        .child(DialogFormViewport { body: body.into_any_element() })
+        .child(div().flex_none().child(actions))
+        .into_any_element()
 }
 
 /// Action button sized like Settings controls, for dialog footers and in-dialog actions.
@@ -51,10 +109,14 @@ pub(super) fn dialog_action_button(button: Button) -> Button {
         .rounded(px(tokens::CONTROL_RADIUS))
 }
 
+pub(super) fn dialog_actions() -> Div {
+    h_flex().w_full().items_center().justify_end().flex_wrap().gap(px(tokens::SPACE_2))
+}
+
 /// Extra space under an alert title. AlertDialog already leaves 4px; this brings the gap to
-/// [`tokens::DIALOG_TITLE_GAP`].
+/// [`tokens::DIALOG_SECTION_GAP`].
 pub(super) fn dialog_alert_description(text: impl Into<SharedString>) -> impl IntoElement {
-    div().pt(px(tokens::DIALOG_TITLE_GAP - tokens::SPACE_1)).child(text.into())
+    div().pt(px(tokens::DIALOG_SECTION_GAP - tokens::SPACE_1)).child(text.into())
 }
 
 /// Alert titles use the shared overlay title style instead of the kit's 16px default.
@@ -204,11 +266,7 @@ impl AppView {
             dialog
         });
         window.open_dialog(cx, move |dialog, _, cx| {
-            dialog
-                .w(px(tokens::SESSION_DETAIL_WIDTH))
-                .rounded(px(tokens::CARD_RADIUS))
-                .close_button(false)
-                .title(dialog_header(title.clone()))
+            titled_dialog(dialog, title.clone())
                 .child(div().pb(px(tokens::SPACE_3)).child(dialog_session_banner(name.clone(), cx.theme(), cx.kit())))
                 .child(content.clone())
         });
@@ -461,8 +519,9 @@ impl Render for DetailDialog {
                                 })
                         })
                         .child(
-                            h_flex()
-                                .gap_2()
+                            dialog_actions()
+                                .mt(px(tokens::DIALOG_SECTION_GAP - tokens::SPACE_2))
+                                .justify_start()
                                 .when(!has_conflicts, |row| {
                                     row.child(
                                         dialog_action_button(Button::new("confirm-checkpoint-rewind"))

@@ -1014,6 +1014,7 @@ pub(super) fn apply_palette(
     }
     Theme::change(mode, window, cx);
     soften_placeholder_color(cx);
+    apply_scrollbar_inset(cx);
 }
 
 pub(super) fn apply_sizes(prefs: kith_protocol::config::DisplayPrefs, cx: &mut App) {
@@ -1022,6 +1023,7 @@ pub(super) fn apply_sizes(prefs: kith_protocol::config::DisplayPrefs, cx: &mut A
         theme.font_size = gpui_kit::px(tokens::BASE_REM * scale);
         theme.mono_font_size = gpui_kit::px(f32::from(prefs.code_font_size) / scale);
     });
+    apply_scrollbar_inset(cx);
 }
 
 /// Register bundled fonts and install the Kith themes. Follows `gpui_kit::init`.
@@ -1064,6 +1066,8 @@ fn install_theme(cx: &mut App) {
     });
     Theme::change(mode, None, cx);
     soften_placeholder_color(cx);
+    apply_scrollbar_inset(cx);
+    cx.observe_global::<Theme>(apply_scrollbar_inset).detach();
 }
 
 /// gpui-kit paints input placeholders with `muted.foreground`. Keep that token for secondary
@@ -1074,6 +1078,20 @@ fn soften_placeholder_color(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.muted_foreground = muted.opacity(FAINT_OPACITY);
     });
+}
+
+/// Keep every scrollbar thumb 2px from its container edge across resting, hover, and active states.
+fn apply_scrollbar_inset(cx: &mut App) {
+    let inset = gpui_kit::px(tokens::SCROLLBAR_THUMB_INSET);
+    let base = gpui_kit::base::Theme::global_mut(cx);
+    let styles = base
+        .scrollbar
+        .styles()
+        .clone()
+        .thumb(|style| style.inset(inset))
+        .thumb_hover(|style| style.inset(inset))
+        .thumb_active(|style| style.inset(inset));
+    base.scrollbar = base.scrollbar.clone().with_styles(styles);
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
@@ -1388,5 +1406,96 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[gpui::test]
+    fn scrollbars_use_two_pixel_edge_inset_across_theme_updates(cx: &mut TestAppContext) {
+        use gpui_kit::base::{Scrollbar, ScrollbarHandle, ScrollbarMode};
+        use gpui_kit::{
+            Background, Bounds, Context, IntoElement, ParentElement as _, Pixels, Point, Render, Size, Styled as _,
+            div, point, px, size,
+        };
+
+        #[derive(Clone)]
+        struct TestScrollHandle;
+
+        impl ScrollbarHandle for TestScrollHandle {
+            fn viewport_bounds(&self) -> Bounds<Pixels> {
+                Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))
+            }
+
+            fn offset(&self) -> Point<Pixels> {
+                Point::default()
+            }
+
+            fn set_offset(&self, _: Point<Pixels>) {}
+
+            fn content_size(&self) -> Size<Pixels> {
+                size(px(100.), px(500.))
+            }
+        }
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .relative()
+                    .size(px(100.))
+                    .child(Scrollbar::vertical(&TestScrollHandle).mode(ScrollbarMode::Always).viewport_from_layout())
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+
+        let assert_inset = |cx: &mut gpui_kit::VisualTestContext, label: &str| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let expected_bg = Background::from(Theme::global(cx).scrollbar_thumb);
+                let scale = window.scale_factor();
+                let thumb = window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| quad.background == expected_bg)
+                    .unwrap_or_else(|| panic!("{label}: scrollbar thumb quad not found"));
+                let right_gap = 100. - thumb.bounds.right().as_f32() / scale;
+                let top_gap = thumb.bounds.top().as_f32() / scale;
+                assert!(
+                    (right_gap - tokens::SCROLLBAR_THUMB_INSET).abs() < 0.01,
+                    "{label}: expected right inset {}, got {right_gap}",
+                    tokens::SCROLLBAR_THUMB_INSET
+                );
+                assert!(
+                    (top_gap - tokens::SCROLLBAR_THUMB_INSET).abs() < 0.01,
+                    "{label}: expected top inset {}, got {top_gap}",
+                    tokens::SCROLLBAR_THUMB_INSET
+                );
+            });
+        };
+
+        assert_inset(cx, "after init");
+
+        cx.update(|window, cx| {
+            apply_palette(AccentColor::Slate, EditorTheme::Kith, ThemeMode::Dark, Some(window), cx);
+        });
+        assert_inset(cx, "after apply_palette");
+
+        cx.update(|_, cx| {
+            apply_sizes(
+                kith_protocol::config::DisplayPrefs { ui_font_size: 16, code_font_size: 14, ..Default::default() },
+                cx,
+            );
+        });
+        assert_inset(cx, "after apply_sizes");
+
+        cx.update(|window, cx| {
+            Theme::change(ThemeMode::Light, Some(window), cx);
+        });
+        cx.run_until_parked();
+        assert_inset(cx, "after Theme::change");
     }
 }

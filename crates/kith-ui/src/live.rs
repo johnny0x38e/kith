@@ -30,6 +30,14 @@ const STATUS_POLL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
+    /// Recursive workspace file-name search; `seq` discards stale replies.
+    SearchFiles {
+        session: SessionId,
+        query: String,
+        show_hidden: bool,
+        include_ignored: bool,
+        seq: u64,
+    },
     Send(SessionId, String, Vec<kith_protocol::message::ImageAttachment>, BusyMode),
     Queue(SessionId, i64, QueueAction),
     Interrupt {
@@ -51,6 +59,11 @@ pub(super) enum UiCmd {
         id: kith_protocol::ids::ArtifactId,
         name: String,
         download: bool,
+    },
+    /// Download a remote session file (bounded) and open it locally.
+    DownloadFile {
+        session: SessionId,
+        path: String,
     },
     GitDiff {
         id: SessionId,
@@ -163,7 +176,7 @@ pub(super) enum UiCmd {
     ClearOwnerPassword,
     RefreshRemote,
     OpenWeb,
-    ShareWeb(String),
+    ShareWeb(String, u64),
     UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest),
     CreateDevice {
         label: String,
@@ -222,6 +235,10 @@ pub(super) enum UiCmd {
 #[derive(Debug)]
 pub(super) enum UiUpdate {
     Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
+    FileSearchResults {
+        seq: u64,
+        result: Result<super::app::FileSearchOutcome, String>,
+    },
     ApprovalResult {
         id: PermissionRequestId,
         result: Result<(), String>,
@@ -249,6 +266,11 @@ pub(super) enum UiUpdate {
         result: Result<kith_protocol::artifact::ArtifactContent, String>,
         download: bool,
     },
+    /// Bytes of a remote file fetched for local opening.
+    FileDownloaded {
+        path: String,
+        result: Result<(String, Vec<u8>), String>,
+    },
     GitDiff {
         session: SessionId,
         path: String,
@@ -268,6 +290,10 @@ pub(super) enum UiUpdate {
     Plugins(Vec<kith_client::PluginSummary>),
     Skills(Vec<kith_client::SkillToggleState>),
     McpDocument {
+        project: Option<ProjectId>,
+        result: Result<String, String>,
+    },
+    McpSaved {
         project: Option<ProjectId>,
         result: Result<String, String>,
     },
@@ -300,7 +326,7 @@ pub(super) enum UiUpdate {
     AuthMethods(bool),
     PasswordAction(Result<bool, String>),
     RemoteAccess(Result<kith_protocol::remote::RemoteAccessStatus, String>),
-    LoginLink(String, Result<kith_protocol::auth::IssuedLoginCode, String>),
+    LoginLink(u64, Result<kith_protocol::auth::IssuedLoginCode, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
@@ -311,7 +337,7 @@ pub(super) enum UiUpdate {
     SessionDeleted(SessionId),
     ProjectDeleted(ProjectId),
     Extensions(SessionExtensions),
-    MemoryAction(Result<(), String>),
+    MemoryAction(String, Result<(), String>),
     Queue(SessionId, Vec<QueuedMessage>),
     /// A session snapshot request is in flight (K-260).
     SessionLoading(SessionId),
@@ -336,6 +362,12 @@ pub(super) enum UiUpdate {
     ArchivedSessions(Vec<SessionSummary>),
     /// Whether the connected service offers the summary stream.
     SummaryAvailable(bool),
+    #[cfg(feature = "gpui")]
+    SummaryChange {
+        session: SessionId,
+        kind: kith_client::SummaryChangeKind,
+        stop_reason: Option<kith_protocol::event::StopReason>,
+    },
     /// An update from one service connection in the desktop pool (K-230).
     #[cfg(feature = "gpui")]
     FromService(String, Box<UiUpdate>),
@@ -466,15 +498,16 @@ enum CmdEffect {
 async fn refresh_scoped_memories(
     client: &HttpSseTransport,
     out: &LinkOut,
+    id: String,
     scope: kith_protocol::memory::MemoryScope,
     project: Option<&ProjectId>,
 ) {
     match client.list_memories(scope, project).await {
         Ok(memories) => {
             out.send(UiUpdate::ScopedMemories(memories));
-            out.send(UiUpdate::MemoryAction(Ok(())));
+            out.send(UiUpdate::MemoryAction(id, Ok(())));
         }
-        Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
+        Err(err) => out.send(UiUpdate::MemoryAction(id, Err(super::i18n::localize_client_error(&err)))),
     }
 }
 
@@ -503,6 +536,20 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 let result = client.browse(&req).await.map_err(|err| super::i18n::localize_client_error(&err));
                 reply.send(UiUpdate::Browsed(req, tool, result));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::SearchFiles { session, query, show_hidden, include_ignored, seq } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let req = Browse::Search { session, query, show_hidden, include_ignored };
+                let result = match client.browse(&req).await {
+                    Ok(Contents::SearchResults { entries }) => Ok(super::app::FileSearchOutcome { entries }),
+                    Ok(_) => Err("unexpected search response".into()),
+                    Err(err) => Err(super::i18n::localize_client_error(&err)),
+                };
+                reply.send(UiUpdate::FileSearchResults { seq, result });
             });
             CmdEffect::Stay
         }
@@ -588,6 +635,20 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 let result = client.artifact_content(&id, &name).await.map_err(|err| err.to_string());
                 reply.send(UiUpdate::ArtifactContent { id, result, download });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::DownloadFile { session, path } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let req = kith_protocol::files::Browse::Download { session, path: path.clone() };
+                let result = match client.browse(&req).await {
+                    Ok(kith_protocol::files::Contents::Binary { file_name, bytes }) => Ok((file_name, bytes)),
+                    Ok(_) => Err("unexpected browse response".into()),
+                    Err(err) => Err(super::i18n::localize_client_error(&err)),
+                };
+                reply.send(UiUpdate::FileDownloaded { path, result });
             });
             CmdEffect::Stay
         }
@@ -716,7 +777,7 @@ async fn apply_cmd(
             {
                 out.send(UiUpdate::Plugins(list));
             }
-            out.send(UiUpdate::McpDocument { project, result });
+            out.send(UiUpdate::McpSaved { project, result });
             CmdEffect::Stay
         }
         UiCmd::SetSkillGlobal { name, enabled } => {
@@ -889,10 +950,10 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::ShareWeb(origin) => {
+        UiCmd::ShareWeb(origin, request) => {
             let result =
                 client.issue_login_code(&origin, true).await.map_err(|err| super::i18n::localize_client_error(&err));
-            out.send(UiUpdate::LoginLink(origin, result));
+            out.send(UiUpdate::LoginLink(request, result));
             CmdEffect::Stay
         }
         UiCmd::RefreshRemote => {
@@ -1042,15 +1103,15 @@ async fn apply_cmd(
         }
         UiCmd::DeleteMemory { id, scope, project } => {
             match client.delete_memory(&id).await {
-                Ok(()) => refresh_scoped_memories(client, out, scope, project.as_ref()).await,
-                Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
+                Ok(()) => refresh_scoped_memories(client, out, id, scope, project.as_ref()).await,
+                Err(err) => out.send(UiUpdate::MemoryAction(id, Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
         UiCmd::UpdateMemory { id, content, scope, project } => {
             match client.update_memory(&id, &content).await {
-                Ok(()) => refresh_scoped_memories(client, out, scope, project.as_ref()).await,
-                Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
+                Ok(()) => refresh_scoped_memories(client, out, id, scope, project.as_ref()).await,
+                Err(err) => out.send(UiUpdate::MemoryAction(id, Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -1324,7 +1385,7 @@ async fn follow(
         // polls this channel, which keeps an item if the other branch wins.
         let subscribed = active;
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
-        // Session list badges come from the summary stream started by daemon_loop.
+        // Session list badges come from the persistent service summary stream.
         let mut status_tick = tokio::time::interval(STATUS_POLL);
         status_tick.tick().await;
         let forward = tokio::spawn(async move {
@@ -1405,9 +1466,7 @@ async fn daemon_loop(
         };
         match connect(&client, &out).await {
             Ok(current) => {
-                let watch = tokio::spawn(watch_lists(client.clone(), out.tx.clone(), out.epoch));
                 follow(&client, &mut out, &mut cmds, current).await;
-                watch.abort();
                 return;
             }
             Err(err) => {
@@ -1785,7 +1844,7 @@ async fn service_loop(
     key: String,
     server: Server,
     mut foreground: bool,
-    mut epoch: u64,
+    epoch: u64,
 ) {
     let (link_tx, mut link_rx) = futures::channel::mpsc::unbounded::<(u64, UiUpdate)>();
     let tag_key = key.clone();
@@ -1797,49 +1856,37 @@ async fn service_loop(
             }
         }
     });
-    let (mut cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded::<UiCmd>();
-    let mut cmd_rx = Some(cmd_rx);
-    let start = |foreground: bool, epoch: u64, cmd_rx: &mut Option<UnboundedReceiver<UiCmd>>| {
-        let link_tx = link_tx.clone();
-        let server = server.clone();
-        if foreground {
-            let cmds = cmd_rx.take().unwrap_or_else(|| futures::channel::mpsc::unbounded::<UiCmd>().1);
-            tokio::spawn(daemon_loop(cmds, link_tx, server, epoch))
-        } else {
-            tokio::spawn(background_loop(link_tx, server))
-        }
+    let watcher = tokio::spawn(background_loop(link_tx.clone(), server.clone()));
+    let start = |epoch| {
+        let (tx, rx) = futures::channel::mpsc::unbounded::<UiCmd>();
+        let worker = tokio::spawn(daemon_loop(rx, link_tx.clone(), server.clone(), epoch));
+        (tx, worker)
     };
-    let mut worker = Some(start(foreground, epoch, &mut cmd_rx));
+    let mut worker = foreground.then(|| start(epoch));
     while let Some(cmd) = cmds.next().await {
         match cmd {
             LinkCmd::Ui(cmd) => {
-                let _ = cmd_tx.unbounded_send(cmd);
+                if let Some((tx, _)) = &worker {
+                    let _ = tx.unbounded_send(cmd);
+                }
             }
             LinkCmd::Foreground { epoch: next } if !foreground => {
-                if let Some(worker) = worker.take() {
-                    worker.abort();
-                }
                 foreground = true;
-                epoch = next;
-                // The previous command receiver ended with the aborted worker; give the new one a fresh channel.
-                let (tx, rx) = futures::channel::mpsc::unbounded::<UiCmd>();
-                cmd_tx = tx;
-                cmd_rx = Some(rx);
-                worker = Some(start(true, epoch, &mut cmd_rx));
+                worker = Some(start(next));
             }
             LinkCmd::Background if foreground => {
-                if let Some(worker) = worker.take() {
+                if let Some((_, worker)) = worker.take() {
                     worker.abort();
                 }
                 foreground = false;
-                worker = Some(start(false, epoch, &mut cmd_rx));
             }
             LinkCmd::Foreground { .. } | LinkCmd::Background => {}
         }
     }
-    if let Some(worker) = worker {
+    if let Some((_, worker)) = worker {
         worker.abort();
     }
+    watcher.abort();
     forward.abort();
 }
 
@@ -1853,22 +1900,43 @@ async fn watch_lists(client: HttpSseTransport, tx: UnboundedSender<(u64, UiUpdat
         }
         match client.subscribe_summary().await {
             Ok(mut stream) => {
-                out.send(UiUpdate::SummaryAvailable(true));
-                if let Ok(projects) = client.list_projects().await {
-                    out.send(UiUpdate::Projects(projects));
-                }
-                while let Some(item) = stream.next().await {
+                out.send(UiUpdate::Link(String::new()));
+                let mut reconcile = false;
+                loop {
+                    let item = tokio::select! {
+                        item = stream.next() => item,
+                        _ = tokio::time::sleep(STATUS_POLL), if reconcile => {
+                            // Status and pending brokers can settle just after the summary event.
+                            reconcile = false;
+                            if let Ok(sessions) = client.list_sessions(None, Some(200)).await {
+                                out.send(UiUpdate::Sessions(sessions));
+                            }
+                            continue;
+                        }
+                    };
+                    let Some(item) = item else { break };
                     match item {
                         Ok(kith_client::ServiceSummaryEvent::Sessions { sessions }) => {
                             out.send(UiUpdate::Sessions(sessions));
+                            out.send(UiUpdate::SummaryAvailable(true));
                             if let Ok(projects) = client.list_projects().await {
                                 out.send(UiUpdate::Projects(projects));
                             }
                         }
-                        Ok(
-                            kith_client::ServiceSummaryEvent::Change { .. } | kith_client::ServiceSummaryEvent::Resync,
-                        ) => {
-                            if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                        Ok(kith_client::ServiceSummaryEvent::Change { session_id, kind, stop_reason }) => {
+                            reconcile |= matches!(
+                                kind,
+                                kith_client::SummaryChangeKind::Approval
+                                    | kith_client::SummaryChangeKind::ApprovalResolved
+                                    | kith_client::SummaryChangeKind::TurnFinished
+                            );
+                            out.send(UiUpdate::SummaryChange { session: session_id, kind, stop_reason });
+                            if let Ok(sessions) = client.list_sessions(None, Some(200)).await {
+                                out.send(UiUpdate::Sessions(sessions));
+                            }
+                        }
+                        Ok(kith_client::ServiceSummaryEvent::Resync) => {
+                            if let Ok(sessions) = client.list_sessions(None, Some(200)).await {
                                 out.send(UiUpdate::Sessions(sessions));
                             }
                         }
@@ -1878,14 +1946,16 @@ async fn watch_lists(client: HttpSseTransport, tx: UnboundedSender<(u64, UiUpdat
                         }
                     }
                 }
+                out.send(UiUpdate::SummaryAvailable(false));
             }
             Err(_) => {
                 out.send(UiUpdate::SummaryAvailable(false));
-                loop {
-                    match (client.list_sessions(None, Some(50)).await, client.list_projects().await) {
+                for _ in 0..5 {
+                    match (client.list_sessions(None, Some(200)).await, client.list_projects().await) {
                         (Ok(sessions), Ok(projects)) => {
                             out.send(UiUpdate::Sessions(sessions));
                             out.send(UiUpdate::Projects(projects));
+                            out.send(UiUpdate::Link(String::new()));
                         }
                         (Err(err), _) | (_, Err(err)) => {
                             out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));

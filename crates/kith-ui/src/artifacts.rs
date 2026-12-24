@@ -189,7 +189,16 @@ pub(super) fn trigger_browser_download(file_name: &str, media_type: &str, bytes:
 
 impl AppView {
     pub(super) fn is_local_desktop(&self) -> bool {
-        !cfg!(target_family = "wasm") && !self.file_tree.remote
+        // `file_tree.remote` lags behind service switches (it is only synced
+        // when a cwd is set), so decide from the shown server instead.
+        #[cfg(feature = "gpui")]
+        {
+            !self.server.remote
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            !cfg!(target_family = "wasm") && !self.file_tree.remote
+        }
     }
 
     pub(super) fn open_artifacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,8 +220,22 @@ impl AppView {
         if artifact.kind == ArtifactKind::Link {
             return None;
         }
+        // Prefer the session root + relative target: `absolute_path` was
+        // canonicalized on the machine that produced it and may not exist
+        // here (different mount, moved repo), which made `open` fail with
+        // LaunchServices error -50. Only trust the stored absolute path when
+        // it actually exists on this machine.
+        if let Some(root) = self.file_tree.root() {
+            let joined = root.join(&artifact.target);
+            if joined.exists() {
+                return Some(joined);
+            }
+        }
         if let Some(abs) = artifact.absolute_path.as_deref().filter(|path| !path.is_empty()) {
-            return Some(PathBuf::from(abs));
+            let path = PathBuf::from(abs);
+            if path.exists() {
+                return Some(path);
+            }
         }
         self.file_tree.root().map(|root| root.join(&artifact.target))
     }
@@ -225,7 +248,15 @@ impl AppView {
         if self.is_local_desktop()
             && let Some(path) = self.artifact_local_path(artifact)
         {
-            cx.open_with_system(&path);
+            if path.exists() {
+                cx.open_with_system(&path);
+            } else {
+                super::error_ui::push_error(
+                    t_args("files-open-missing", &[("path", artifact.target.clone().into())]),
+                    _window,
+                    cx,
+                );
+            }
             return;
         }
         // Web and remote Desktop: switch to the owning session if needed and open a preview/download tab.
@@ -353,13 +384,13 @@ impl AppView {
             header_row,
         );
 
-        let kind_options: [(Option<ArtifactKind>, &'static str); 7] = [
+        // Links are references, not artifacts, so there is no link filter.
+        let kind_options: [(Option<ArtifactKind>, &'static str); 6] = [
             (None, "artifacts-filter-all"),
             (Some(ArtifactKind::Image), "artifacts-kind-image"),
             (Some(ArtifactKind::Document), "artifacts-kind-document"),
             (Some(ArtifactKind::Media), "artifacts-kind-media"),
             (Some(ArtifactKind::Code), "artifacts-kind-code"),
-            (Some(ArtifactKind::Link), "artifacts-kind-link"),
             (Some(ArtifactKind::Other), "artifacts-kind-other"),
         ];
         let mut filter_bar = h_flex().w_full().min_w_0().flex_wrap().items_center().gap(px(tokens::SPACE_1));

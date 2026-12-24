@@ -46,7 +46,7 @@ impl<'a> ArtifactRepository<'a> {
                 source = excluded.source,
                 title = excluded.title,
                 absolute_path = COALESCE(excluded.absolute_path, artifacts.absolute_path),
-                tool_call_id = COALESCE(excluded.tool_call_id, artifacts.tool_call_id),
+                tool_call_id = excluded.tool_call_id,
                 entry_id = COALESCE(excluded.entry_id, artifacts.entry_id),
                 size_bytes = COALESCE(excluded.size_bytes, artifacts.size_bytes),
                 updated_at = MAX(artifacts.updated_at, excluded.updated_at)",

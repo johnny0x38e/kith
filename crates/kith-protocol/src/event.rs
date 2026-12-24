@@ -356,7 +356,11 @@ pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) ->
     let mut open_questions = Vec::new();
     let mut open_memory = Vec::new();
     let mut done = Vec::new();
+    let mut last_visible_entry = None;
     for event in events {
+        if let Some(entry) = visible_message_entry(event) {
+            last_visible_entry = Some(entry.clone());
+        }
         match event {
             AgentEvent::PermissionRequested { request } => open_requests.push(request.clone()),
             AgentEvent::PermissionResolved { request_id, allowed, by, reply, .. } => {
@@ -374,7 +378,13 @@ pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) ->
                     done.push(PromptRecord::Question { question, answer: answer.clone() });
                 }
             }
-            AgentEvent::MemoryProposalAsked { proposal } => open_memory.push(proposal.clone()),
+            AgentEvent::MemoryProposalAsked { proposal } => {
+                let mut proposal = proposal.clone();
+                if proposal.after_entry.is_none() {
+                    proposal.after_entry.clone_from(&last_visible_entry);
+                }
+                open_memory.push(proposal);
+            }
             AgentEvent::MemoryProposalResolved { proposal_id, accepted } => {
                 if let Some(ix) = open_memory.iter().position(|p: &crate::memory::MemoryProposal| &p.id == proposal_id)
                 {
@@ -386,6 +396,18 @@ pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) ->
         }
     }
     done
+}
+
+/// Entry containing a user prompt or assistant message, excluding tool results.
+pub fn visible_message_entry(event: &AgentEvent) -> Option<&EntryId> {
+    match event {
+        AgentEvent::ItemCompleted { item: ItemDone::Message { entry, message }, .. }
+            if message.role == Role::Assistant || crate::history::is_user_prompt(message) =>
+        {
+            Some(entry)
+        }
+        _ => None,
+    }
 }
 
 /// Map each classifier-resolved tool call to whether it was allowed (`true`) or blocked (`false`).
@@ -468,6 +490,34 @@ mod tests {
             &records[1],
             PromptRecord::Permission { request, allowed: false, reply: Some(PermissionReply::Deny { .. }), .. }
                 if request.id.as_str() == "p1"
+        ));
+    }
+
+    #[test]
+    fn memory_record_recovers_its_position_from_the_request_event() {
+        use crate::memory::{MemoryProposal, MemoryProposalReason};
+
+        let message = |id, text| AgentEvent::ItemCompleted {
+            item_id: ItemId::new(id),
+            item: ItemDone::Message { entry: EntryId::new(id), message: Message::user_text(text) },
+        };
+        let proposal = MemoryProposal {
+            id: "memory".into(),
+            session_id: SessionId::new("s"),
+            reason: MemoryProposalReason::Turn,
+            after_entry: None,
+            changes: vec![],
+        };
+        let events = [
+            message("first", "Remember this"),
+            AgentEvent::MemoryProposalAsked { proposal },
+            message("second", "Continue"),
+            AgentEvent::MemoryProposalResolved { proposal_id: "memory".into(), accepted: true },
+        ];
+        assert!(matches!(
+            resolved_prompts(&events).as_slice(),
+            [PromptRecord::Memory { proposal, accepted: true }]
+                if proposal.after_entry.as_ref() == Some(&EntryId::new("first"))
         ));
     }
 

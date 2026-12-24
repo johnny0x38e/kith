@@ -1,20 +1,26 @@
 use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
+use super::session_actions::{dialog_actions, dialog_form};
+use super::settings::dialogs::{SettingsEditor, cancel_button};
 use super::settings::{
     action_button, choice, segmented_control, settings_card, settings_detail_row, settings_icon_button, settings_row,
     settings_segmented_control, settings_switch,
 };
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 #[cfg(feature = "gpui")]
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::remote::{TailscaleMode, UpdateRemoteAccessRequest};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_LOGIN_LINK_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 impl AppView {
     pub(super) fn local_remote_rows(
@@ -35,13 +41,13 @@ impl AppView {
         let enabled = status.enabled;
         let scheme = status.scheme;
         let tls_available = status.tls_available;
-        let remote_access = settings_switch("local-remote-enabled", enabled, cx, move |this, value, _, cx| {
+        let remote_access = settings_switch("local-remote-enabled", enabled, cx, move |this, value, window, cx| {
             if value && scheme == kith_protocol::remote::RemoteScheme::Https && !tls_available {
                 this.local_remote_error = Some(t("server-remote-tls-missing").to_string());
                 cx.notify();
                 return;
             }
-            this.clear_login_link();
+            this.clear_login_link(window, cx);
             this.local_remote_error = None;
             if !value && let Some(status) = &mut this.local_remote {
                 status.enabled = false;
@@ -63,11 +69,11 @@ impl AppView {
             choice(
                 label,
                 scheme == value,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     if scheme == value {
                         return;
                     }
-                    this.clear_login_link();
+                    this.clear_login_link(window, cx);
                     this.local_remote_error = None;
                     let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
                         kith_protocol::remote::UpdateRemoteAccessRequest { scheme: Some(value), ..Default::default() },
@@ -141,7 +147,7 @@ impl AppView {
                     .lan
                     .iter()
                     .enumerate()
-                    .map(|(index, url)| self.share_address_row(theme, url, format!("lan-{index}"), cx))
+                    .map(|(index, url)| self.share_address_row(url, format!("lan-{index}"), cx))
                     .collect();
                 rows.push(address_group_section(theme, t("remote-access-address"), None, lan_rows));
             }
@@ -179,7 +185,7 @@ impl AppView {
                         .other
                         .iter()
                         .enumerate()
-                        .map(|(index, url)| self.share_address_row(theme, url, format!("other-{index}"), cx));
+                        .map(|(index, url)| self.share_address_row(url, format!("other-{index}"), cx));
                     section = section
                         .child(v_flex().w_full().pb(px(tokens::SPACE_2)).gap(px(tokens::SPACE_1)).children(other_rows));
                 }
@@ -245,11 +251,9 @@ impl AppView {
         cards
     }
 
-    fn share_address_row(&self, theme: &Theme, url: &str, id: String, cx: &mut Context<Self>) -> AnyElement {
-        let pending = self.settings.as_ref().is_some_and(|page| page.login_link_pending);
+    fn share_address_row(&self, url: &str, id: String, cx: &mut Context<Self>) -> AnyElement {
         let origin = url.to_owned();
-        let selected = self.settings.as_ref().filter(|page| page.login_link_origin.as_deref() == Some(url));
-        let row = h_flex()
+        h_flex()
             .w_full()
             .min_h(px(40.))
             .items_center()
@@ -273,57 +277,61 @@ impl AppView {
                             gpui_kit::assets::IconName::QrCode,
                             t("remote-quick-login"),
                         )
-                        .disabled(pending)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(page) = &mut this.settings {
-                                page.login_link = None;
-                                page.login_link_origin = Some(origin.clone());
-                                page.login_link_pending = true;
-                                if this.cmd_tx.unbounded_send(UiCmd::ShareWeb(origin.clone())).is_err() {
-                                    page.login_link_pending = false;
-                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
-                                }
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.open_login_qr(origin.clone(), window, cx)),
+                        ),
                     ),
             )
-            .into_any_element();
-        let Some(page) = selected else { return row };
-        let body = match &page.login_link {
-            Some(link) => {
-                let code = match kith_client::login_qr(&link.url) {
-                    Ok(matrix) => qr_matrix(matrix),
-                    Err(err) => super::error_ui::error_inline_note("login-qr-error", err.to_string().into(), theme),
-                };
-                v_flex()
-                    .w_full()
-                    .gap(px(tokens::SPACE_3))
-                    .items_center()
-                    .child(code)
-                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("remote-login-expiry")))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(tokens::SPACE_1))
-                            .child(crate::tooltip::clipboard_caption_tooltip(
-                                Clipboard::new("copy-login-link").small().value(link.url.clone()),
-                                "copy-login-link-tip",
-                                t("remote-copy-login"),
-                            ))
-                            .child(
-                                settings_icon_button("close-login-link", IconName::Close, t("remote-close-link"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.clear_login_link();
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            None => div().text_color(theme.kit().text_muted).child(t("remote-login-generating")).into_any_element(),
-        };
-        v_flex().w_full().child(row).child(div().py(px(tokens::SPACE_3)).child(body)).into_any_element()
+            .into_any_element()
+    }
+
+    fn open_login_qr(&mut self, origin: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else { return };
+        let request = NEXT_LOGIN_LINK_REQUEST.fetch_add(1, Ordering::Relaxed);
+        if self.cmd_tx.unbounded_send(UiCmd::ShareWeb(origin, request)).is_err() {
+            super::error_ui::push_error(t("settings-link-closed"), window, cx);
+            return;
+        }
+        page.login_link = None;
+        page.login_link_pending = Some(request);
+        self.open_settings_editor(
+            SettingsEditor::LoginQr,
+            t("remote-quick-login"),
+            Self::render_login_qr,
+            |view| {
+                if let Some(page) = &mut view.settings {
+                    page.login_link = None;
+                    page.login_link_pending = None;
+                }
+                true
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_login_qr(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let link = self.settings.as_ref().and_then(|page| page.login_link.as_ref());
+        let mut body = v_flex().id("login-qr-dialog").test_support().w_full().gap(px(tokens::SPACE_3)).items_center();
+        let mut actions = dialog_actions().justify_center();
+        if let Some(link) = link {
+            let code = match kith_client::login_qr(&link.url) {
+                Ok(matrix) => qr_matrix(matrix),
+                Err(err) => super::error_ui::error_inline_note("login-qr-error", err.to_string().into(), &theme),
+            };
+            body = body
+                .child(code)
+                .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("remote-login-expiry")));
+            actions = actions.child(crate::tooltip::clipboard_caption_tooltip(
+                Clipboard::new("copy-login-link").small().value(link.url.clone()),
+                "copy-login-link-tip",
+                t("remote-copy-login"),
+            ));
+        } else {
+            body = body.child(div().text_color(theme.kit().text_muted).child(t("remote-login-generating")));
+        }
+        dialog_form(body, actions.child(cancel_button("close-login-link", t("remote-close-link"), false)))
     }
 
     fn tailscale_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -331,8 +339,8 @@ impl AppView {
         let pending = self.settings.as_ref().is_some_and(|page| page.tailscale_pending);
         let refresh = settings_icon_button("refresh-tailscale", IconName::RefreshCw, t("remote-refresh"))
             .disabled(pending)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.clear_login_link();
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.clear_login_link(window, cx);
                 if let Some(page) = &mut this.settings {
                     page.tailscale_pending = this.cmd_tx.unbounded_send(UiCmd::RefreshRemote).is_ok();
                 }
@@ -354,8 +362,8 @@ impl AppView {
                 choice(
                     t(label),
                     mode == status.mode,
-                    cx.listener(move |this, _, _, cx| {
-                        this.clear_login_link();
+                    cx.listener(move |this, _, window, cx| {
+                        this.clear_login_link(window, cx);
                         if let Some(page) = &mut this.settings {
                             page.tailscale_pending = this
                                 .cmd_tx
@@ -386,7 +394,6 @@ impl AppView {
                 );
             } else if let Some(url) = &status.url {
                 mode_section = mode_section.child(div().pb(px(tokens::SPACE_2)).child(self.share_address_row(
-                    theme,
                     url,
                     "tailscale".into(),
                     cx,
@@ -405,7 +412,7 @@ impl AppView {
             let direct_rows = direct
                 .iter()
                 .enumerate()
-                .map(|(index, url)| self.share_address_row(theme, url, format!("tailscale-direct-{index}"), cx))
+                .map(|(index, url)| self.share_address_row(url, format!("tailscale-direct-{index}"), cx))
                 .collect();
             rows.push(address_group_section(
                 theme,
@@ -439,12 +446,12 @@ impl AppView {
         rows
     }
 
-    pub(super) fn clear_login_link(&mut self) {
+    pub(super) fn clear_login_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.settings {
             page.login_link = None;
-            page.login_link_pending = false;
-            page.login_link_origin = None;
+            page.login_link_pending = None;
         }
+        self.close_settings_editor(SettingsEditor::LoginQr, window, cx);
     }
 }
 
@@ -557,4 +564,59 @@ fn qr_matrix(matrix: Vec<Vec<bool>>) -> AnyElement {
         code = code.child(row);
     }
     code.into_any_element()
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    // Plain imports instead of `use super::*`: the parent glob-imports `gpui_kit::*`, whose `test`
+    // macro would otherwise shadow Rust's `#[test]` and recurse (K-262).
+    use super::AppView;
+    use crate::live::UiUpdate;
+    use crate::settings_config::SettingsTab;
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_protocol::auth::IssuedLoginCode;
+
+    #[gpui::test]
+    fn login_qr_dialog_ignores_a_response_from_a_closed_dialog(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (commands, _commands) = unbounded();
+        let (_updates, updates) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((commands, updates), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.open_settings_at(SettingsTab::Devices, None, window, cx);
+                view.open_login_qr("https://example.com".into(), window, cx);
+            });
+            let previous = app.read(cx).settings.as_ref().unwrap().login_link_pending.unwrap();
+            window.render_frame(cx);
+            assert!(window.try_find("login-qr-dialog").is_some());
+            window.click("close-login-link", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("login-qr-dialog").is_none());
+
+            app.update(cx, |view, cx| {
+                view.open_login_qr("https://example.com".into(), window, cx);
+                let request = view.settings.as_ref().unwrap().login_link_pending.unwrap();
+                let link = IssuedLoginCode { url: "https://example.com/login".into(), expires_in_seconds: 120 };
+                view.apply_update(0, UiUpdate::LoginLink(previous, Ok(link.clone())), window, cx);
+                assert!(view.settings.as_ref().unwrap().login_link.is_none());
+                view.apply_update(0, UiUpdate::LoginLink(request, Ok(link)), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("copy-login-link").is_some());
+        });
+    }
 }

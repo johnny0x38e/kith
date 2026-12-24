@@ -1,4 +1,6 @@
+use super::dialogs::{SettingsEditor, cancel_button, confirm_delete};
 use super::*;
+use crate::session_actions::{dialog_action_button, dialog_actions, dialog_form};
 use crate::theme::KithTheme as _;
 use kith_protocol::ids::RuleId;
 use kith_protocol::permission::{Effect, PermissionRule, RuleInput};
@@ -54,7 +56,28 @@ impl AppView {
             rows: vec![row],
             saving: false,
         });
-        cx.notify();
+        self.open_settings_editor(
+            SettingsEditor::Rule,
+            t(if rule.is_some() { "settings-rule-edit-title" } else { "settings-rule-add" }),
+            |view, cx| {
+                let Some(editor) = view.settings.as_ref().and_then(|page| page.rule_editor.as_ref()) else {
+                    return div().into_any_element();
+                };
+                let theme = cx.theme().clone();
+                view.rule_form(editor, &theme, &theme.kit(), cx)
+            },
+            |view| {
+                if let Some(page) = &mut view.settings {
+                    if page.rule_editor.as_ref().is_some_and(|editor| editor.saving) {
+                        return false;
+                    }
+                    page.rule_editor = None;
+                }
+                true
+            },
+            window,
+            cx,
+        );
     }
 
     fn change_rule(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut RuleEditor)) {
@@ -159,8 +182,8 @@ impl AppView {
                 .min_w_0()
                 .items_center()
                 .gap(px(tokens::SPACE_2))
-                .child(div().flex_1().min_w_0().child(Input::new(&row.action)))
-                .child(div().flex_1().min_w_0().child(Input::new(&row.resource)));
+                .child(div().flex_1().min_w_0().child(Input::new(&row.action).disabled(editor.saving)))
+                .child(div().flex_1().min_w_0().child(Input::new(&row.resource).disabled(editor.saving)));
             if multiple {
                 line = line.child(
                     settings_icon_button(("rule-remove-row", index), IconName::Close, t("settings-rule-remove-row"))
@@ -180,24 +203,11 @@ impl AppView {
         if multiple {
             headings = headings.child(div().w(remove_width).flex_none());
         }
-        let rows = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(tokens::SPACE_1_5))
-            .py(px(tokens::SPACE_2))
-            .child(headings)
-            .child(list)
-            .child(
-                h_flex().child(
-                    action_button(Button::new("rule-add-row"))
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .label(t("settings-rule-add-row"))
-                        .disabled(editor.saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.add_rule_row(window, cx))),
-                ),
-            );
-        v_flex()
+        let rows =
+            v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1_5)).pt(px(tokens::SPACE_2)).child(headings).child(list);
+        let body = v_flex()
+            .id("rule-editor-dialog")
+            .test_support()
             .w_full()
             .min_w_0()
             .child(settings_row(
@@ -210,32 +220,30 @@ impl AppView {
                     settings_choice_button("rule-effect", t(effect_key(editor.effect)), effects, kit)
                 },
             ))
-            .child(rows)
+            .child(rows);
+        let actions = dialog_actions()
+            .justify_between()
+            .child(
+                dialog_action_button(Button::new("rule-add-row"))
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .label(t("settings-rule-add-row"))
+                    .disabled(editor.saving)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_rule_row(window, cx))),
+            )
             .child(
                 h_flex()
-                    .justify_end()
                     .gap(px(tokens::SPACE_2))
-                    .py(px(tokens::SPACE_2))
+                    .child(cancel_button("rule-cancel", t("settings-rule-cancel"), editor.saving))
                     .child(
-                        action_button(Button::new("rule-cancel"))
-                            .disabled(editor.saving)
-                            .label(t("settings-rule-cancel"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(page) = &mut this.settings {
-                                    page.rule_editor = None;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        action_button(Button::new("rule-save"))
+                        dialog_action_button(Button::new("rule-save"))
                             .disabled(editor.saving)
                             .primary()
                             .label(t("settings-rule-save"))
                             .on_click(cx.listener(|this, _, window, cx| this.save_rule(window, cx))),
                     ),
-            )
-            .into_any_element()
+            );
+        dialog_form(body, actions)
     }
 
     pub(super) fn rules_card(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> AnyElement {
@@ -248,9 +256,7 @@ impl AppView {
                 .into_any_element()
         });
         let mut rows = Vec::new();
-        if let Some(editor) = editing {
-            rows.push(self.rule_form(editor, theme, kit, cx));
-        } else if self.rules.is_empty() {
+        if self.rules.is_empty() {
             rows.push(settings_empty_row(IconName::Inbox, t("settings-rules-empty")));
         }
         for (index, rule) in self.rules.iter().enumerate() {
@@ -261,6 +267,7 @@ impl AppView {
                 Some(scope_id) => format!("{} · {}", scope_id, rule.resource),
                 None => rule.resource.clone(),
             };
+            let delete_description = format!("{title}\n{detail}");
             let controls = h_flex()
                 .gap(px(tokens::SPACE_1))
                 .child(
@@ -283,11 +290,21 @@ impl AppView {
                         t("settings-rule-delete"),
                     )
                     .disabled(editing.is_some())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
-                            super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
-                            cx.notify();
-                        }
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let id = id.clone();
+                        confirm_delete(
+                            t("settings-rule-delete-title"),
+                            delete_description.clone().into(),
+                            window,
+                            cx,
+                            move |this, window, cx| {
+                                if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
+                                    super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                                    return false;
+                                }
+                                true
+                            },
+                        );
                     })),
                 );
             rows.push(settings_detail_row(theme, title, Some(detail.into()), controls.into_any_element()));
@@ -308,14 +325,19 @@ impl AppView {
 mod tests {
     use super::{AppView, Effect, PermissionRule, RuleId, RuleScope, SettingsTab, UiCmd};
     use crate::live::UiUpdate;
+    use crate::theme::tokens;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, px, size};
+    use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px, size};
 
     #[gpui::test]
-    fn add_deny_then_edit_existing_rule(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+    fn rule_dialogs_add_edit_and_confirm_delete(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
         let (tx, mut commands) = unbounded();
         let (_updates, rx) = unbounded();
         let mut app = None;
@@ -332,6 +354,14 @@ mod tests {
             window.render_frame(cx);
             window.click("rule-add", cx);
             window.render_frame(cx);
+            assert!(window.try_find("rule-editor-dialog").is_some());
+            let surface = window.within("dialog").find("surface").bounds();
+            let title = window.find("dialog-heading").bounds();
+            let close = window.find("dialog-close-button").bounds();
+            let inset = title.left() - surface.left();
+            assert!(inset >= px(tokens::DIALOG_PADDING_X));
+            assert_eq!(surface.right() - close.right(), inset);
+            assert_eq!(title.center().y, close.center().y);
             app.update(cx, |view, cx| {
                 let editor = view.settings.as_ref().unwrap().rule_editor.as_ref().unwrap();
                 assert_eq!(editor.effect, Effect::Deny);
@@ -370,6 +400,11 @@ mod tests {
             window.render_frame(cx);
             window.click(("edit-rule", 0usize), cx);
             window.render_frame(cx);
+            window.click("dialog-close-button", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).settings.as_ref().unwrap().rule_editor.is_none());
+            window.click(("edit-rule", 0usize), cx);
+            window.render_frame(cx);
             app.update(cx, |view, cx| {
                 let editor = view.settings.as_ref().unwrap().rule_editor.as_ref().unwrap();
                 assert_eq!(editor.id.as_ref(), Some(&rule.id));
@@ -382,6 +417,44 @@ mod tests {
                 Ok(UiCmd::SaveRules(Some(id), inputs))
                     if id == rule.id && inputs.len() == 1 && inputs[0].effect == Effect::Ask
             ));
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::RuleSaved(Ok(())), window, cx));
+            window.render_frame(cx);
+            window.click(("delete-rule", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(commands.try_recv().is_err());
+            window.click("cancel", cx);
+            window.render_frame(cx);
+            assert!(commands.try_recv().is_err());
+            window.click(("delete-rule", 0usize), cx);
+            window.render_frame(cx);
+            window.click("ok", cx);
+            assert!(matches!(commands.try_recv(), Ok(UiCmd::DeleteRule(id)) if id == rule.id));
+
+            window.render_frame(cx);
+            window.click("rule-add", cx);
+            for _ in 0..20 {
+                window.render_frame(cx);
+                window.click("rule-add-row", cx);
+            }
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().unwrap().rule_editor.as_ref().unwrap().rows.len(), 21);
+            let surface = window.within("dialog").find("surface").bounds();
+            let save = window.find("rule-save").bounds();
+            assert_eq!(surface.size.width, px(tokens::DIALOG_WIDTH));
+            assert!(surface.size.height < px(660.));
+            assert!(save.bottom() <= surface.bottom() - px(tokens::DIALOG_PADDING_Y));
+
+            let first_row = window.find(("rule-remove-row", 0usize)).bounds();
+            let viewport = window.find("dialog-scroll-viewport").bounds();
+            assert!((surface.right() - viewport.right() - px(1.)).abs() <= px(1.));
+            assert!(viewport.right() - first_row.right() >= px(tokens::DIALOG_PADDING_X - 1.));
+            window.scroll(("rule-remove-row", 0usize), ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
+            window.render_frame(cx);
+            assert!(window.find(("rule-remove-row", 0usize)).bounds().top() < first_row.top());
+            assert_eq!(window.find("rule-save").bounds(), save);
+            window.click("rule-cancel", cx);
+            assert!(app.read(cx).settings.as_ref().unwrap().rule_editor.is_none());
         });
     }
 

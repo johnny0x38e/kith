@@ -6,6 +6,7 @@ use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -49,6 +50,12 @@ fn split_change_path(path: &str) -> (Option<String>, String) {
 
 fn dir_missing(path: &str) -> bool {
     !path.contains(['/', '\\'])
+}
+
+/// Case-insensitive substring match for the Changes bottom-bar search:
+/// the full relative path counts, so `src/` finds every file under `src/`.
+fn changes_path_matches(path: &str, needle: &str) -> bool {
+    needle.is_empty() || path.to_lowercase().contains(needle)
 }
 
 fn turn_file_code(file: &kith_protocol::files::TurnFileSummary) -> char {
@@ -134,9 +141,10 @@ fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str, remote
         let path = reference_path.clone();
         let _ = reference_view.update(cx, |this, cx| this.reference_file(&path, window, cx));
     }));
-    if cfg!(target_family = "wasm") || remote {
+    if cfg!(target_family = "wasm") {
         return menu;
     }
+    let _ = remote;
     let external_view = view.clone();
     let external_path = rel_path.to_owned();
     menu.item(PopupMenuItem::new(t("files-open-external")).on_click(move |_, _, cx| {
@@ -185,9 +193,28 @@ fn drawer_title_left(title: impl Into<SharedString>, count: Option<usize>, theme
         })
 }
 
-/// Bottom filter bar of a drawer tab. Sits below the scrollable content; the free space on the
-/// right is left for a future search box.
-fn drawer_footer(id: &'static str, filter: impl IntoElement, theme: &Theme) -> ObservedElement<Stateful<Div>> {
+fn changes_header(stats: Option<Div>, refresh: Option<AnyElement>, theme: &Theme) -> impl IntoElement {
+    drawer_subheader(
+        h_flex().id("drawer-changes-header"),
+        drawer_title_left(t("drawer-tab-changes"), None, theme).children(stats),
+        refresh,
+        theme,
+    )
+}
+
+fn changes_empty(id: &'static str, icon: impl Into<Icon>, key: &'static str) -> ObservedElement<Stateful<Div>> {
+    div().id(id).test_support().flex_1().min_h_0().child(empty_state(icon, t(key)))
+}
+
+/// Bottom filter bar of a drawer tab, below the scrollable content. The
+/// optional `right` slot (search box) fills the remaining width; without it
+/// the free space stays empty.
+fn drawer_footer(
+    id: &'static str,
+    filter: impl IntoElement,
+    right: Option<AnyElement>,
+    theme: &Theme,
+) -> ObservedElement<Stateful<Div>> {
     h_flex()
         .id(id)
         .test_support()
@@ -201,7 +228,7 @@ fn drawer_footer(id: &'static str, filter: impl IntoElement, theme: &Theme) -> O
         .border_t_1()
         .border_color(theme.border)
         .child(div().flex_none().min_w_0().child(filter))
-        .child(div().flex_1().min_w_0())
+        .children(right)
 }
 
 impl AppView {
@@ -212,6 +239,7 @@ impl AppView {
         let label = t(if last_turn { "drawer-baseline-last-turn" } else { "drawer-baseline-uncommitted" });
         let view = cx.entity().downgrade();
         let trigger = super::settings::dropdown_trigger("drawer-baseline-filter", label, &theme.kit())
+            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let uncommitted_view = view.clone();
                 let last_turn_view = view.clone();
@@ -235,7 +263,175 @@ impl AppView {
                     },
                 ))
             });
-        drawer_footer("drawer-changes-footer", trigger, &theme)
+        let search = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
+            .child(Input::new(&self.changes_search).id("changes-search-input").small().size_full())
+            .into_any_element();
+        drawer_footer("drawer-changes-footer", trigger, Some(search), &theme)
+    }
+
+    /// Files tab bottom filter: icon button opening the visibility menu
+    /// (show hidden / show ignored), with a dot while either toggle differs
+    /// from the defaults. The search box fills the rest of the bar; typing
+    /// there switches the body to the flat server results.
+    fn files_filter_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let show_hidden = self.file_tree.show_hidden();
+        let show_ignored = self.file_tree.include_ignored();
+        let non_default = show_hidden || !show_ignored;
+        let view = cx.entity().downgrade();
+        let trigger = Button::new("drawer-files-filter")
+            .ghost()
+            .small()
+            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
+            .icon(IconName::Eye)
+            .caption_tooltip(t("files-filter"))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let hidden_view = view.clone();
+                let ignored_view = view.clone();
+                menu.item(PopupMenuItem::new(t("files-show-hidden")).checked(show_hidden).on_click(move |_, _, cx| {
+                    let _ = hidden_view.update(cx, |this, cx| {
+                        let next = !this.file_tree.show_hidden();
+                        this.file_tree.set_show_hidden(next);
+                        this.refresh_file_search();
+                        cx.notify();
+                    });
+                }))
+                .item(PopupMenuItem::new(t("files-show-ignored")).checked(show_ignored).on_click(
+                    move |_, _, cx| {
+                        let _ = ignored_view.update(cx, |this, cx| {
+                            let next = !this.file_tree.include_ignored();
+                            this.file_tree.set_include_ignored(next);
+                            this.refresh_file_search();
+                            cx.notify();
+                        });
+                    },
+                ))
+            });
+        let trigger = if non_default {
+            div()
+                .relative()
+                .child(trigger)
+                .child(div().absolute().top(px(4.)).right(px(4.)).size(px(5.)).rounded_full().bg(theme.primary))
+                .into_any_element()
+        } else {
+            trigger.into_any_element()
+        };
+        let search = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
+            .child(Input::new(&self.file_search).id("files-search-input").small().size_full())
+            .into_any_element();
+        drawer_footer("drawer-files-footer", trigger, Some(search), &theme)
+    }
+
+    /// Flat server search results for the Files tab. Rows mirror the file
+    /// tree and the Changes list (same height, radius, spacing): icon, file
+    /// name, then the parent directory in muted caption text. Files open
+    /// their preview; directories clear the search and expand in the tree.
+    /// Ignored hits (only present while the bottom-bar toggle shows them)
+    /// are dimmed so they never read as first-class files.
+    fn file_search_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        match &self.file_search_results {
+            None => div()
+                .id("file-search-loading")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .px(px(tokens::SPACE_2))
+                .pt(px(tokens::SPACE_1))
+                .text_ui_small()
+                .text_color(theme.kit().text_muted)
+                .child(t("files-searching"))
+                .into_any_element(),
+            Some(Err(message)) => div()
+                .id("file-search-error-box")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .px(px(tokens::SPACE_2))
+                .pt(px(tokens::SPACE_1))
+                .child(super::error_ui::error_inline_note("file-search-error", message.clone().into(), &theme))
+                .into_any_element(),
+            Some(Ok(outcome)) => {
+                let entries = outcome.entries.clone();
+                if entries.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(empty_state(IconName::Search, t("files-search-none")))
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("file-search-results")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(tokens::SPACE_2))
+                        .pt(px(tokens::SPACE_1))
+                        .pb(px(tokens::SPACE_3))
+                        .child(v_flex().w_full().children(entries.iter().enumerate().map(|(index, entry)| {
+                            let path = entry.rel_path.clone();
+                            let is_dir = entry.is_dir;
+                            let ignored = entry.ignored;
+                            let (dir, name) = split_change_path(&entry.rel_path);
+                            h_flex()
+                                .id(("file-search-row", index))
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
+                                .items_center()
+                                .gap(px(tokens::SPACE_1_5))
+                                .px(px(tokens::SPACE_1_5))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .cursor_pointer()
+                                .hover(|row| row.bg(theme.sidebar_accent))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if is_dir {
+                                        this.reveal_search_dir(&path, window, cx);
+                                    } else {
+                                        this.open_file_tab(&path, cx);
+                                    }
+                                }))
+                                .child(
+                                    Icon::new(if is_dir { IconName::FolderClosed } else { IconName::File })
+                                        .size(px(tokens::ICON_SIZE_SMALL))
+                                        .text_color(theme.kit().text_muted),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .min_w_0()
+                                        .max_w(px(tokens::DRAWER_SEARCH_NAME_MAX_WIDTH))
+                                        .truncate()
+                                        .text_ui_small()
+                                        .when(is_dir, |item| item.font_weight(FontWeight::MEDIUM))
+                                        .when(ignored, |item| item.text_color(theme.kit().text_muted))
+                                        .child(name),
+                                )
+                                .when_some(dir, |row, dir| {
+                                    row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_caption()
+                                            .text_color(theme.kit().text_muted)
+                                            .child(dir),
+                                    )
+                                })
+                                .when(dir_missing(&entry.rel_path), |row| row.child(div().flex_1()))
+                        })))
+                        .into_any_element()
+                }
+            }
+        }
     }
 
     /// Artifacts tab bottom filter: switch between the current session and the whole project.
@@ -268,10 +464,22 @@ impl AppView {
                     },
                 ))
             });
-        drawer_footer("drawer-artifacts-footer", trigger, &theme)
+        drawer_footer("drawer-artifacts-footer", trigger, None, &theme)
     }
 
-    pub(super) fn render_drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Session switches clear the search state in `reset_transcript` but
+        // cannot touch the input entities (no window there); clear the box
+        // text here once per session change so a stale query never lingers.
+        if self.drawer_search_session != self.current {
+            self.drawer_search_session = self.current.clone();
+            if !self.file_search.read(cx).value().is_empty() {
+                self.file_search.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            if !self.changes_search.read(cx).value().is_empty() {
+                self.changes_search.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
         let theme = cx.theme().clone();
         let tab = self.drawer_tab;
         let content = if tab == CHANGES && self.turn_baseline {
@@ -282,21 +490,13 @@ impl AppView {
             let changes = status.changes.clone();
             self.git_changes(&changes, cx)
         } else if tab == CHANGES {
-            let header = drawer_subheader(
-                h_flex().id("drawer-changes-header"),
-                drawer_title_left(t("drawer-tab-changes"), None, &theme),
-                None,
-                &theme,
-            );
-            let message = div()
-                .id("git-unavailable")
-                .test_support()
+            v_flex()
                 .flex_1()
-                .p_3()
-                .text_ui_small()
-                .text_color(theme.kit().text_muted)
-                .child(t("drawer-git-unavailable"));
-            v_flex().flex_1().min_h_0().w_full().child(header).child(message).into_any_element()
+                .min_h_0()
+                .w_full()
+                .child(changes_header(None, None, &theme))
+                .child(changes_empty("git-unavailable", gpui_kit::assets::IconName::Diff, "drawer-git-unavailable"))
+                .into_any_element()
         } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
@@ -305,6 +505,8 @@ impl AppView {
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let footer = if tab == CHANGES {
             Some(self.changes_filter_footer(cx).into_any_element())
+        } else if tab == DRAWER_TAB_FILES && self.file_tree.root().is_some() {
+            Some(self.files_filter_footer(cx).into_any_element())
         } else if tab == ARTIFACTS && self.current_project_id().is_some() {
             Some(self.artifacts_filter_footer(cx).into_any_element())
         } else {
@@ -323,9 +525,72 @@ impl AppView {
     fn turn_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let turn = self.turn_files.as_ref().and_then(|turns| turns.as_ref().ok()).and_then(|turns| turns.last());
-        let stats = turn_change_stats(turn, &theme);
-        let header = drawer_subheader(h_flex().id("turn-changes-summary"), stats, None, &theme);
-        let mut panel = v_flex()
+        let needle = self.changes_search.read(cx).value().trim().to_lowercase();
+        let filtered: Option<Vec<kith_protocol::files::TurnFileSummary>> = turn
+            .map(|turn| turn.files.iter().filter(|file| changes_path_matches(&file.path, &needle)).cloned().collect());
+        let header = changes_header(
+            Some(turn_change_stats(
+                turn.map(|turn| kith_protocol::files::TurnFileResult {
+                    files: filtered.clone().unwrap_or_default(),
+                    ..turn.clone()
+                })
+                .as_ref(),
+                &theme,
+            )),
+            None,
+            &theme,
+        );
+        let body = match (&self.turn_files, turn) {
+            (None, _) if self.current.is_some() => div()
+                .id("turn-changes-loading")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .px(px(tokens::SPACE_3))
+                .pt(px(tokens::SPACE_1))
+                .text_ui_small()
+                .child(t("drawer-turn-loading"))
+                .into_any_element(),
+            (Some(Err(_)), _) => div()
+                .flex_1()
+                .min_h_0()
+                .px(px(tokens::SPACE_3))
+                .pt(px(tokens::SPACE_1))
+                .child(super::error_ui::error_inline_note("drawer-turn-error", t("drawer-turn-error"), &theme))
+                .into_any_element(),
+            (_, None) => changes_empty("turn-changes-none", gpui_kit::assets::IconName::Diff, "drawer-turn-none")
+                .into_any_element(),
+            (_, Some(turn)) if !turn.complete && !turn.files.is_empty() => {
+                changes_empty("turn-changes-incomplete", IconName::CircleAlert, "drawer-turn-incomplete")
+                    .into_any_element()
+            }
+            (_, Some(turn)) if turn.files.is_empty() => {
+                changes_empty("turn-changes-empty", gpui_kit::assets::IconName::Diff, "drawer-turn-empty")
+                    .into_any_element()
+            }
+            (_, Some(turn)) => {
+                let needle = self.changes_search.read(cx).value().trim().to_lowercase();
+                let files: Vec<_> =
+                    turn.files.iter().filter(|file| changes_path_matches(&file.path, &needle)).cloned().collect();
+                if needle.is_empty() || !files.is_empty() {
+                    self.turn_change_list(turn, &files, &theme, cx).into_any_element()
+                } else {
+                    changes_empty("turn-changes-nomatch", IconName::Search, "drawer-changes-search-none")
+                        .into_any_element()
+                }
+            }
+        };
+        v_flex().flex_1().min_h_0().w_full().child(header).child(body).into_any_element()
+    }
+
+    fn turn_change_list(
+        &self,
+        turn: &kith_protocol::files::TurnFileResult,
+        files: &[kith_protocol::files::TurnFileSummary],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        v_flex()
             .id("turn-changes-list")
             .test_support()
             .flex_1()
@@ -334,126 +599,66 @@ impl AppView {
             .overflow_y_scroll()
             .px(px(tokens::SPACE_2))
             .pt(px(tokens::SPACE_1))
-            .pb(px(tokens::SPACE_3));
-        match &self.turn_files {
-            None if self.current.is_none() => {
-                panel = panel.child(
-                    div().id("turn-changes-none").test_support().px_1().text_ui_small().child(t("drawer-turn-none")),
-                );
-            }
-            None => {
-                panel = panel.child(
-                    div()
-                        .id("turn-changes-loading")
-                        .test_support()
-                        .px_1()
-                        .text_ui_small()
-                        .child(t("drawer-turn-loading")),
-                );
-            }
-            Some(Err(_)) => {
-                panel = panel.child(div().px_1().child(super::error_ui::error_inline_note(
-                    "drawer-turn-error",
-                    t("drawer-turn-error"),
-                    &theme,
-                )))
-            }
-            Some(Ok(turns)) => match turns.last() {
-                None => {
-                    panel = panel.child(
+            .pb(px(tokens::SPACE_3))
+            .children(files.iter().enumerate().map(|(index, file)| {
+                let path = file.path.clone();
+                let turn_id = turn.turn;
+                let code = turn_file_code(file);
+                let color = change_code_color(code, theme);
+                let (dir, name) = split_change_path(&path);
+                h_flex()
+                    .id(("turn-file", index))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1_5))
+                    .px(px(tokens::SPACE_1_5))
+                    .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.sidebar_accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn_id, &path, cx)))
+                    .child(
                         div()
-                            .id("turn-changes-none")
-                            .test_support()
-                            .px_1()
+                            .flex_none()
+                            .w(px(tokens::GIT_STATUS_WIDTH))
                             .text_ui_small()
-                            .child(t("drawer-turn-none")),
-                    );
-                }
-                Some(turn) if !turn.complete => {
-                    panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-incomplete")))
-                }
-                Some(turn) => {
-                    if turn.files.is_empty() {
-                        panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-empty")));
-                    }
-                    for (index, file) in turn.files.iter().enumerate() {
-                        let path = file.path.clone();
-                        let turn_id = turn.turn;
-                        let code = turn_file_code(file);
-                        let color = change_code_color(code, &theme);
-                        let (dir, name) = split_change_path(&path);
-                        let additions = file.additions;
-                        let deletions = file.deletions;
-                        panel = panel.child(
-                            h_flex()
-                                .id(("turn-file", index))
-                                .test_support()
-                                .w_full()
+                            .text_color(color)
+                            .child(code.to_string()),
+                    )
+                    .child(div().min_w_0().truncate().text_ui_small().child(name))
+                    .when_some(dir, |row, dir| {
+                        row.child(
+                            div()
+                                .flex_1()
                                 .min_w_0()
-                                .items_center()
-                                .gap(px(tokens::SPACE_1_5))
-                                .px(px(tokens::SPACE_1_5))
-                                .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .cursor_pointer()
-                                .hover(|row| row.bg(theme.sidebar_accent))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn_id, &path, cx)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(tokens::GIT_STATUS_WIDTH))
-                                        .text_ui_small()
-                                        .text_color(color)
-                                        .child(code.to_string()),
-                                )
-                                .child(div().min_w_0().truncate().text_ui_small().child(name))
-                                .when_some(dir, |row, dir| {
-                                    row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_caption()
-                                            .text_color(theme.kit().text_muted)
-                                            .child(dir),
-                                    )
-                                })
-                                .when(dir_missing(&file.path), |row| row.child(div().flex_1()))
-                                .when_some(additions, |row, additions| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .text_ui_small()
-                                            .text_color(theme.success_foreground)
-                                            .child(format!("+{additions}")),
-                                    )
-                                })
-                                .when_some(deletions, |row, deletions| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .text_ui_small()
-                                            .text_color(theme.danger)
-                                            .child(format!("-{deletions}")),
-                                    )
-                                }),
-                        );
-                    }
-                }
-            },
-        }
-        v_flex().flex_1().min_h_0().w_full().child(header).child(panel).into_any_element()
+                                .truncate()
+                                .text_caption()
+                                .text_color(theme.kit().text_muted)
+                                .child(dir),
+                        )
+                    })
+                    .when(dir_missing(&file.path), |row| row.child(div().flex_1()))
+                    .when_some(file.additions, |row, additions| {
+                        row.child(change_stat(format!("+{additions}"), theme.success_foreground))
+                    })
+                    .when_some(file.deletions, |row, deletions| {
+                        row.child(change_stat(format!("-{deletions}"), theme.danger))
+                    })
+            }))
     }
 
     fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (_summary, rows) = partition_git_changes(changes);
+        let needle = self.changes_search.read(cx).value().trim().to_lowercase();
+        let filtered: Vec<GitChange> =
+            changes.iter().filter(|change| changes_path_matches(&change.path, &needle)).cloned().collect();
+        let (_summary, rows) = partition_git_changes(&filtered);
         let mut stats = h_flex().flex_1().min_w_0().overflow_hidden().items_center().gap(px(tokens::SPACE_2));
-        if !changes.is_empty() {
+        if !filtered.is_empty() {
             stats = stats.child(change_stat(
-                t_args("drawer-turn-file-count", &[("count", (changes.len() as u32).into())]),
+                t_args("drawer-turn-file-count", &[("count", (filtered.len() as u32).into())]),
                 theme.kit().text_muted,
             ));
             let files: Vec<_> = rows
@@ -486,9 +691,14 @@ impl AppView {
                 cx.notify();
             }))
             .into_any_element();
-        let summary_bar = drawer_subheader(h_flex().id("git-changes-summary"), stats, Some(refresh), &theme);
+        let summary_bar = changes_header(Some(stats), Some(refresh), &theme);
         if rows.is_empty() {
-            let empty = div().flex_1().min_h_0().child(empty_state(IconName::Check, t("drawer-git-clean")));
+            // An active search with no hits must not read as "working tree clean".
+            let empty = if needle.is_empty() {
+                changes_empty("git-changes-clean", IconName::Check, "drawer-git-clean")
+            } else {
+                changes_empty("git-changes-nomatch", IconName::Search, "drawer-changes-search-none")
+            };
             return v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(empty).into_any_element();
         }
         let row_count = rows.len();
@@ -814,8 +1024,11 @@ impl AppView {
         let error = self.file_tree.error().map(str::to_owned);
         let truncated = self.file_tree.is_truncated();
         let row_count = self.file_tree.rows().len();
+        let searching = self.file_search_query.is_some();
 
-        let body = if row_count == 0 && error.is_none() {
+        let body = if searching {
+            self.file_search_body(cx).into_any_element()
+        } else if row_count == 0 && error.is_none() {
             div().flex_1().min_h_0().child(empty_state(IconName::FolderOpen, t("files-empty"))).into_any_element()
         } else {
             div()
@@ -968,7 +1181,16 @@ impl AppView {
                 cx.notify();
             }))
             .into_any_element();
-        let header = drawer_subheader(h_flex().id("drawer-files-header"), header_left, Some(refresh), &theme);
+        // The visibility toggles moved to the bottom bar's filter menu; the
+        // header only keeps refresh so the root path has room to breathe.
+        let header_actions =
+            h_flex().id("drawer-files-actions").test_support().flex_none().items_center().gap(px(4.)).child(refresh);
+        let header = drawer_subheader(
+            h_flex().id("drawer-files-header"),
+            header_left,
+            Some(header_actions.into_any_element()),
+            &theme,
+        );
 
         v_flex()
             .flex_1()
@@ -1024,6 +1246,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -1262,7 +1485,7 @@ mod tests {
                 view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), Some(git)),window,cx);
             });
             window.render_frame(cx);
-            assert!(window.try_find("git-changes-summary").is_some());
+            assert!(window.try_find("drawer-changes-header").is_some());
             assert!(window.try_find(("git-group", 0usize)).is_some());
             assert_eq!(window.find(("git-file", 0usize)).bounds().size.height, gpui::px(26.));
             assert!(window.try_find(("panel-file",1usize)).is_none());
@@ -1386,7 +1609,13 @@ mod tests {
             assert!(view.file_tree.rows().is_empty());
         });
         let session = SessionId::new("remote");
-        let entry = FileEntry { rel_path: "server.rs".into(), name: "server.rs".into(), is_dir: false };
+        let entry = FileEntry {
+            rel_path: "server.rs".into(),
+            name: "server.rs".into(),
+            is_dir: false,
+            is_hidden: false,
+            ignored: false,
+        };
         let tree = Contents::Directory {
             path: repo.path().display().to_string(),
             parent: None,
@@ -1842,7 +2071,7 @@ mod tests {
 
     #[gpui::test]
     fn drawer_tabs_share_subheader_geometry_and_refresh_button_position(cx: &mut TestAppContext) {
-        use kith_protocol::files::{GitChange, GitStatus};
+        use kith_protocol::files::{GitChange, GitStatus, TurnFileResult, TurnFileSummary};
         cx.update(gpui_kit::init);
         let repo = tempfile::tempdir().unwrap();
         fs::write(repo.path().join("README.md"), "hello").unwrap();
@@ -1873,7 +2102,7 @@ mod tests {
                 view.apply_update(0, UiUpdate::GitStatus(sid.clone(), Some(dirty)), window, cx);
             });
             window.render_frame(cx);
-            let expected_header = window.find("git-changes-summary").bounds();
+            let expected_header = window.find("drawer-changes-header").bounds();
             let changes_refresh = window.find("git-changes-refresh").bounds();
             assert_eq!(expected_header.size.height, gpui::px(crate::theme::tokens::DRAWER_SUBHEADER_HEIGHT));
             assert!(window.try_find("changes-uncommitted").is_none());
@@ -1882,6 +2111,13 @@ mod tests {
             let changes_footer = window.find("drawer-changes-footer").bounds();
             assert_eq!(changes_footer.size.height, gpui::px(crate::theme::tokens::DRAWER_FOOTER_HEIGHT));
             assert!(changes_footer.top() > expected_header.bottom());
+            let filter = window.find("drawer-baseline-filter").bounds();
+            let search_box = window.find("changes-search-input").bounds();
+            assert_eq!(filter.size.height, search_box.size.height, "footer controls must share one height");
+            assert!(
+                search_box.right() >= changes_footer.right() - gpui::px(20.) && search_box.left() >= filter.right(),
+                "changes search should span the remaining footer width: {search_box:?} footer {changes_footer:?}",
+            );
 
             // Clean git state keeps the exact same subheader geometry and refresh button position.
             let clean = GitStatus { branch: "main".into(), changes: vec![] };
@@ -1889,18 +2125,44 @@ mod tests {
                 view.apply_update(0, UiUpdate::GitStatus(sid.clone(), Some(clean)), window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(window.find("git-changes-summary").bounds(), expected_header);
+            assert_eq!(window.find("drawer-changes-header").bounds(), expected_header);
             assert_eq!(window.find("git-changes-refresh").bounds(), changes_refresh);
+            let empty_bounds = window.find("git-changes-clean").bounds();
 
-            // Last-turn baseline uses the same subheader geometry and keeps the bottom filter bar.
+            let turn = TurnFileResult {
+                turn: 1,
+                complete: true,
+                duration_ms: 1000,
+                model_ms: 500,
+                output_tokens: None,
+                prompt_entry: None,
+                files: vec![],
+            };
             app.update(cx, |view, cx| {
                 view.turn_baseline = true;
-                cx.notify();
+                view.apply_update(0, UiUpdate::TurnFiles(sid.clone(), Ok(vec![turn.clone()])), window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(window.find("turn-changes-summary").bounds(), expected_header);
-            assert!(window.try_find("turn-changes-list").is_some());
+            assert_eq!(window.find("drawer-changes-header").bounds(), expected_header);
+            assert_eq!(window.find("turn-changes-empty").bounds(), empty_bounds);
             assert_eq!(window.find("drawer-changes-footer").bounds(), changes_footer);
+
+            let turn = TurnFileResult {
+                files: vec![TurnFileSummary {
+                    path: "README.md".into(),
+                    before_exists: true,
+                    after_exists: true,
+                    additions: Some(1),
+                    deletions: Some(0),
+                }],
+                ..turn
+            };
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::TurnFiles(sid.clone(), Ok(vec![turn])), window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("drawer-changes-header").bounds(), expected_header);
+            assert!(window.try_find(("turn-file", 0usize)).is_some());
             app.update(cx, |view, cx| {
                 view.turn_baseline = false;
                 cx.notify();
@@ -1929,7 +2191,7 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
-            assert!(window.try_find("git-unavailable").is_some());
+            assert_eq!(window.find("git-unavailable").bounds(), empty_bounds);
             assert_eq!(window.find("drawer-changes-header").bounds(), files_header);
             assert_eq!(window.find("drawer-changes-footer").bounds().bottom(), changes_footer.bottom());
 
@@ -2072,6 +2334,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("turn-changes-none").is_some());
             assert!(window.try_find("turn-changes-loading").is_none());
+            assert!(window.try_find("drawer-changes-header").is_some());
         });
 
         let sid = SessionId::new("s-empty");

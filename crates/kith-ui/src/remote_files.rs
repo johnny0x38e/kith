@@ -1,7 +1,7 @@
 use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
-use super::session_actions::dialog_header;
+use super::session_actions::{dialog_actions, dialog_form, form_dialog_content, titled_dialog};
 use super::tabs::{TabKind, preview_language};
 use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
@@ -279,12 +279,7 @@ impl Render for FolderPickerDialog {
             .child(div().size_full().overflow_y_scrollbar().id("server-folders-scroll").child(list));
 
         let selected = current_path.clone();
-        let footer = h_flex()
-            .w_full()
-            .items_center()
-            .justify_end()
-            .gap(px(tokens::SPACE_2))
-            .pt(px(tokens::SPACE_1))
+        let footer = dialog_actions()
             .child(
                 Button::new("folder-cancel")
                     .outline()
@@ -307,14 +302,14 @@ impl Render for FolderPickerDialog {
                     })),
             );
 
-        v_flex()
+        let body = v_flex()
             .w_full()
             .gap(px(tokens::SPACE_3))
             .child(service_banner)
             .child(path_bar)
             .child(sub_bar)
-            .child(folder_box)
-            .child(footer)
+            .child(folder_box);
+        dialog_form(body, footer)
     }
 }
 
@@ -332,12 +327,8 @@ impl AppView {
         });
         self.folder_picker = Some(dialog_view.downgrade());
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .w(px(tokens::SESSION_DETAIL_WIDTH))
-                .rounded(px(tokens::CARD_RADIUS))
-                .close_button(false)
-                .title(dialog_header(t("sidebar-add-project")))
-                .child(dialog_view.clone())
+            let dialog = titled_dialog(dialog, t("sidebar-add-project"));
+            form_dialog_content(dialog, dialog_view.clone())
         });
     }
 
@@ -479,8 +470,20 @@ mod tests {
                 path: "/home/johnny".into(),
                 parent: Some("/home".into()),
                 entries: vec![
-                    FileEntry { rel_path: ".cache".into(), name: ".cache".into(), is_dir: true },
-                    FileEntry { rel_path: "Projects".into(), name: "Projects".into(), is_dir: true },
+                    FileEntry {
+                        rel_path: ".cache".into(),
+                        name: ".cache".into(),
+                        is_dir: true,
+                        is_hidden: false,
+                        ignored: false,
+                    },
+                    FileEntry {
+                        rel_path: "Projects".into(),
+                        name: "Projects".into(),
+                        is_dir: true,
+                        is_hidden: false,
+                        ignored: false,
+                    },
                 ],
                 truncated: false,
             };

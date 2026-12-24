@@ -238,6 +238,8 @@ pub struct SessionSummary {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub status: SessionStatus,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_attention: bool,
     pub last_event_seq: u64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -565,7 +567,10 @@ async fn browse(
             return Ok(Json(kith_protocol::files::Contents::Text { text }));
         }
         Browse::Folders { .. } => None,
-        Browse::Tree { session, .. } | Browse::Preview { session, .. } => {
+        Browse::Tree { session, .. }
+        | Browse::Preview { session, .. }
+        | Browse::Download { session, .. }
+        | Browse::Search { session, .. } => {
             let id = session.clone();
             state
                 .sessions
@@ -948,10 +953,12 @@ async fn list_sessions(
     let limit = query.limit.unwrap_or(50);
     let metas = state.sessions.list_sessions_with_archived(query.project_id, query.include_archived, limit).await?;
     let generating = state.sessions.generating_title_sessions();
+    let attention = state.sessions.attention_sessions();
     let sessions = metas
         .into_iter()
         .map(|m| {
             let title_generating = generating.contains(&m.id);
+            let pending_attention = attention.contains(&m.id);
             SessionSummary {
                 id: m.id,
                 project_id: m.project_id,
@@ -962,6 +969,7 @@ async fn list_sessions(
                 model: m.model,
                 permission_mode: m.permission_mode,
                 status: m.status,
+                pending_attention,
                 last_event_seq: m.last_event_seq,
                 created_at: m.created_at,
                 updated_at: m.updated_at,
@@ -1337,10 +1345,12 @@ async fn service_events(
 async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiError> {
     let metas = state.sessions.list_sessions_with_archived(None, false, 200).await?;
     let generating = state.sessions.generating_title_sessions();
+    let attention = state.sessions.attention_sessions();
     Ok(metas
         .into_iter()
         .map(|m| {
             let title_generating = generating.contains(&m.id);
+            let pending_attention = attention.contains(&m.id);
             SessionSummary {
                 id: m.id,
                 project_id: m.project_id,
@@ -1351,6 +1361,7 @@ async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiEr
                 model: m.model,
                 permission_mode: m.permission_mode,
                 status: m.status,
+                pending_attention,
                 last_event_seq: m.last_event_seq,
                 created_at: m.created_at,
                 updated_at: m.updated_at,

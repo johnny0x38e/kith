@@ -22,6 +22,14 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
+    /// Recursive workspace file-name search; `seq` discards stale replies.
+    SearchFiles {
+        session: SessionId,
+        query: String,
+        show_hidden: bool,
+        include_ignored: bool,
+        seq: u64,
+    },
     Send(SessionId, String, Vec<kith_protocol::message::ImageAttachment>, BusyMode),
     Queue(SessionId, i64, QueueAction),
     Interrupt {
@@ -44,6 +52,13 @@ pub(super) enum UiCmd {
         id: kith_protocol::ids::ArtifactId,
         name: String,
         download: bool,
+    },
+    /// Download a remote session file (bounded) and open it locally.
+    /// (Unused on web: the browser cannot open local files.)
+    #[allow(dead_code)]
+    DownloadFile {
+        session: SessionId,
+        path: String,
     },
     GitDiff {
         id: SessionId,
@@ -156,7 +171,7 @@ pub(super) enum UiCmd {
     ClearOwnerPassword,
     RefreshRemote,
     UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest),
-    ShareWeb(String),
+    ShareWeb(String, u64),
     CreateDevice {
         label: String,
     },
@@ -230,6 +245,10 @@ pub(super) enum UiCmd {
 #[derive(Debug)]
 pub(super) enum UiUpdate {
     Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
+    FileSearchResults {
+        seq: u64,
+        result: Result<super::app::FileSearchOutcome, String>,
+    },
     ApprovalResult {
         id: PermissionRequestId,
         result: Result<(), String>,
@@ -257,6 +276,11 @@ pub(super) enum UiUpdate {
         result: Result<kith_protocol::artifact::ArtifactContent, String>,
         download: bool,
     },
+    /// Bytes of a remote file fetched for local opening.
+    FileDownloaded {
+        path: String,
+        result: Result<(String, Vec<u8>), String>,
+    },
     GitDiff {
         session: SessionId,
         path: String,
@@ -276,6 +300,10 @@ pub(super) enum UiUpdate {
     Plugins(Vec<kith_client::PluginSummary>),
     Skills(Vec<kith_client::SkillToggleState>),
     McpDocument {
+        project: Option<kith_protocol::ids::ProjectId>,
+        result: Result<String, String>,
+    },
+    McpSaved {
         project: Option<kith_protocol::ids::ProjectId>,
         result: Result<String, String>,
     },
@@ -307,7 +335,7 @@ pub(super) enum UiUpdate {
     AuthMethods(bool),
     PasswordAction(Result<bool, String>),
     RemoteAccess(Result<kith_protocol::remote::RemoteAccessStatus, String>),
-    LoginLink(String, Result<kith_protocol::auth::IssuedLoginCode, String>),
+    LoginLink(u64, Result<kith_protocol::auth::IssuedLoginCode, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
@@ -318,7 +346,7 @@ pub(super) enum UiUpdate {
     SessionDeleted(SessionId),
     ProjectDeleted(ProjectId),
     Extensions(SessionExtensions),
-    MemoryAction(Result<(), String>),
+    MemoryAction(String, Result<(), String>),
     Queue(SessionId, Vec<QueuedMessage>),
     /// A session snapshot request is in flight (K-260).
     SessionLoading(SessionId),
@@ -503,15 +531,16 @@ enum FollowOutcome {
 async fn refresh_scoped_memories(
     client: &FetchSse,
     out: &LinkOut,
+    id: String,
     scope: kith_protocol::memory::MemoryScope,
     project: Option<&ProjectId>,
 ) {
     match client.list_memories(scope, project).await {
         Ok(memories) => {
             out.send(UiUpdate::ScopedMemories(memories));
-            out.send(UiUpdate::MemoryAction(Ok(())));
+            out.send(UiUpdate::MemoryAction(id, Ok(())));
         }
-        Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
+        Err(err) => out.send(UiUpdate::MemoryAction(id, Err(super::i18n::localize_client_error(&err)))),
     }
 }
 
@@ -548,6 +577,29 @@ async fn apply_cmd(
                         tool,
                         result.map_err(|err| super::i18n::localize_client_error(&err)),
                     ));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::SearchFiles { session, query, show_hidden, include_ignored, seq } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let req = Browse::Search { session, query, show_hidden, include_ignored };
+                match client.browse(&req).await {
+                    Ok(Contents::SearchResults { entries }) => {
+                        reply.send(UiUpdate::FileSearchResults {
+                            seq,
+                            result: Ok(super::app::FileSearchOutcome { entries }),
+                        });
+                    }
+                    Ok(_) => reply
+                        .send(UiUpdate::FileSearchResults { seq, result: Err("unexpected search response".into()) }),
+                    Err(ClientError::Unauthorized) => reload_login(),
+                    Err(err) => reply.send(UiUpdate::FileSearchResults {
+                        seq,
+                        result: Err(super::i18n::localize_client_error(&err)),
+                    }),
                 }
             });
             CmdEffect::Stay
@@ -739,6 +791,20 @@ async fn apply_cmd(
             });
             CmdEffect::Stay
         }
+        UiCmd::DownloadFile { session, path } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let req = kith_protocol::files::Browse::Download { session, path: path.clone() };
+                let result = match client.browse(&req).await {
+                    Ok(kith_protocol::files::Contents::Binary { file_name, bytes }) => Ok((file_name, bytes)),
+                    Ok(_) => Err("unexpected browse response".into()),
+                    Err(err) => Err(super::i18n::localize_client_error(&err)),
+                };
+                reply.send(UiUpdate::FileDownloaded { path, result });
+            });
+            CmdEffect::Stay
+        }
         UiCmd::GitDiff { id, path, staged } => {
             let client = client.clone();
             let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
@@ -868,7 +934,7 @@ async fn apply_cmd(
             {
                 out.send(UiUpdate::Plugins(list));
             }
-            out.send(UiUpdate::McpDocument { project, result });
+            out.send(UiUpdate::McpSaved { project, result });
             CmdEffect::Stay
         }
         UiCmd::SetSkillGlobal { name, enabled } => {
@@ -1046,12 +1112,12 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::ShareWeb(origin) => {
+        UiCmd::ShareWeb(origin, request) => {
             match client.issue_login_code(&origin, true).await {
-                Ok(link) => out.send(UiUpdate::LoginLink(origin, Ok(link))),
+                Ok(link) => out.send(UiUpdate::LoginLink(request, Ok(link))),
                 Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
                 Err(ClientError::Unauthorized) => reload_login(),
-                Err(err) => out.send(UiUpdate::LoginLink(origin, Err(super::i18n::localize_client_error(&err)))),
+                Err(err) => out.send(UiUpdate::LoginLink(request, Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -1227,15 +1293,15 @@ async fn apply_cmd(
         }
         UiCmd::DeleteMemory { id, scope, project } => {
             match client.delete_memory(&id).await {
-                Ok(()) => refresh_scoped_memories(client, out, scope, project.as_ref()).await,
-                Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
+                Ok(()) => refresh_scoped_memories(client, out, id, scope, project.as_ref()).await,
+                Err(err) => out.send(UiUpdate::MemoryAction(id, Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
         UiCmd::UpdateMemory { id, content, scope, project } => {
             match client.update_memory(&id, &content).await {
-                Ok(()) => refresh_scoped_memories(client, out, scope, project.as_ref()).await,
-                Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
+                Ok(()) => refresh_scoped_memories(client, out, id, scope, project.as_ref()).await,
+                Err(err) => out.send(UiUpdate::MemoryAction(id, Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }

@@ -2,6 +2,7 @@ use super::app::AppView;
 use super::error_ui;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
+use super::service_dialog::ServiceFieldError;
 use super::settings::{
     settings_card, settings_card_with_header, settings_empty_row, settings_icon_button, settings_note_row,
     settings_service_row,
@@ -272,6 +273,7 @@ pub(super) struct ConnectionForm {
     pub(super) dialog: Option<gpui_kit::component::dialog::DialogId>,
     pub(super) revision: u64,
     pub(super) busy: bool,
+    pub(super) show_validation: bool,
     pending: Option<Task<()>>,
 }
 
@@ -285,12 +287,13 @@ impl ConnectionForm {
             dialog: None,
             revision: 0,
             busy: false,
+            show_validation: false,
             pending: None,
         }
     }
 
-    fn candidate(&self, services: &[SavedService], cx: &App) -> SavedService {
-        let url = HttpSseTransport::server_origin(&self.url.read(cx).value()).unwrap_or_default();
+    pub(super) fn candidate(&self, services: &[SavedService], cx: &App) -> Result<SavedService, ServiceFieldError> {
+        let url = HttpSseTransport::server_origin(&self.url.read(cx).value()).ok_or(ServiceFieldError::InvalidUrl)?;
         let mut token = self.token.read(cx).value().trim().to_owned();
         let existing = self.editing.as_ref().and_then(|id| services.iter().find(|s| &s.id == id));
         if token.is_empty()
@@ -299,12 +302,15 @@ impl ConnectionForm {
         {
             token.clone_from(&existing.token);
         }
-        SavedService {
+        if token.is_empty() {
+            return Err(ServiceFieldError::MissingToken);
+        }
+        Ok(SavedService {
             id: self.editing.clone().unwrap_or_default(),
             name: self.name.read(cx).value().trim().to_owned(),
             url,
             token,
-        }
+        })
     }
 }
 
@@ -368,7 +374,7 @@ impl AppView {
         if previous != next {
             self.service_views.insert(previous, self.capture_service_view(cx));
         }
-        self.clear_login_link();
+        self.clear_login_link(window, cx);
         self.server = candidate.clone();
         let mut restored = self.service_views.get(&next).cloned().unwrap_or_default();
         if let Some(id) = open {
@@ -414,7 +420,10 @@ impl AppView {
             Some(id) => match self.services.iter().find(|service| service.id == id && service.usable()) {
                 Some(service) => service.server(),
                 None => {
-                    self.open_settings_at(SettingsTab::Connection, None, window, cx);
+                    // Clicking a system notification must not drag the owner into
+                    // Settings/Connections. Report the unavailable service and
+                    // keep whatever page they were on.
+                    super::error_ui::push_error(t("notification-service-unavailable"), window, cx);
                     return;
                 }
             },
@@ -468,17 +477,15 @@ impl AppView {
         if form.busy {
             return;
         }
-        let candidate = form.candidate(&self.services, cx);
-        if candidate.url.is_empty() {
-            error_ui::push_error(t("server-invalid"), window, cx);
-            cx.notify();
-            return;
-        }
-        if candidate.token.trim().is_empty() {
-            error_ui::push_error(t("server-missing-token"), window, cx);
-            cx.notify();
-            return;
-        }
+        form.show_validation = true;
+        let candidate = match form.candidate(&self.services, cx) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                error.focus(form, window, cx);
+                cx.notify();
+                return;
+            }
+        };
         let target = candidate.server();
         form.busy = true;
         let revision = form.revision;
@@ -489,7 +496,7 @@ impl AppView {
                 return;
             }
             page.connection.busy = false;
-            if page.connection.candidate(&view.services, cx) != probe {
+            if page.connection.candidate(&view.services, cx).as_ref().ok() != Some(&probe) {
                 cx.notify();
                 return;
             }
@@ -779,6 +786,7 @@ mod switch_tests {
     use super::{AppView, SavedService};
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
     use kith_client::SessionSummary;
@@ -795,6 +803,7 @@ mod switch_tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -879,6 +888,33 @@ mod switch_tests {
                 assert!(view.server.id.is_none());
                 assert_eq!(view.current.as_ref().map(|id| id.as_str()), Some("local-1"));
             });
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_notification_for_a_missing_service_stays_on_the_current_page(cx: &mut TestAppContext) {
+        use crate::i18n::t;
+
+        cx.update(gpui_kit::init);
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            let app = app.unwrap();
+            app.update(cx, |view, cx| {
+                view.current = Some(SessionId::new("local-1"));
+                view.open_session_on_service(Some("deleted-service".into()), SessionId::new("remote-9"), window, cx);
+                assert!(view.settings.is_none(), "must not jump to Settings/Connections");
+                assert_eq!(view.current.as_ref().map(|id| id.as_str()), Some("local-1"));
+            });
+            assert!(!window.notifications(cx).is_empty(), "must report the unavailable service");
+            let _ = t("notification-service-unavailable");
         });
     }
 }

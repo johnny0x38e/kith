@@ -3,16 +3,18 @@ use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::model_picker::ModelPickerPopover;
 use super::provider_icon::provider_icon;
+use super::session_actions::{dialog_action_button, dialog_actions, dialog_form};
+use super::settings::dialogs::{SettingsEditor, cancel_button};
 use super::settings::{
     action_button, choice, dropdown_trigger, provider_name, segment_bar, segment_button, settings_card,
-    settings_card_with_header, settings_choice_button, settings_detail_row, settings_empty_row, settings_icon_button,
-    settings_row, settings_status_dot, settings_switch,
+    settings_card_with_header, settings_choice_button, settings_detail_row, settings_dialog_field, settings_empty_row,
+    settings_icon_button, settings_row, settings_segmented_control, settings_status_dot, settings_switch,
 };
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::provider::{
@@ -36,7 +38,6 @@ pub(super) enum OpenAiAuthTab {
 pub(super) enum ModelView {
     Overview,
     Provider(String),
-    AddProvider,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,7 +78,6 @@ pub(super) struct ModelSettingsState {
     new_api_key: Entity<InputState>,
     search: Entity<InputState>,
     filter: ModelFilter,
-    adding_model: bool,
     new_model_id: Entity<InputState>,
     pub(super) editing_model: Option<ModelEditorState>,
 }
@@ -102,7 +102,6 @@ impl ModelSettingsState {
             new_api_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("settings-api-key-enter"))),
             search: cx.new(|cx| InputState::new(window, cx).placeholder(t("model-search"))),
             filter: ModelFilter::All,
-            adding_model: false,
             new_model_id: cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-model-add-placeholder"))),
             editing_model: None,
         }
@@ -125,7 +124,6 @@ impl ModelSettingsState {
         self.view = ModelView::Provider(option.id.clone());
         self.clear_status();
         self.confirm_delete = false;
-        self.adding_model = false;
         self.editing_model = None;
         self.filter = ModelFilter::All;
         self.edit_kind = option.kind.clone();
@@ -145,8 +143,7 @@ impl ModelSettingsState {
         self.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
     }
 
-    fn open_add_provider(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
-        self.view = ModelView::AddProvider;
+    fn reset_new_provider(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
         self.clear_status();
         self.confirm_delete = false;
         self.editing_model = None;
@@ -161,7 +158,6 @@ impl ModelSettingsState {
         self.view = ModelView::Overview;
         self.clear_status();
         self.confirm_delete = false;
-        self.adding_model = false;
         self.editing_model = None;
     }
 }
@@ -300,7 +296,6 @@ impl AppView {
     ) -> Vec<AnyElement> {
         match &state.view {
             ModelView::Overview => self.model_overview_cards(theme, kit, cx),
-            ModelView::AddProvider => self.add_provider_cards(state, theme, kit, cx),
             ModelView::Provider(id) => self.provider_detail_cards(state, id, theme, kit, cx),
         }
     }
@@ -506,12 +501,7 @@ impl AppView {
             .ghost()
             .icon(IconName::Plus)
             .label(t("settings-provider-add"))
-            .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(page) = &mut this.settings {
-                    page.models.open_add_provider(window, cx);
-                }
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.open_add_provider(window, cx)))
             .into_any_element();
 
         let providers_card =
@@ -519,34 +509,27 @@ impl AppView {
         vec![defaults_card, providers_card]
     }
 
-    fn add_provider_cards(
-        &self,
-        state: &ModelSettingsState,
-        theme: &Theme,
-        kit: &KithTokens,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let back_bar = h_flex()
-            .w_full()
-            .max_w(px(tokens::SETTINGS_CARD_WIDTH))
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .child(
-                action_button(Button::new("models-back-overview"))
-                    .ghost()
-                    .icon(IconName::ChevronLeft)
-                    .label(t("settings-tab-model"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.models.return_to_overview();
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(div().text_ui().text_color(theme.kit().text_muted).child("/"))
-            .child(div().text_ui_medium().child(t("settings-provider-add")))
-            .into_any_element();
+    fn open_add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else { return };
+        page.models.reset_new_provider(window, cx);
+        let focus = page.models.new_id.focus_handle(cx);
+        self.open_settings_editor(
+            SettingsEditor::Provider,
+            t("settings-provider-add"),
+            Self::render_add_provider,
+            |view| view.settings.as_ref().is_none_or(|page| page.models.pending_open_provider.is_none()),
+            window,
+            cx,
+        );
+        focus.focus(window, cx);
+    }
 
+    fn render_add_provider(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(page) = &self.settings else { return div().into_any_element() };
+        let state = &page.models;
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let saving = state.pending_open_provider.is_some();
         let kinds = ["openai_compat", "anthropic", "aggregator"]
             .into_iter()
             .map(|kind| {
@@ -562,89 +545,66 @@ impl AppView {
                 )
             })
             .collect();
-
-        let mut rows = vec![
-            settings_row(
-                theme,
+        let kind = if saving {
+            dropdown_trigger("new-provider-kind", kind_label(&state.new_kind), &kit).disabled(true).into_any_element()
+        } else {
+            settings_choice_button("new-provider-kind", kind_label(&state.new_kind), kinds, &kit)
+        };
+        let body = v_flex()
+            .id("add-provider-dialog")
+            .test_support()
+            .w_full()
+            .gap(px(tokens::SPACE_3))
+            .child(settings_dialog_field(
+                &theme,
                 t("settings-provider-id"),
                 Some(t("settings-provider-id-hint")),
-                Input::new(&state.new_id).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ),
-            settings_row(
-                theme,
-                t("settings-provider-kind"),
-                None,
-                settings_choice_button("new-provider-kind", kind_label(&state.new_kind), kinds, kit),
-            ),
-            settings_row(
-                theme,
+                Input::new(&state.new_id).disabled(saving),
+            ))
+            .child(settings_row(&theme, t("settings-provider-kind"), None, kind))
+            .child(settings_dialog_field(
+                &theme,
                 t("settings-provider-base-url"),
                 Some(t("settings-provider-base-url-hint")),
-                Input::new(&state.new_base_url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ),
-            settings_row(
-                theme,
+                Input::new(&state.new_base_url).disabled(saving),
+            ))
+            .child(settings_row(
+                &theme,
                 t("settings-provider-require-key"),
                 Some(t("settings-provider-require-key-hint")),
                 settings_switch("new-provider-require-key", state.new_require_key, cx, |this, value, _, cx| {
-                    if let Some(page) = &mut this.settings {
+                    if let Some(page) = &mut this.settings
+                        && page.models.pending_open_provider.is_none()
+                    {
                         page.models.new_require_key = value;
                     }
                     cx.notify();
                 }),
-            ),
-        ];
-        if state.new_require_key {
-            rows.push(settings_row(
-                theme,
-                t("settings-api-key"),
-                None,
-                Input::new(&state.new_api_key).mask_toggle().w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ));
-        }
-        if let Some(msg) = state.message.as_ref() {
-            rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.kit().text_muted)
-                    .child(msg.clone())
-                    .into_any_element(),
+            ))
+            .when(state.new_require_key, |form| {
+                form.child(settings_dialog_field(
+                    &theme,
+                    t("settings-api-key"),
+                    None,
+                    Input::new(&state.new_api_key).mask_toggle().disabled(saving),
+                ))
+            });
+        let actions =
+            dialog_actions().child(cancel_button("cancel-add-provider", t("session-checkpoint-cancel"), saving)).child(
+                dialog_action_button(Button::new("submit-add-provider"))
+                    .primary()
+                    .label(t("settings-provider-create"))
+                    .disabled(saving)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_custom_provider(window, cx))),
             );
-        }
-        rows.push(
-            h_flex()
-                .w_full()
-                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
-                .items_center()
-                .justify_end()
-                .gap(px(tokens::SPACE_2))
-                .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                .child(
-                    action_button(Button::new("cancel-add-provider"))
-                        .ghost()
-                        .label(t("session-checkpoint-cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(page) = &mut this.settings {
-                                page.models.return_to_overview();
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    action_button(Button::new("submit-add-provider"))
-                        .primary()
-                        .label(t("settings-provider-create"))
-                        .on_click(cx.listener(|this, _, window, cx| this.create_custom_provider(window, cx))),
-                )
-                .into_any_element(),
-        );
-
-        vec![back_bar, settings_card(theme, kit, t("settings-provider-add"), rows)]
+        dialog_form(body, actions)
     }
 
     fn create_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
+        if page.models.pending_open_provider.is_some() {
+            return;
+        }
         let id = page.models.new_id.read(cx).value().trim().to_owned();
         let base_url = page.models.new_base_url.read(cx).value().trim().to_owned();
         let kind = page.models.new_kind.clone();
@@ -675,12 +635,11 @@ impl AppView {
             set_default: Some(false),
             ..Default::default()
         };
-        if let Some(page) = &mut self.settings {
-            page.models.pending_open_provider = Some(id);
-            page.models.clear_status();
-        }
         if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err() {
             super::error_ui::push_error(t("settings-link-closed"), window, cx);
+        } else if let Some(page) = &mut self.settings {
+            page.models.pending_open_provider = Some(id);
+            page.models.clear_status();
         }
         cx.notify();
     }
@@ -1118,68 +1077,17 @@ impl AppView {
             );
         }
         if option.plan_account.is_none() {
+            let provider = provider.clone();
             header_actions = header_actions.child(
-                settings_icon_button("toggle-add-model", IconName::Plus, t("settings-model-add"))
-                    .toggled(state.adding_model)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.models.adding_model = !page.models.adding_model;
-                            page.models.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
-                        }
-                        cx.notify();
-                    })),
+                settings_icon_button("toggle-add-model", IconName::Plus, t("settings-model-add")).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.open_add_model(provider.clone(), window, cx);
+                    }),
+                ),
             );
         }
 
         let mut rows = Vec::new();
-        if state.adding_model {
-            let pid = provider.clone();
-            rows.push(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .py(px(tokens::SPACE_3))
-                    .child(div().flex_1().min_w_0().child(Input::new(&state.new_model_id)))
-                    .child(
-                        action_button(Button::new("confirm-add-model"))
-                            .primary()
-                            .label(t("settings-model-add-confirm"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let Some(page) = &mut this.settings else { return };
-                                let model_id = page.models.new_model_id.read(cx).value().trim().to_owned();
-                                if !is_valid_model_id(&model_id) {
-                                    super::error_ui::push_error(t("settings-provider-invalid-model"), window, cx);
-                                    cx.notify();
-                                    return;
-                                }
-                                page.models.adding_model = false;
-                                page.models.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
-                                let req = SaveProviderRequest {
-                                    provider: pid.clone(),
-                                    add_model: Some(model_id),
-                                    set_default: Some(false),
-                                    ..Default::default()
-                                };
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req));
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        action_button(Button::new("cancel-add-model"))
-                            .ghost()
-                            .label(t("session-checkpoint-cancel"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(page) = &mut this.settings {
-                                    page.models.adding_model = false;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
-
         if !option.models.is_empty() {
             rows.push(
                 h_flex()
@@ -1238,8 +1146,6 @@ impl AppView {
                 }
             }
             shown += 1;
-            let is_editing =
-                state.editing_model.as_ref().is_some_and(|ed| ed.provider == provider && ed.model_id == item.id);
             let label: SharedString = item.display_name.as_ref().unwrap_or(&item.id).clone().into();
             let has_thinking = matches!(&item.capabilities.reasoning, Capability::Supported { .. });
             let ctx_text = (item.context_window > 0).then(|| format_context_window(item.context_window));
@@ -1305,7 +1211,7 @@ impl AppView {
                 );
             }
 
-            let mut row_block = v_flex().w_full().child(
+            let row_block = v_flex().w_full().child(
                 h_flex()
                     .w_full()
                     .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
@@ -1330,12 +1236,11 @@ impl AppView {
                             .child(meta)
                             .child(
                                 settings_icon_button(("edit-model", index), IconName::Settings, t("model-configure"))
-                                    .toggled(is_editing)
                                     .on_click(cx.listener({
                                         let provider = provider.clone();
                                         let item = item_clone.clone();
                                         move |this, _, window, cx| {
-                                            this.toggle_model_editor(&provider, &item, window, cx);
+                                            this.open_model_parameters(&provider, &item, window, cx);
                                         }
                                     })),
                             )
@@ -1351,9 +1256,6 @@ impl AppView {
                     ),
             );
 
-            if is_editing && let Some(editor) = state.editing_model.as_ref() {
-                row_block = row_block.child(self.render_inline_model_editor(editor, option, item, theme, kit, cx));
-            }
             rows.push(row_block.into_any_element());
         }
 
@@ -1365,25 +1267,63 @@ impl AppView {
         settings_card_with_header(theme, kit, title, Some(header_actions.into_any_element()), rows)
     }
 
-    fn toggle_model_editor(
+    fn open_add_model(&mut self, provider: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else { return };
+        page.models.new_model_id.update(cx, |state, cx| state.set_value("", window, cx));
+        let focus = page.models.new_model_id.focus_handle(cx);
+        self.open_settings_editor(
+            SettingsEditor::AddModel,
+            t("settings-model-add"),
+            move |this, cx| {
+                let Some(page) = &this.settings else { return div().into_any_element() };
+                let provider = provider.clone();
+                let body = v_flex()
+                    .id("add-model-dialog")
+                    .test_support()
+                    .w_full()
+                    .child(Input::new(&page.models.new_model_id).aria_label(t("settings-model-add-placeholder")));
+                let actions = dialog_actions()
+                    .child(cancel_button("cancel-add-model", t("session-checkpoint-cancel"), false))
+                    .child(
+                        dialog_action_button(Button::new("confirm-add-model"))
+                            .primary()
+                            .label(t("settings-model-add-confirm"))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                let Some(page) = &view.settings else { return };
+                                let model_id = page.models.new_model_id.read(cx).value().trim().to_owned();
+                                if !is_valid_model_id(&model_id) {
+                                    super::error_ui::push_error(t("settings-provider-invalid-model"), window, cx);
+                                    return;
+                                }
+                                let request = SaveProviderRequest {
+                                    provider: provider.clone(),
+                                    add_model: Some(model_id),
+                                    set_default: Some(false),
+                                    ..Default::default()
+                                };
+                                if view.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_ok() {
+                                    view.close_settings_editor(SettingsEditor::AddModel, window, cx);
+                                } else {
+                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                                }
+                            })),
+                    );
+                dialog_form(body, actions)
+            },
+            |_| true,
+            window,
+            cx,
+        );
+        focus.focus(window, cx);
+    }
+
+    fn open_model_parameters(
         &mut self,
         provider: &str,
         item: &ProviderModelInfo,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let already_open = self
-            .settings
-            .as_ref()
-            .and_then(|page| page.models.editing_model.as_ref())
-            .is_some_and(|ed| ed.provider == provider && ed.model_id == item.id);
-        if already_open {
-            if let Some(page) = &mut self.settings {
-                page.models.editing_model = None;
-            }
-            cx.notify();
-            return;
-        }
         let opts = self
             .config
             .model
@@ -1447,10 +1387,37 @@ impl AppView {
         if let Some(page) = &mut self.settings {
             page.models.editing_model = Some(editor);
         }
-        cx.notify();
+        let title = item.display_name.as_deref().unwrap_or(&item.id);
+        self.open_settings_editor(
+            SettingsEditor::ModelParameters,
+            format!("{} · {title}", t("model-configure")).into(),
+            Self::render_model_parameters,
+            |view| {
+                if let Some(page) = &mut view.settings {
+                    page.models.editing_model = None;
+                }
+                true
+            },
+            window,
+            cx,
+        );
     }
 
-    fn render_inline_model_editor(
+    fn render_model_parameters(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(editor) = self.settings.as_ref().and_then(|page| page.models.editing_model.as_ref()) else {
+            return div().into_any_element();
+        };
+        let Some(option) = self.providers.providers.iter().find(|provider| provider.id == editor.provider) else {
+            return div().into_any_element();
+        };
+        let Some(item) = option.models.iter().find(|item| item.id == editor.model_id) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        self.model_parameter_fields(editor, option, item, &theme, &theme.kit(), cx)
+    }
+
+    fn model_parameter_fields(
         &self,
         editor: &ModelEditorState,
         option: &ProviderOption,
@@ -1460,20 +1427,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let detected = &item.detected_capabilities;
-        let mut panel = v_flex()
-            .id("inline-model-editor")
-            .test_support()
-            .w_full()
-            .mb(px(tokens::SPACE_3))
-            .p(px(tokens::SPACE_3))
-            .rounded(px(tokens::CARD_RADIUS))
-            .bg(kit.layer_01)
-            .border_1()
-            .border_color(kit.border_muted)
-            .gap(px(tokens::SPACE_2 + tokens::SPACE_0_5));
-
-        // 1. Context window & max output side by side.
-        panel = panel.child(
+        let mut limits = v_flex().w_full().gap(px(tokens::SPACE_3)).child(
             h_flex()
                 .w_full()
                 .gap(px(tokens::SPACE_3))
@@ -1535,7 +1489,7 @@ impl AppView {
                     }),
                 ),
             ];
-            panel = panel.child(
+            limits = limits.child(
                 h_flex()
                     .w_full()
                     .items_center()
@@ -1545,7 +1499,6 @@ impl AppView {
             );
         }
 
-        // 2. Reasoning configuration: read-only when detected, customizable only when unknown.
         let reasoning_unknown = matches!(detected.reasoning, Capability::Unknown);
         let reasoning_control: AnyElement = if reasoning_unknown {
             h_flex()
@@ -1563,47 +1516,55 @@ impl AppView {
             readonly_cap_value(describe_detected_reasoning(&detected.reasoning), theme)
         };
 
-        panel = panel.child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(tokens::SPACE_3))
-                .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-thinking")))
-                .child(reasoning_control),
-        );
+        let mut reasoning = v_flex()
+            .w_full()
+            .gap(px(tokens::SPACE_3))
+            .p(px(tokens::SPACE_3))
+            .rounded(px(tokens::CARD_RADIUS))
+            .border_1()
+            .border_color(kit.border_muted)
+            .bg(kit.layer_01)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::SPACE_3))
+                    .child(div().text_field_label().child(t("model-thinking")))
+                    .child(reasoning_control),
+            );
 
         if reasoning_unknown && editor.custom_reasoning {
-            let mut checks = h_flex().flex_wrap().gap_x(px(tokens::SPACE_4)).gap_y(px(tokens::SPACE_2));
+            let mut checks = h_flex().w_full().flex_wrap().gap_y(px(tokens::SPACE_2));
             for level in ReasoningEffort::ALL {
                 let active = editor.efforts.contains(&level);
-                checks = checks.child(
-                    Checkbox::new(("effort-level", level as usize)).checked(active).label(effort_name(level)).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
-                                if let Some(pos) = ed.efforts.iter().position(|x| *x == level) {
-                                    if ed.efforts.len() > 1 {
-                                        ed.efforts.remove(pos);
-                                        if ed.effort_default == level {
-                                            ed.effort_default = ed
-                                                .efforts
-                                                .iter()
-                                                .copied()
-                                                .find(|l| *l == ReasoningEffort::Medium)
-                                                .or_else(|| ed.efforts.first().copied())
-                                                .unwrap_or(ReasoningEffort::Medium);
-                                        }
+                let checkbox = Checkbox::new(("effort-level", level as usize))
+                    .checked(active)
+                    .label(effort_name(level))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                            if let Some(pos) = ed.efforts.iter().position(|x| *x == level) {
+                                if ed.efforts.len() > 1 {
+                                    ed.efforts.remove(pos);
+                                    if ed.effort_default == level {
+                                        ed.effort_default = ed
+                                            .efforts
+                                            .iter()
+                                            .copied()
+                                            .find(|l| *l == ReasoningEffort::Medium)
+                                            .or_else(|| ed.efforts.first().copied())
+                                            .unwrap_or(ReasoningEffort::Medium);
                                     }
-                                } else {
-                                    ed.efforts.push(level);
-                                    ed.efforts
-                                        .sort_by_key(|l| ReasoningEffort::ALL.iter().position(|x| x == l).unwrap_or(0));
                                 }
+                            } else {
+                                ed.efforts.push(level);
+                                ed.efforts
+                                    .sort_by_key(|l| ReasoningEffort::ALL.iter().position(|x| x == l).unwrap_or(0));
                             }
-                            cx.notify();
-                        }),
-                    ),
-                );
+                        }
+                        cx.notify();
+                    }));
+                checks = checks.child(div().w(relative(0.25)).min_w(px(96.)).pr(px(tokens::SPACE_2)).child(checkbox));
             }
             let default_label: SharedString = effort_name(editor.effort_default).into();
             let default_choices: Vec<_> = editor
@@ -1623,11 +1584,11 @@ impl AppView {
                     )
                 })
                 .collect();
-            panel = panel
+            reasoning = reasoning
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(tokens::SPACE_1 + tokens::SPACE_0_5))
+                        .gap(px(tokens::SPACE_2))
                         .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-effort-levels")))
                         .child(checks),
                 )
@@ -1640,7 +1601,7 @@ impl AppView {
                             div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-effort-default")),
                         )
                         .child(if default_choices.len() == 2 {
-                            super::settings::settings_segmented_control("editor-effort-default", kit, default_choices)
+                            settings_segmented_control("editor-effort-default", kit, default_choices)
                         } else if default_choices.len() == 1 {
                             readonly_cap_value(default_label.to_string(), theme)
                         } else {
@@ -1649,7 +1610,6 @@ impl AppView {
                 );
         }
 
-        // 3. Detected capabilities are read-only; unknown capabilities can be overridden or left unknown.
         let make_flag_control = |id: &'static str,
                                  current: Option<bool>,
                                  detected_cap: &Capability<bool>,
@@ -1659,7 +1619,7 @@ impl AppView {
             if !matches!(detected_cap, Capability::Unknown) {
                 return readonly_cap_value(describe_detected_flag(detected_cap), theme);
             }
-            let choices = [None, Some(true), Some(false)]
+            let choices = [Some(false), None, Some(true)]
                 .into_iter()
                 .map(|supported| {
                     choice(
@@ -1678,13 +1638,15 @@ impl AppView {
                     )
                 })
                 .collect();
-            settings_choice_button(id, flag_choice_label(current), choices, kit)
+            settings_segmented_control(id, kit, choices)
         };
         let tools_control = make_flag_control("editor-cap-tools", editor.tools, &detected.tools, 0, cx);
         let images_control = make_flag_control("editor-cap-images", editor.images, &detected.images, 1, cx);
         let fast_control = make_flag_control("editor-cap-fast", editor.fast, &detected.fast, 2, cx);
 
-        panel = panel
+        let capabilities = v_flex()
+            .w_full()
+            .gap(px(tokens::SPACE_3))
             .child(
                 h_flex()
                     .w_full()
@@ -1721,56 +1683,52 @@ impl AppView {
             let mid = item.id.clone();
             left = left.child(
                 action_button(Button::new("remove-custom-model")).ghost().label(t("settings-model-remove")).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.models.editing_model = None;
-                        }
+                    cx.listener(move |this, _, window, cx| {
                         let req = SaveProviderRequest {
                             provider: pid.clone(),
                             remove_model: Some(mid.clone()),
                             set_default: Some(false),
                             ..Default::default()
                         };
-                        let _ = this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req));
-                        cx.notify();
+                        if this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_ok() {
+                            if let Some(page) = &mut this.settings {
+                                page.models.editing_model = None;
+                            }
+                            this.close_settings_editor(SettingsEditor::ModelParameters, window, cx);
+                        } else {
+                            super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                        }
                     }),
                 ),
             );
         }
 
-        panel = panel.child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .pt(px(tokens::SPACE_2))
-                .border_t_1()
-                .border_color(kit.border_muted)
-                .child(left)
-                .child(
-                    h_flex()
-                        .gap(px(tokens::SPACE_2))
-                        .child(
-                            action_button(Button::new("cancel-model-edit"))
-                                .ghost()
-                                .label(t("session-checkpoint-cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(page) = &mut this.settings {
-                                        page.models.editing_model = None;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            action_button(Button::new("apply-model"))
-                                .primary()
-                                .label(t("model-apply"))
-                                .on_click(cx.listener(|this, _, window, cx| this.apply_editing_model(window, cx))),
-                        ),
-                ),
-        );
-
-        panel.into_any_element()
+        let actions = dialog_actions()
+            .justify_between()
+            .pt(px(tokens::SPACE_4))
+            .border_t_1()
+            .border_color(kit.border_muted)
+            .child(left)
+            .child(
+                h_flex()
+                    .gap(px(tokens::SPACE_2))
+                    .child(cancel_button("cancel-model-edit", t("session-checkpoint-cancel"), false))
+                    .child(
+                        dialog_action_button(Button::new("apply-model"))
+                            .primary()
+                            .label(t("model-apply"))
+                            .on_click(cx.listener(|this, _, window, cx| this.apply_editing_model(window, cx))),
+                    ),
+            );
+        let body = v_flex()
+            .id("model-parameters-dialog")
+            .test_support()
+            .w_full()
+            .gap(px(tokens::SPACE_5))
+            .child(limits)
+            .child(reasoning)
+            .child(capabilities);
+        dialog_form(body, actions)
     }
 
     fn reset_editing_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1799,6 +1757,7 @@ impl AppView {
         if let Some(page) = &mut self.settings {
             page.models.editing_model = None;
         }
+        self.close_settings_editor(SettingsEditor::ModelParameters, window, cx);
         self.save_config(false, window, cx);
         if clear_protocol {
             let req = SaveProviderRequest {
@@ -1869,6 +1828,7 @@ impl AppView {
         opts.fast = matches!(detected.fast, Capability::Unknown).then_some(fast).flatten();
 
         page.models.editing_model = None;
+        self.close_settings_editor(SettingsEditor::ModelParameters, window, cx);
         self.save_config(false, window, cx);
 
         if provider_allows_protocol && protocol != existing_protocol {
@@ -1894,7 +1854,7 @@ mod tests {
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext, px};
     use kith_protocol::provider::{ProviderModelInfo, ProviderOption, ProviderSettings};
     use kith_protocol::reasoning::{Capabilities, Capability, Reasoning, Source};
 
@@ -1946,8 +1906,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn model_settings_overview_detail_inline_editor_and_add_provider_flow(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+    fn model_settings_opens_provider_and_model_dialogs(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
         let (cmd_tx, mut commands) = unbounded();
         let (_update_tx, update_rx) = unbounded();
         let mut app = None;
@@ -1957,6 +1920,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.expect("app view");
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
         cx.update(|window, cx| {
             window.activate_window();
             app.update(cx, |view, cx| {
@@ -1966,13 +1930,16 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
 
-            // Enter Add Custom Provider and cancel back to Overview.
             window.click("add-custom-provider", cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::AddProvider));
+            let dialog = window.find("add-provider-dialog").bounds();
+            let kind = window.find("new-provider-kind").bounds();
+            assert!(kind.size.width < dialog.size.width);
+            assert_eq!(kind.right(), dialog.right());
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
             window.click("cancel-add-provider", cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
+            assert!(window.try_find("add-provider-dialog").is_none());
 
             // Enter provider detail from overview list.
             window.click(("provider-row", 0usize), cx);
@@ -1981,39 +1948,25 @@ mod tests {
                 app.read(cx).settings.as_ref().map(|p| p.models.view.clone()),
                 Some(ModelView::Provider("deepseek".into()))
             );
-            assert!(window.try_find("inline-model-editor").is_none());
+            window.click("toggle-add-model", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("add-model-dialog").is_some());
+            window.click("cancel-add-model", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("add-model-dialog").is_none());
 
-            // Expand inline model editor directly below row 0, above row 1.
             window.click(("edit-model", 0usize), cx);
             window.render_frame(cx);
-            let editor_bounds = window.find("inline-model-editor").bounds();
-            let row0_btn = window.find(("edit-model", 0usize)).bounds();
-            let row1_btn = window.find(("edit-model", 1usize)).bounds();
-            assert!(editor_bounds.top() > row0_btn.bottom());
-            assert!(editor_bounds.bottom() < row1_btn.top());
+            assert!(window.try_find("model-parameters-dialog").is_some());
 
-            // Scroll the inline editor into view, then apply and verify SaveConfig.
             while commands.try_recv().is_ok() {}
-            window.scroll(
-                "inline-model-editor",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-320.))),
-                cx,
-            );
-            window.render_frame(cx);
             window.click("apply-model", cx);
             window.render_frame(cx);
-            assert!(window.try_find("inline-model-editor").is_none());
+            assert!(window.try_find("model-parameters-dialog").is_none());
             let saved = std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|cmd| matches!(cmd, UiCmd::SaveConfig { dismiss: false, .. }));
             assert!(saved);
 
-            // Scroll back to top and navigate back to Overview.
-            window.scroll(
-                ("edit-model", 0usize),
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(400.))),
-                cx,
-            );
-            window.render_frame(cx);
             window.click("models-back-overview", cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
@@ -2021,10 +1974,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn inline_model_editor_locks_known_capabilities_and_edits_unknown_ones(cx: &mut TestAppContext) {
+    fn model_parameters_dialog_locks_known_capabilities_and_edits_unknown_ones(cx: &mut TestAppContext) {
         use kith_protocol::reasoning::{Efforts, ReasoningEffort, ReasoningOverride};
 
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
         let (cmd_tx, mut commands) = unbounded();
         let (_update_tx, update_rx) = unbounded();
         let mut app = None;
@@ -2034,6 +1990,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.expect("app view");
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
         cx.update(|window, cx| {
             window.activate_window();
             let mut providers = sample_providers();
@@ -2052,7 +2009,7 @@ mod tests {
             };
             providers.providers[0].models[0].capabilities = known.clone();
             providers.providers[0].models[0].detected_capabilities = known;
-            // Model 1: all capabilities unknown -> Custom reasoning button + flag dropdowns.
+            // Model 1: all capabilities unknown -> Custom reasoning button + flag segmented controls.
             providers.providers[0].models[1].capabilities = Capabilities::default();
             providers.providers[0].models[1].detected_capabilities = Capabilities::default();
 
@@ -2071,8 +2028,10 @@ mod tests {
             assert!(window.try_find("editor-cap-tools").is_none());
             assert!(window.try_find("editor-cap-images").is_none());
             assert!(window.try_find("editor-cap-fast").is_none());
+            window.click("cancel-model-edit", cx);
+            window.render_frame(cx);
 
-            // Open unknown model: Custom reasoning button and flag dropdowns render.
+            // Open unknown model: Custom reasoning button and flag segmented controls render.
             window.click(("edit-model", 1usize), cx);
             window.render_frame(cx);
             assert!(window.try_find("editor-reasoning-custom").is_some());
@@ -2081,33 +2040,32 @@ mod tests {
             assert!(window.try_find("editor-cap-fast").is_some());
             assert!(window.try_find("editor-effort-default").is_none());
 
+            // Select Supported for tools and Unsupported for fast; leave images Unknown.
+            window.click("editor-cap-tools-2", cx);
+            window.click("editor-cap-fast-0", cx);
+            window.render_frame(cx);
+
             // Click Custom to expand custom effort levels and save.
             window.click("editor-reasoning-custom", cx);
             window.render_frame(cx);
             assert!(window.try_find("editor-effort-default").is_some());
+            let first_level = window.find(("effort-level", ReasoningEffort::None as usize)).bounds();
+            let last_level = window.find(("effort-level", ReasoningEffort::Max as usize)).bounds();
+            assert!(last_level.top() > first_level.bottom());
 
             while commands.try_recv().is_ok() {}
-            window.scroll(
-                "inline-model-editor",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
-                cx,
-            );
-            window.render_frame(cx);
             window.click("apply-model", cx);
             window.render_frame(cx);
 
-            let saved = app
-                .read(cx)
-                .config
-                .model
-                .overrides
-                .get("deepseek")
-                .and_then(|models| models.get("deepseek-reasoner"))
-                .and_then(|opts| opts.reasoning.clone());
+            let saved_opts =
+                app.read(cx).config.model.overrides.get("deepseek").and_then(|models| models.get("deepseek-reasoner"));
             assert!(matches!(
-                saved,
+                saved_opts.and_then(|opts| opts.reasoning.clone()),
                 Some(ReasoningOverride::Description(Reasoning::Effort { default: Some(ReasoningEffort::Medium), .. }))
             ));
+            assert_eq!(saved_opts.and_then(|opts| opts.tools), Some(true));
+            assert_eq!(saved_opts.and_then(|opts| opts.images), None);
+            assert_eq!(saved_opts.and_then(|opts| opts.fast), Some(false));
         });
     }
 }

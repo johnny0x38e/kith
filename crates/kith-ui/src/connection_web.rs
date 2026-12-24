@@ -4,6 +4,7 @@ use super::app::AppView;
 use super::error_ui;
 use super::i18n::t;
 use super::live::UiCmd;
+use super::service_dialog::ServiceFieldError;
 use super::settings::{
     settings_card, settings_card_with_header, settings_empty_row, settings_icon_button, settings_note_row,
     settings_service_row,
@@ -13,7 +14,16 @@ use crate::theme::{KithTheme as _, tokens};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
-use kith_protocol::services::{SaveServiceRequest, TestServiceRequest};
+use kith_protocol::services::{SaveServiceRequest, SavedServiceSummary, TestServiceRequest};
+
+fn server_origin(raw: &str) -> Option<String> {
+    let url = web_sys::Url::new(raw.trim()).ok()?;
+    if !matches!(url.protocol().as_str(), "http:" | "https:") || url.hostname().is_empty() {
+        return None;
+    }
+    let origin = url.origin();
+    (url.href() == format!("{origin}/")).then_some(origin)
+}
 
 /// Last known result of connecting to or testing one service, kept in memory per service.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +41,7 @@ pub(super) struct ConnectionForm {
     pub(super) dialog: Option<gpui_kit::component::dialog::DialogId>,
     pub(super) revision: u64,
     pub(super) busy: bool,
+    pub(super) show_validation: bool,
 }
 
 impl ConnectionForm {
@@ -43,7 +54,29 @@ impl ConnectionForm {
             dialog: None,
             revision: 0,
             busy: false,
+            show_validation: false,
         }
+    }
+
+    pub(super) fn candidate(
+        &self,
+        services: &[SavedServiceSummary],
+        cx: &App,
+    ) -> Result<SaveServiceRequest, ServiceFieldError> {
+        let url = server_origin(&self.url.read(cx).value()).ok_or(ServiceFieldError::InvalidUrl)?;
+        let token = self.token.read(cx).value();
+        let token = token.trim();
+        let can_reuse_token = self.editing.as_ref().is_some_and(|id| {
+            services.iter().any(|service| &service.id == id && service.has_token && service.url == url)
+        });
+        if token.is_empty() && !can_reuse_token {
+            return Err(ServiceFieldError::MissingToken);
+        }
+        Ok(SaveServiceRequest {
+            name: self.name.read(cx).value().trim().to_owned(),
+            url,
+            token: (!token.is_empty()).then(|| token.to_owned()),
+        })
     }
 }
 
@@ -141,36 +174,28 @@ impl AppView {
 
     pub(super) fn check_server(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.settings.as_mut() else { return };
-        if page.connection.busy {
+        let form = &mut page.connection;
+        if form.busy {
             return;
         }
-        let editing = page.connection.editing.clone();
-        let revision = page.connection.revision;
-        let name = page.connection.name.read(cx).value().trim().to_owned();
-        let url = page.connection.url.read(cx).value().trim().to_owned();
-        let token = page.connection.token.read(cx).value().trim().to_owned();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            error_ui::push_error(t("server-invalid"), window, cx);
-            cx.notify();
-            return;
-        }
-        let existing_same_url = editing
-            .as_deref()
-            .and_then(|id| self.web_services.iter().find(|s| s.id == id))
-            .is_some_and(|s| s.has_token && s.url.trim_end_matches('/') == url.trim_end_matches('/'));
-        if token.is_empty() && !existing_same_url {
-            error_ui::push_error(t("server-missing-token"), window, cx);
-            cx.notify();
-            return;
-        }
-        page.connection.busy = true;
-        let token_opt = if token.is_empty() { None } else { Some(token) };
+        form.show_validation = true;
+        let request = match form.candidate(&self.web_services, cx) {
+            Ok(request) => request,
+            Err(error) => {
+                error.focus(form, window, cx);
+                cx.notify();
+                return;
+            }
+        };
+        let editing = form.editing.clone();
+        let revision = form.revision;
+        form.busy = true;
         let cmd = if save {
-            UiCmd::SaveService { id: editing, request: SaveServiceRequest { name, url, token: token_opt }, revision }
+            UiCmd::SaveService { id: editing, request, revision }
         } else {
             UiCmd::TestService {
                 key: format!("__form__{revision}"),
-                request: TestServiceRequest { id: editing, url, token: token_opt },
+                request: TestServiceRequest { id: editing, url: request.url, token: request.token },
             }
         };
         if self.cmd_tx.unbounded_send(cmd).is_err()

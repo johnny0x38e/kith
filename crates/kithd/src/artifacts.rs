@@ -1,17 +1,19 @@
 //! Artifact collection and safe content reading for sessions (K-212).
 //!
-//! Tracks files produced by `edit`/`write`, files created or updated in the workspace by `shell` or
-//! plugins (before/after diffing using Git status when available, or an `.ignore`-aware walk
-//! otherwise), and HTTP(S) links produced in assistant messages.
+//! An artifact is a newly produced deliverable the owner would take outside the
+//! conversation: a document, image, media file, spreadsheet, archive, or a
+//! standalone page/data file created by `write`, `shell`, or a plugin. Routine
+//! edits to existing files are changes, not artifacts; they stay in the
+//! turn-file diff views. Links in assistant messages are references, not
+//! artifacts, and are not collected.
 
 use ignore::WalkBuilder;
 use kith_protocol::artifact::{Artifact, ArtifactKind, ArtifactSource};
 use kith_protocol::event::{AgentEvent, ItemDone, ItemStart};
 use kith_protocol::ids::{ArtifactId, EntryId, ProjectId, SessionId, ToolCallId};
-use kith_protocol::message::{ContentBlock, Role};
 use kith_store::StoreHandle;
 use kith_store::artifact_repo::{ArtifactRepository, NewArtifact};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,7 +24,6 @@ const MAX_WALK_ENTRIES: usize = 2_000;
 const MAX_GIT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_GIT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_ARTIFACTS_PER_TOOL: usize = 50;
-const MAX_LINKS_PER_MESSAGE: usize = 20;
 pub const MAX_ARTIFACT_CONTENT_BYTES: u64 = 25 * 1024 * 1024;
 
 const IGNORED_DIRS: &[&str] = &[
@@ -50,6 +51,8 @@ pub struct WorkspaceStamp {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactCandidate {
+    // Retained for stored-record compatibility; new candidates leave it `None`
+    // because links are no longer collected as artifacts.
     pub kind: ArtifactKind,
     pub source: ArtifactSource,
     pub target: String,
@@ -62,7 +65,7 @@ pub struct ArtifactCandidate {
 
 #[derive(Debug)]
 enum PendingTool {
-    Write { path: String },
+    Write { path: String, is_edit: bool, existed_before: bool },
     Diff { source: ArtifactSource, before: BTreeMap<String, WorkspaceStamp> },
 }
 
@@ -86,7 +89,10 @@ impl ArtifactContext {
 
     pub fn observe_started(&self, tool_call_id: &ToolCallId, name: &str, input: &serde_json::Value) {
         let pending = if name == "write" || name == "edit" {
-            input.get("path").and_then(serde_json::Value::as_str).map(|p| PendingTool::Write { path: p.to_owned() })
+            input.get("path").and_then(serde_json::Value::as_str).map(|p| {
+                let joined = if Path::new(p).is_absolute() { PathBuf::from(p) } else { self.cwd.join(p) };
+                PendingTool::Write { path: p.to_owned(), is_edit: name == "edit", existed_before: joined.exists() }
+            })
         } else if name == "shell" {
             Some(PendingTool::Diff { source: ArtifactSource::Shell, before: snapshot_workspace(&self.cwd) })
         } else if !is_builtin_tool(name) {
@@ -113,7 +119,17 @@ impl ArtifactContext {
             return Vec::new();
         }
         match pending {
-            PendingTool::Write { path } => {
+            PendingTool::Write { path, is_edit, existed_before } => {
+                // Only deliverable types qualify, and only when newly created or
+                // regenerated in place by `write`. `edit` of an existing file is a
+                // routine change. Existing non-deliverables rewritten by `write`
+                // stay changes.
+                if !is_deliverable(Path::new(&path)) {
+                    return Vec::new();
+                }
+                if is_edit && existed_before {
+                    return Vec::new();
+                }
                 let Some(resolved) = resolve_written_file(
                     &self.cwd,
                     self.project_root.as_deref(),
@@ -132,6 +148,13 @@ impl ArtifactContext {
                 let changed = diff_workspace(&before, &after, MAX_ARTIFACTS_PER_TOOL);
                 let mut out = Vec::with_capacity(changed.len() + 1);
                 for (rel, stamp) in changed {
+                    // Only newly created deliverables qualify. Existing files that
+                    // merely changed (code, config, logs) stay in the diff views;
+                    // a deliverable already in the library is refreshed by the
+                    // write path, not by a workspace diff.
+                    if before.contains_key(&rel) || !is_deliverable(Path::new(&rel)) {
+                        continue;
+                    }
                     if let Some(mut candidate) = build_file_candidate(
                         &self.cwd,
                         self.project_root.as_deref(),
@@ -146,6 +169,7 @@ impl ArtifactContext {
                 }
                 if source == ArtifactSource::Shell
                     && let Some(spill_path) = extract_spill_path(summary)
+                    && is_deliverable(&spill_path)
                     && let Some(mut candidate) = build_file_candidate(
                         &self.cwd,
                         self.project_root.as_deref(),
@@ -165,41 +189,6 @@ impl ArtifactContext {
         }
     }
 
-    pub fn observe_message_completed(
-        &self,
-        entry_id: &EntryId,
-        role: Role,
-        content: &[ContentBlock],
-    ) -> Vec<ArtifactCandidate> {
-        if role != Role::Assistant {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        for block in content {
-            if let ContentBlock::Text { text } = block {
-                for (url, title) in extract_message_links(text) {
-                    if seen.insert(url.clone()) {
-                        out.push(ArtifactCandidate {
-                            kind: ArtifactKind::Link,
-                            source: ArtifactSource::Message,
-                            target: url,
-                            title,
-                            absolute_path: None,
-                            tool_call_id: None,
-                            entry_id: Some(entry_id.clone()),
-                            size_bytes: None,
-                        });
-                        if out.len() >= MAX_LINKS_PER_MESSAGE {
-                            return out;
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
     pub fn observe_event(&self, event: &AgentEvent) -> Vec<ArtifactCandidate> {
         match event {
             AgentEvent::ItemStarted { item: ItemStart::ToolCall { tool_call_id, name, input }, .. } => {
@@ -208,9 +197,6 @@ impl ArtifactContext {
             }
             AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, status, summary, .. }, .. } => {
                 self.observe_tool_completed(tool_call_id, status.is_error(), summary)
-            }
-            AgentEvent::ItemCompleted { item: ItemDone::Message { entry, message }, .. } => {
-                self.observe_message_completed(entry, message.role, &message.content)
             }
             _ => Vec::new(),
         }
@@ -449,6 +435,32 @@ pub fn diff_workspace(
     changed
 }
 
+/// Whether a file qualifies as a deliverable artifact: documents, images,
+/// media, spreadsheets, archives, and standalone pages/data files the owner
+/// takes outside the conversation. Code and configuration files are routine
+/// workspace changes, not artifacts; they stay in the turn-file diff views.
+/// Temporary and build outputs (logs, lock files, `~` backups) are excluded.
+fn is_deliverable(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if name.ends_with('~')
+        || name.ends_with(".log")
+        || name == "package-lock.json"
+        || name == "cargo.lock"
+        || name == "pnpm-lock.yaml"
+        || name == "yarn.lock"
+        || name == "go.sum"
+        || name == "composer.lock"
+        || name == ".ds_store"
+        || name == "thumbs.db"
+    {
+        return false;
+    }
+    matches!(
+        ArtifactKind::from_path(path),
+        ArtifactKind::Image | ArtifactKind::Document | ArtifactKind::Media | ArtifactKind::Other
+    )
+}
+
 fn artifact_priority(kind: ArtifactKind) -> u8 {
     match kind {
         ArtifactKind::Image => 0,
@@ -583,115 +595,6 @@ pub fn extract_spill_path(summary: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path_str))
 }
 
-/// Extract unique `(url, title)` HTTP(S) links from assistant message text.
-pub fn extract_message_links(text: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    // 1. Markdown links `[label](https://...)` and image embeds `![alt](url)`.
-    let bytes = text.as_bytes();
-    let mut covered: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() && out.len() < MAX_LINKS_PER_MESSAGE {
-        let is_image = bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[';
-        let bracket_start = if is_image {
-            i + 1
-        } else if bytes[i] == b'[' {
-            i
-        } else {
-            i += 1;
-            continue;
-        };
-        if let Some(rel_close_bracket) = text[bracket_start + 1..].find("](") {
-            let url_start = bracket_start + 1 + rel_close_bracket + 2;
-            if let Some(rel_close_paren) = text[url_start..].find(')') {
-                let end = url_start + rel_close_paren + 1;
-                covered.push((i, end));
-                if !is_image {
-                    let label = text[bracket_start + 1..bracket_start + 1 + rel_close_bracket].trim();
-                    let raw_url = text[url_start..url_start + rel_close_paren].trim();
-                    if let Some(clean_url) = normalize_http_url(raw_url)
-                        && seen.insert(clean_url.clone())
-                    {
-                        let title =
-                            if label.is_empty() { link_display_title(&clean_url) } else { truncate_label(label, 80) };
-                        out.push((clean_url, title));
-                    }
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    // 2. Bare `http://` or `https://` URLs outside covered markdown spans.
-    let mut rest = text;
-    let mut base = 0usize;
-    while !rest.is_empty() && out.len() < MAX_LINKS_PER_MESSAGE {
-        let http_pos = rest.find("http://");
-        let https_pos = rest.find("https://");
-        let next = match (http_pos, https_pos) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-        let Some(pos) = next else { break };
-        let abs_start = base + pos;
-        rest = &rest[pos..];
-        let end =
-            rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')).unwrap_or(rest.len());
-        let raw = &rest[..end];
-        rest = &rest[end..];
-        base = abs_start + end;
-        if covered.iter().any(|&(s, e)| abs_start >= s && abs_start < e) {
-            continue;
-        }
-        if let Some(clean_url) = normalize_http_url(raw)
-            && seen.insert(clean_url.clone())
-        {
-            let title = link_display_title(&clean_url);
-            out.push((clean_url, title));
-        }
-    }
-
-    out
-}
-
-fn normalize_http_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '\'', '"']);
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return None;
-    }
-    let rest = trimmed.split_once("://")?.1;
-    let host = rest.split(['/', '?', '#']).next()?;
-    if host.is_empty() || host.contains('@') && host.split('@').next()?.contains(':') {
-        return None;
-    }
-    if host.chars().any(|c| c.is_whitespace()) {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
-fn link_display_title(url: &str) -> String {
-    let without_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    truncate_label(without_scheme.trim_end_matches('/'), 80)
-}
-
-fn truncate_label(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (idx, ch) in s.chars().enumerate() {
-        if idx == max_chars {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
-}
-
 pub fn media_type_for_path(path: &Path) -> &'static str {
     match path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -727,23 +630,28 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn detects_shell_generated_files_via_workspace_diff_and_ignores_deleted_and_build_dirs() {
+    fn only_new_deliverables_become_artifacts_from_workspace_diff() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path();
         fs::create_dir_all(cwd.join("target/debug")).unwrap();
-        fs::write(cwd.join("existing.txt"), b"same").unwrap();
+        fs::write(cwd.join("existing.md"), b"before").unwrap();
         fs::write(cwd.join("target/debug/out.o"), b"old").unwrap();
 
-        let before = snapshot_workspace(cwd);
+        let ctx = ArtifactContext::new(cwd.to_path_buf(), None, None, None);
+        let call = ToolCallId::new("call-1");
+        ctx.observe_started(&call, "shell", &serde_json::json!({ "command": "gen" }));
 
+        // New deliverables qualify; modified existing files, build outputs,
+        // logs, and deletions do not.
         fs::write(cwd.join("report.md"), b"# Hello\n").unwrap();
+        fs::write(cwd.join("chart.png"), b"\x89PNG").unwrap();
+        fs::write(cwd.join("existing.md"), b"after").unwrap();
+        fs::write(cwd.join("debug.log"), b"noise").unwrap();
         fs::write(cwd.join("target/debug/out.o"), b"new build output").unwrap();
-        fs::remove_file(cwd.join("existing.txt")).unwrap();
 
-        let after = snapshot_workspace(cwd);
-        let changed = diff_workspace(&before, &after, 50);
-        let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(paths, vec!["report.md"]);
+        let candidates = ctx.observe_tool_completed(&call, false, "done");
+        let targets: Vec<&str> = candidates.iter().map(|c| c.target.as_str()).collect();
+        assert_eq!(targets, vec!["chart.png", "report.md"], "only new deliverables become artifacts: {candidates:?}");
     }
 
     #[test]
@@ -756,29 +664,55 @@ mod tests {
         }
         fs::write(cwd.join(".gitignore"), b"target/\n").unwrap();
         fs::create_dir_all(cwd.join("target")).unwrap();
-        let before = snapshot_workspace(cwd);
+        let ctx = ArtifactContext::new(cwd.to_path_buf(), None, None, None);
+        let call = ToolCallId::new("call-git");
+        ctx.observe_started(&call, "shell", &serde_json::json!({ "command": "gen" }));
 
         fs::write(cwd.join("chart.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         fs::write(cwd.join("target/ignored.bin"), b"noise").unwrap();
+        fs::write(cwd.join("notes.txt"), b"hi\n").unwrap();
+        fs::write(cwd.join("main.rs"), b"fn main() {}\n").unwrap();
 
-        let after = snapshot_workspace(cwd);
-        let changed = diff_workspace(&before, &after, 50);
-        let paths: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(paths, vec!["chart.png"]);
+        let candidates = ctx.observe_tool_completed(&call, false, "done");
+        let targets: Vec<&str> = candidates.iter().map(|c| c.target.as_str()).collect();
+        assert_eq!(
+            targets,
+            vec!["chart.png", "notes.txt"],
+            "new image/document deliverables become artifacts; ignored target output and new code do not: {candidates:?}"
+        );
     }
 
     #[test]
-    fn extracts_markdown_and_bare_http_links_safely() {
-        let text = "See [Rust docs](https://doc.rust-lang.org/book/) and https://example.com/path?q=1. \
-                    Ignore ![img](https://example.com/a.png) and javascript:alert(1).";
-        let links = extract_message_links(text);
-        assert_eq!(
-            links,
-            vec![
-                ("https://doc.rust-lang.org/book/".into(), "Rust docs".into()),
-                ("https://example.com/path?q=1".into(), "example.com/path?q=1".into()),
-            ]
+    fn write_of_code_is_a_change_but_write_of_deliverable_is_an_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path();
+        let ctx = ArtifactContext::new(cwd.to_path_buf(), None, None, None);
+
+        // New code file via `write`: a routine change, not an artifact.
+        let code_call = ToolCallId::new("call-code");
+        ctx.observe_started(&code_call, "write", &serde_json::json!({ "path": "src/main.rs" }));
+        fs::create_dir_all(cwd.join("src")).unwrap();
+        fs::write(cwd.join("src/main.rs"), b"fn main() {}\n").unwrap();
+        assert!(ctx.observe_tool_completed(&code_call, false, "ok").is_empty());
+
+        // New document via `write`: a deliverable.
+        let doc_call = ToolCallId::new("call-doc");
+        ctx.observe_started(&doc_call, "write", &serde_json::json!({ "path": "docs/report.md" }));
+        fs::create_dir_all(cwd.join("docs")).unwrap();
+        fs::write(cwd.join("docs/report.md"), b"# Report\n").unwrap();
+        let got = ctx.observe_tool_completed(&doc_call, false, "ok");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].target, "docs/report.md");
+
+        // `edit` on an existing document: a routine change, not an artifact.
+        let edit_call = ToolCallId::new("call-edit");
+        ctx.observe_started(
+            &edit_call,
+            "edit",
+            &serde_json::json!({ "path": "docs/report.md", "old_string": "Report", "new_string": "Final" }),
         );
+        fs::write(cwd.join("docs/report.md"), b"# Final\n").unwrap();
+        assert!(ctx.observe_tool_completed(&edit_call, false, "ok").is_empty());
     }
 
     #[test]

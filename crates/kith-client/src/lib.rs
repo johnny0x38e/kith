@@ -206,7 +206,12 @@ pub enum ServiceSummaryEvent {
     /// Full session list, sent on connect and after sessions are added, removed, or archived.
     Sessions { sessions: Vec<SessionSummary> },
     /// A session started or ended a turn, waits for approval, or was renamed.
-    Change { session_id: SessionId, kind: SummaryChangeKind },
+    Change {
+        session_id: SessionId,
+        kind: SummaryChangeKind,
+        #[serde(default)]
+        stop_reason: Option<kith_protocol::event::StopReason>,
+    },
     /// The server asked the client to reload the session list.
     Resync,
 }
@@ -237,9 +242,17 @@ pub struct SessionSummary {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub status: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_attention: bool,
     pub last_event_seq: u64,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl SessionSummary {
+    pub fn needs_attention(&self) -> bool {
+        self.pending_attention || self.status == "waiting_permission"
+    }
 }
 
 /// Brief summary of one entry in a session's active branch.

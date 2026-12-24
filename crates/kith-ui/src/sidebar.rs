@@ -2,7 +2,7 @@ use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::session_actions::{
-    DetailRequest, dialog_action_button, dialog_alert_description, dialog_alert_title, dialog_header, session_label,
+    DetailRequest, dialog_action_button, dialog_alert_description, dialog_alert_title, session_label, titled_dialog,
 };
 use super::settings_config::SettingsTab;
 use super::tooltip::CaptionTooltipExt as _;
@@ -60,6 +60,7 @@ pub(super) fn session_hover_tip(
     }
     match session.status.as_str() {
         "waiting_permission" => t("run-waiting-approval"),
+        _ if session.pending_attention => t("notification-attention"),
         "running" => t("run-working"),
         _ if regenerating => t("session-regenerating-title"),
         _ => session_label(session).into(),
@@ -67,12 +68,14 @@ pub(super) fn session_hover_tip(
 }
 
 pub(super) fn session_badge(session: &SessionSummary, compacting: &HashSet<SessionId>) -> Option<SessionBadge> {
+    if session.needs_attention() {
+        return Some(SessionBadge::WaitingApproval);
+    }
     if compacting.contains(&session.id) {
         return Some(SessionBadge::Running);
     }
     match session.status.as_str() {
         "running" => Some(SessionBadge::Running),
-        "waiting_permission" => Some(SessionBadge::WaitingApproval),
         _ => None,
     }
 }
@@ -955,11 +958,8 @@ impl AppView {
             let submit_tx = tx.clone();
             let submit_id = id.clone();
             let submit_view = submit_view.clone();
-            dialog
-                .w(px(tokens::DIALOG_WIDTH))
-                .rounded(px(tokens::CARD_RADIUS))
-                .close_button(false)
-                .title(dialog_header(t("session-rename")))
+            titled_dialog(dialog, t("session-rename"))
+                .gap(px(tokens::DIALOG_SECTION_GAP))
                 .child(Input::new(&input))
                 .footer(
                     DialogFooter::new()
@@ -1022,7 +1022,10 @@ impl AppView {
             let confirm_id = id.clone();
             alert
                 .width(px(tokens::DIALOG_WIDTH))
+                .px(px(tokens::DIALOG_PADDING_X))
+                .py(px(tokens::DIALOG_PADDING_Y))
                 .rounded(px(tokens::CARD_RADIUS))
+                .gap(px(tokens::DIALOG_SECTION_GAP))
                 .title(dialog_alert_title(t("session-delete-title")))
                 .description(dialog_alert_description(format!("{label}\n{}", t("session-delete-hint"))))
                 .confirm()
@@ -1062,7 +1065,10 @@ impl AppView {
             let confirm_id = id.clone();
             alert
                 .width(px(tokens::DIALOG_WIDTH))
+                .px(px(tokens::DIALOG_PADDING_X))
+                .py(px(tokens::DIALOG_PADDING_Y))
                 .rounded(px(tokens::CARD_RADIUS))
+                .gap(px(tokens::DIALOG_SECTION_GAP))
                 .title(dialog_alert_title(t("project-delete-title")))
                 .description(dialog_alert_description(format!("{name} ({path})\n{}", t("project-delete-hint"))))
                 .confirm()
@@ -1120,8 +1126,7 @@ impl AppView {
                     tone: ServiceAlertTone::Danger,
                 });
             }
-            let waiting: Vec<_> =
-                sessions.iter().filter(|session| session.status == "waiting_permission").cloned().collect();
+            let waiting: Vec<_> = sessions.iter().filter(|session| session.needs_attention()).collect();
             if let Some(session) = waiting.first() {
                 alerts.push(ServiceAlert {
                     service_id: service_id.clone(),
@@ -1201,8 +1206,11 @@ impl AppView {
             version: view.map(|view| view.version.clone()).unwrap_or_default(),
             os_id: view.map(|view| view.os_id.clone()).unwrap_or_default(),
             os: view.map(|view| view.os.clone()).unwrap_or_default(),
-            running: sessions.iter().filter(|session| session.status == "running").count(),
-            waiting: sessions.iter().filter(|session| session.status == "waiting_permission").count(),
+            running: sessions
+                .iter()
+                .filter(|session| session.status == "running" && !session.needs_attention())
+                .count(),
+            waiting: sessions.iter().filter(|session| session.needs_attention()).count(),
             connected: matches!(self.service_status.get(key), Some(super::connection::ServiceStatus::Connected)),
         }
     }
@@ -1848,7 +1856,7 @@ mod tests {
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::component::ActiveTheme as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, SharedString, TestAppContext};
     use kith_client::SessionSummary;
     use kith_protocol::ids::{ProjectId, SessionId};
     use kith_protocol::model::Project;
@@ -1876,6 +1884,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -1956,6 +1965,7 @@ mod tests {
                     model: None,
                     permission_mode: Default::default(),
                     status: "idle".into(),
+                    pending_attention: false,
                     last_event_seq: 0,
                     created_at: 0,
                     updated_at: 0,
@@ -2007,6 +2017,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -2066,6 +2077,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -2226,6 +2238,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -2280,11 +2293,11 @@ mod tests {
     #[gpui::test]
     fn first_message_title_generation_shows_shimmer_until_finished(cx: &mut TestAppContext) {
         use crate::live::UiUpdate;
-        use gpui_kit::SharedString;
+        use gpui_kit::test::TestWindowExt as _;
         use kith_client::SessionSnapshot;
         use kith_protocol::event::{AgentEvent, EventEnvelope};
 
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
         });
@@ -2308,6 +2321,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "running".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -2345,7 +2359,7 @@ mod tests {
             app.update(cx, |view, cx| {
                 view.sessions = vec![summary];
                 view.current = Some(id.clone());
-                view.apply_update(0, UiUpdate::Snapshot(snapshot), window, cx);
+                view.apply_update(0, UiUpdate::Snapshot(Box::new(snapshot)), window, cx);
             });
             window.render_frame(cx);
             let service_key = crate::live::service_key(&app.read(cx).server);

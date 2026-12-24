@@ -324,6 +324,9 @@ impl AppView {
                 )
             })
             .when(line.classifier == Some(false), |row| row.child(classifier_badge(tool_ix, &theme)))
+            .when_some(self.tool_row_elapsed_secs(tool_ix), |row, secs| {
+                row.child(process_elapsed(("tool-elapsed", tool_ix), secs, &theme))
+            })
             .child(chevron);
         let mut row = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
@@ -614,6 +617,9 @@ impl AppView {
                     .text_color(kit.text_muted),
             )
             .child(title)
+            .when_some(self.consult_group_elapsed_secs(indices), |row, secs| {
+                row.child(process_elapsed(("consult-elapsed", indices[0]), secs, &theme))
+            })
             .when(running.is_none(), |row| {
                 row.child(div().flex_1().min_w_0().truncate().text_ui_small().text_color(kit.text_faint).child(object))
             })
@@ -775,14 +781,23 @@ impl AppView {
             .px(px(tokens::SPACE_3))
             .h(px(tokens::TOOL_ROW_HEIGHT + tokens::SPACE_2))
             .child(
-                div()
-                    .flex_1()
+                h_flex()
                     .min_w_0()
-                    .text_ui()
-                    .text_color(kit.text_muted)
-                    .child(t_args("turn-files-changed", &[("count", (file_count as u32).into())])),
+                    .items_center()
+                    .gap(px(tokens::SPACE_3))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_ui()
+                            .text_color(kit.text_muted)
+                            .child(t_args("turn-files-changed", &[("count", (file_count as u32).into())])),
+                    )
+                    .when_some(secs, |row, secs| {
+                        row.child(process_elapsed(("file-batch-elapsed", indices[0]), secs, &theme))
+                    }),
             )
-            .when_some(secs, |row, secs| row.child(process_elapsed(("file-batch-elapsed", indices[0]), secs, &theme)));
+            .child(div().flex_1().min_w_0());
         if !review_tools.is_empty() {
             header = header.child(
                 review_icon_button(("stream-file-diff", indices[0]), hover_only)
@@ -922,6 +937,23 @@ impl AppView {
         self.transcript.process_timings.tools.get(&tool.id).copied()
     }
 
+    /// This row's own elapsed seconds, shown next to its label: live while
+    /// running, frozen once finished. Completed rows under one second stay
+    /// empty so fast calls do not fill the expanded block with `00s` noise.
+    fn tool_row_elapsed_secs(&self, index: usize) -> Option<u64> {
+        let line = self.transcript.tools.get(index)?;
+        let running = line.output.is_none();
+        let secs = self.process_seconds(self.tool_process_span(index))?;
+        if running || secs >= 1 { Some(secs) } else { None }
+    }
+
+    /// Combined elapsed seconds of a collapsed consult group.
+    fn consult_group_elapsed_secs(&self, indices: &[usize]) -> Option<u64> {
+        let spans = indices.iter().filter_map(|&index| self.tool_process_span(index));
+        let secs = self.process_seconds(spans)?;
+        (secs >= 1).then_some(secs)
+    }
+
     fn process_seconds(&self, spans: impl IntoIterator<Item = ProcessSpan>) -> Option<u64> {
         let now = self.transcript.process_timings.now_ms;
         let mut bounds: Option<(i64, i64)> = None;
@@ -958,6 +990,10 @@ impl AppView {
             match part {
                 WorkPart::Tools(indices) => self.render_stream_group(&mut rows, indices, hover_only, cx),
                 WorkPart::Thinking { message, block, key } => {
+                    // Completed thinking inside a work block is always a folded row: its
+                    // text shows only when the owner opened that row, and only inside the
+                    // expanded work block. Detail level changes the block's default
+                    // openness, never this row's structure.
                     let text = match &self.transcript.messages[*message].content[*block] {
                         ContentBlock::Thinking { text, .. } if self.thinking_open.contains(key) => text.clone(),
                         _ => String::new(),
@@ -1001,14 +1037,6 @@ impl AppView {
     ) -> AnyElement {
         let group_key = &work.key;
         let indices = &work.calls;
-        if indices.is_empty() {
-            return v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(tokens::TOOL_ROW_GAP))
-                .children(self.render_work_parts(work, hover_only, cx))
-                .into_any_element();
-        }
         let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error()).count();
         let live_title = work.live && self.run_status.is_running() && !self.run_status.is_compacting();
         let secs = self.work_process_seconds(work).or_else(|| live_title.then(|| self.run_status.elapsed_secs()));
@@ -1058,13 +1086,27 @@ impl AppView {
                     kit.text_muted,
                     theme.foreground,
                 )
+                .into_any_element()
             } else {
-                div().flex_1().min_w_0().truncate().child(title).into_any_element()
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_3))
+                    .child(div().min_w_0().truncate().child(title))
+                    .when_some(secs, |row, secs| {
+                        row.child(process_elapsed(
+                            SharedString::from(format!("work-elapsed-{group_key}")),
+                            secs,
+                            &theme,
+                        ))
+                    })
+                    .into_any_element()
             })
             .when(live_title, |row| row.child(div().flex_1()))
-            .when_some(secs, |row, secs| {
+            .when_some(secs.filter(|_| live_title), |row, secs| {
                 row.child(process_elapsed(SharedString::from(format!("work-elapsed-{group_key}")), secs, &theme))
             })
+            .child(div().flex_1().min_w_0())
             .child(
                 div()
                     .opacity(if open || !hover_only { 1. } else { 0. })
@@ -1168,12 +1210,6 @@ impl AppView {
                 );
             }
             group = group.child(body);
-        } else if work.live
-            && self.run_status.phase == Some(super::run_status::Phase::Thinking)
-            && !self.transcript.thinking.trim().is_empty()
-        {
-            let thought = self.transcript.thinking.clone();
-            group = group.child(self.render_thinking_ticker(super::prompt_cards::LIVE_THINKING, thought, cx));
         }
         group.into_any_element()
     }
@@ -1221,7 +1257,7 @@ impl AppView {
         hover_only: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if result.complete && result.files.is_empty() {
+        if result.files.is_empty() {
             return None;
         }
         Some(self.turn_files_card(result, hover_only, cx))
@@ -3759,6 +3795,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -3849,6 +3886,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -3973,6 +4011,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -4063,6 +4102,7 @@ mod tests {
             model: Some("deepseek/r1".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -4194,6 +4234,7 @@ mod tests {
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -4347,6 +4388,7 @@ mod tests {
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -4510,6 +4552,7 @@ mod tests {
             model: None,
             permission_mode: kith_protocol::permission::PermissionMode::Auto,
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 2,
             created_at: 0,
             updated_at: 0,
@@ -4799,6 +4842,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "running".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -4925,6 +4969,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -5023,6 +5068,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -5175,6 +5221,83 @@ mod tests {
     }
 
     #[gpui::test]
+    fn incomplete_turn_without_files_shows_no_card_in_conversation(cx: &mut TestAppContext) {
+        use kith_client::EntrySummary;
+        use kith_protocol::files::TurnFileResult;
+        use kith_protocol::ids::EntryId;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-incomplete-turn");
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            title_generating: false,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
+            messages: vec![
+                Message::user_text("hello"),
+                Message::assistant(vec![ContentBlock::Text { text: "done".into() }]),
+            ],
+            entries: vec![EntrySummary {
+                id: EntryId::new("p1"),
+                kind: "user".into(),
+                preview: "hello".into(),
+                text: "hello".into(),
+            }],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+            process_timings: Default::default(),
+        };
+        // A capture that could not be completed stores complete=false with no
+        // files. It must not render a "0 files changed" card in the conversation.
+        let incomplete = TurnFileResult {
+            turn: 1,
+            complete: false,
+            duration_ms: 1000,
+            model_ms: 500,
+            output_tokens: None,
+            prompt_entry: Some(EntryId::new("p1")),
+            files: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::TurnFiles(sid, Ok(vec![incomplete])))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(
+                window.try_find(("turn-files-card", 1usize)).is_none(),
+                "incomplete turn without files must not show a card"
+            );
+        });
+        let _ = app;
+    }
+
+    #[gpui::test]
     fn turn_files_card_row_expands_inline_and_review_button_opens_tabs(cx: &mut TestAppContext) {
         use crate::live::UiCmd;
         use kith_client::EntrySummary;
@@ -5202,6 +5325,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -5398,6 +5522,7 @@ mod tests {
             model: None,
             permission_mode: Default::default(),
             status: "running".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,
@@ -5472,7 +5597,12 @@ mod tests {
             window.activate_window();
             window.render_frame(cx);
             let viewport_h = f32::from(app.read(cx).chat_scroll.viewport_bounds().size.height);
-            assert!(window.try_find("work-elapsed-work:1:0").is_some());
+            let elapsed = window.find("work-elapsed-work:1:0").bounds();
+            let header = window.find("work:1:0").bounds();
+            assert!(
+                f32::from(elapsed.left() - header.left()) < f32::from(header.size.width) * 0.75,
+                "elapsed time should sit after the heading, not right-aligned near the chevron",
+            );
             let body = window.find("work-body-work:1:0").bounds();
             let expected_cap = (viewport_h - 132.).max(160.);
             assert!(
@@ -5613,6 +5743,20 @@ mod tests {
                 app.read(cx).work_scrolls.get("work:1:0").is_some_and(|s| s.max_offset().y > px(0.)),
                 "expected concise work body to overflow and scroll rather than shrink rows",
             );
+            // Finished rows keep a frozen per-row clock in the same right-hand slot;
+            // call-0 ran 1000ms -> 2000ms, so its frozen clock shows.
+            assert!(
+                window.try_find(("tool-elapsed", 0usize)).is_some(),
+                "expected finished 1s row to keep its frozen clock",
+            );
+            assert!(
+                window.try_find(("tool-elapsed", 32usize)).is_some(),
+                "expected finished pending row to keep a frozen clock",
+            );
+            assert!(
+                window.try_find(("tool-elapsed", 31usize)).is_none(),
+                "expected untimed finished row to hide its clock",
+            );
         });
 
         // Mobile/PWA viewport uses the mobile clearance (viewport_h - 120, floor 140).
@@ -5645,11 +5789,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn concise_mode_keeps_live_thinking_ticker_and_folds_when_done(cx: &mut TestAppContext) {
+    fn concise_mode_folds_live_thinking_until_expanded(cx: &mut TestAppContext) {
         use crate::ui_prefs::ConversationDetail;
-        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta};
-        use kith_protocol::ids::ItemId;
-        use kith_protocol::message::ToolResultStatus;
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone};
+        use kith_protocol::ids::{EntryId, ItemId};
 
         cx.update(gpui_kit::init);
         let (cmd_tx, _cmd_rx) = unbounded();
@@ -5662,7 +5805,6 @@ mod tests {
         });
         let app = app.unwrap();
         let sid = SessionId::new("s-concise-ticker");
-        let call = ToolCallId::new("call-before-think");
         let snapshot = SessionSnapshot {
             id: sid.clone(),
             project_id: None,
@@ -5679,18 +5821,7 @@ mod tests {
             history_cursor: None,
             history_outline: vec![],
             todo_items: None,
-            messages: vec![
-                Message::user_text("check"),
-                Message::assistant(vec![ContentBlock::ToolUse {
-                    id: call.clone(),
-                    name: "shell".into(),
-                    input: serde_json::json!({ "command": "echo check" }),
-                }]),
-                Message {
-                    role: Role::User,
-                    content: vec![ContentBlock::tool_result(call, "ok", ToolResultStatus::Ok)],
-                },
-            ],
+            messages: vec![Message::user_text("check")],
             entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
@@ -5744,7 +5875,11 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).stream_groups_open.is_empty());
             assert!(window.try_find("work-body-work:1:0").is_none());
+            assert!(window.try_find("thought-ticker").is_none());
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
             assert!(window.try_find("thought-ticker").is_some());
+            window.click("work:1:0", cx);
         });
 
         update_tx
@@ -5752,9 +5887,23 @@ mod tests {
                 0,
                 UiUpdate::Event(EventEnvelope {
                     session_id: sid,
-                    seq: 0,
+                    seq: 3,
                     ts: 0,
-                    event: AgentEvent::ItemDelta { item_id, delta: ItemDelta::Text { text: "Answer".into() } },
+                    event: AgentEvent::ItemCompleted {
+                        item_id,
+                        item: ItemDone::Message {
+                            entry: EntryId::new("reply"),
+                            message: Message::assistant(vec![
+                                ContentBlock::Thinking {
+                                    text: "Checking details".into(),
+                                    origin: None,
+                                    signature: None,
+                                    encrypted: None,
+                                },
+                                ContentBlock::Text { text: "Answer".into() },
+                            ]),
+                        },
+                    },
                 }),
             ))
             .unwrap();
@@ -5762,6 +5911,40 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("thought-ticker").is_none());
+            assert!(window.try_find(("thinking-body", 1usize)).is_none());
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("thinking-row", 1usize)).is_some());
+            assert!(window.try_find(("thinking-body", 1usize)).is_none());
+            window.click(("thinking-row", 1usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("thinking-body", 1usize)).is_some());
+        });
+
+        // Detailed mode changes only the default openness: after its manual
+        // overrides are cleared (as switching the setting does), a finished
+        // stretch starts collapsed and manual toggles use the same structure.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.ui_prefs.conversation_detail = ConversationDetail::Detailed;
+                view.stream_groups_open.clear();
+                view.thinking_open.clear();
+                view.work_scrolls.clear();
+                view.work_groups_open.clear();
+                view.work_scroll_detached.clear();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("work-body-work:1:0").is_none());
+            assert!(window.try_find(("thinking-body", 1usize)).is_none());
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("work-body-work:1:0").is_some());
+            assert!(window.try_find(("thinking-row", 1usize)).is_some());
+            assert!(window.try_find(("thinking-body", 1usize)).is_none());
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("work-body-work:1:0").is_none());
         });
     }
 

@@ -1,5 +1,8 @@
-//! Artifact records produced by sessions (K-212): files written by `edit`/`write`, files created
-//! by `shell` or plugins, and links produced in assistant messages.
+//! Artifact records produced by sessions (K-212): newly produced deliverables
+//! (documents, images, media, spreadsheets, archives, standalone pages/data
+//! files) created by `write`, `shell`, or plugins. Routine edits are changes,
+//! not artifacts. The `Link` kind and `Message` source remain only so older
+//! stored rows still decode; new collection never produces them.
 
 use crate::ids::{ArtifactId, EntryId, ProjectId, SessionId, ToolCallId};
 use serde::{Deserialize, Serialize};
@@ -128,11 +131,13 @@ pub struct Artifact {
     pub project_id: Option<ProjectId>,
     pub kind: ArtifactKind,
     pub source: ArtifactSource,
-    /// Relative path under session cwd for file artifacts, or URL for [`ArtifactKind::Link`].
+    /// Relative path under session cwd for file artifacts. Legacy `Link` rows
+    /// keep their URL here.
     pub target: String,
     /// Display label (filename for files, link label or host/path for links).
     pub title: String,
-    /// Absolute path on the `kithd` host for file artifacts (`None` for links).
+    /// Absolute path on the `kithd` host for file artifacts (`None` only on
+    /// legacy `Link` rows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absolute_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

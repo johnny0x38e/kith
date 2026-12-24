@@ -661,8 +661,8 @@ impl AppView {
                     .text_color(kit.text_muted),
             )
             .child(title)
-            .child(div().flex_1())
             .when_some(secs, |row, secs| row.child(process_elapsed(("thinking-elapsed", key), secs, &theme)))
+            .child(div().flex_1())
             .children(foldable.then(|| {
                 div()
                     .opacity(if view == ThinkingView::Collapsed && hover_only { 0. } else { 1. })
@@ -1474,6 +1474,27 @@ mod tests {
             let jump = window.find("chat-jump-latest");
             assert!(jump.description().is_none());
             let jump_center = jump.bounds().center();
+            // Thinking now lives inside the collapsed work block; open it first.
+            if window.try_find(("thinking-row", thinking_ix)).is_none()
+                && let Some(key) = app
+                    .read(cx)
+                    .conversation_layout
+                    .rows
+                    .iter()
+                    .find_map(|row| match &row.body {
+                        crate::conversation::RowBody::Work(work)
+                            if work.parts.iter().any(|part| {
+                                matches!(part, crate::conversation::WorkPart::Thinking { message, .. } if *message == thinking_ix)
+                            }) =>
+                        {
+                            Some(work.key.clone())
+                        }
+                        _ => None,
+                    })
+            {
+                window.click(gpui_kit::SharedString::from(key.clone()), cx);
+                window.render_frame(cx);
+            }
             let row_center = window.find(("thinking-row", thinking_ix)).bounds().center();
             let shift = jump_center.y - row_center.y;
             app.update(cx, |view, cx| {
@@ -1541,6 +1562,17 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app.read(cx).run_status.phase, Some(Phase::Responding));
             assert!(window.try_find("process-activity").is_none());
+            // The live thinking row renders inside the unified work block, which
+            // is collapsed while responding; open the block to reach the row.
+            if window.try_find(("thinking-row", LIVE_THINKING)).is_none()
+                && let Some(key) = app.read(cx).conversation_layout.rows.iter().find_map(|row| match &row.body {
+                    crate::conversation::RowBody::Work(work) => Some(work.key.clone()),
+                    _ => None,
+                })
+            {
+                window.click(gpui_kit::SharedString::from(key.clone()), cx);
+                window.render_frame(cx);
+            }
             assert!(window.try_find(("thinking-elapsed", LIVE_THINKING)).is_some());
             assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_some());
             assert!(window.try_find(("thinking-body", LIVE_THINKING)).is_none());
@@ -1628,12 +1660,17 @@ mod tests {
 
     #[gpui::test]
     fn resolved_memory_card_renders_change_summary_and_expands(cx: &mut TestAppContext) {
+        use crate::conversation::RowKey;
+        use kith_client::EntrySummary;
+        use kith_protocol::ids::EntryId;
         use kith_protocol::memory::{MemoryChange, MemoryChangeOp, MemoryProposal, MemoryProposalReason, MemoryScope};
         let (app, cx, update_tx, _cmd_rx) = open(cx);
+        let entry = EntryId::new("reply-before-memory");
         let proposal = MemoryProposal {
             id: "mem-1".into(),
             session_id: SessionId::new("s1"),
             reason: MemoryProposalReason::Turn,
+            after_entry: Some(entry.clone()),
             changes: vec![
                 MemoryChange {
                     op: MemoryChangeOp::Add,
@@ -1654,12 +1691,24 @@ mod tests {
             ],
         };
         let resolved = PromptRecord::Memory { proposal, accepted: true };
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot("idle", vec![], vec![resolved]))))).unwrap();
+        let mut snap = snapshot("idle", vec![], vec![resolved]);
+        snap.messages = vec![
+            Message::user_text("Remember this"),
+            Message::assistant(vec![ContentBlock::Text { text: "First reply".into() }]),
+            Message::user_text("Next question"),
+        ];
+        snap.entries =
+            vec![EntrySummary { id: entry, kind: "assistant".into(), preview: String::new(), text: String::new() }];
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snap)))).unwrap();
         cx.run_until_parked();
 
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
+            let rows = &app.read(cx).conversation_layout.rows;
+            assert_eq!(rows[1].key, RowKey::Reply(1, 0));
+            assert_eq!(rows[2].key, RowKey::Prompt("m:mem-1".into()));
+            assert_eq!(rows[3].key, RowKey::User(2));
             assert!(window.try_find(("resolved-memory-toggle", 0usize)).is_some());
             assert!(app.read(cx).resolved_prompts_open.is_empty());
             window.click(("resolved-memory-toggle", 0usize), cx);
@@ -1681,6 +1730,7 @@ mod tests {
             id: "mem-pending".into(),
             session_id: SessionId::new("s1"),
             reason: MemoryProposalReason::Turn,
+            after_entry: None,
             changes: vec![
                 MemoryChange {
                     op: MemoryChangeOp::Add,

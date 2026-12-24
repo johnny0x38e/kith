@@ -186,7 +186,9 @@ impl LayoutBuilder<'_> {
     fn turn(&mut self, turns: &[TurnFileResult], index: Option<usize>) {
         if let Some(index) = index {
             let result = &turns[index];
-            if !result.complete || !result.files.is_empty() {
+            // An incomplete comparison with no files (capture failed or too
+            // large) has nothing trustworthy to show in the conversation.
+            if !result.files.is_empty() {
                 self.push(RowKey::Turn(result.turn), RowBody::Turn(index));
             }
         }
@@ -247,7 +249,22 @@ impl ConversationLayout {
             .collect();
 
         let skipped_questions = transcript.history_cursor.as_ref().map_or(0, |cursor| cursor.skipped_questions);
-        let anchors = prompt_anchors(messages, &transcript.prompts, skipped_questions);
+        let mut anchors = prompt_anchors(messages, &transcript.prompts, skipped_questions);
+        let message_indices: HashMap<_, _> = builder
+            .layout
+            .assistant_entries
+            .iter()
+            .map(|(&index, entry)| (entry, index))
+            .chain(prompt_indices.iter().map(|(entry, &index)| (entry, index)))
+            .collect();
+        for (card, anchor) in transcript.prompts.iter().zip(&mut anchors) {
+            if let Some(entry) = card.memory_proposal().and_then(|proposal| proposal.after_entry.as_ref())
+                && let Some(&index) = message_indices.get(entry)
+                && let Some(block) = messages[index].content.len().checked_sub(1)
+            {
+                *anchor = Some((index, block));
+            }
+        }
         let mut cards_at = HashMap::<(usize, usize), Vec<usize>>::new();
         for (card, anchor) in anchors.iter().enumerate() {
             if let Some(anchor) = anchor {
@@ -325,14 +342,15 @@ impl ConversationLayout {
         for (index, anchor) in anchors.iter().enumerate() {
             let prompt = &transcript.prompts[index];
             if anchor.is_none()
-                && (prompt.is_pending() || matches!(prompt, PromptCard::Resolved(PromptRecord::Memory { .. })))
+                && (prompt.is_pending()
+                    || matches!(prompt, PromptCard::Resolved(PromptRecord::Memory { proposal, .. }) if proposal.after_entry.is_none()))
             {
                 builder.prompt(index);
             }
         }
         if !transcript.thinking.trim().is_empty() {
             builder.flush_files();
-            builder.work_key(|| "work:live".to_owned());
+            builder.work_key(|| format!("work:{}:0", base + messages.len()));
             builder.work.parts.push(WorkPart::LiveThinking);
         }
         let working = matches!(phase, Some(Phase::Working | Phase::Thinking | Phase::Tool(_) | Phase::Retrying))

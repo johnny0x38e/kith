@@ -4,17 +4,60 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Browse {
-    Folders { path: String },
-    Tree { session: SessionId, path: String },
-    Preview { session: SessionId, path: String },
-    Before { session: SessionId, tool: ToolCallId },
+    Folders {
+        path: String,
+    },
+    Tree {
+        session: SessionId,
+        path: String,
+    },
+    Preview {
+        session: SessionId,
+        path: String,
+    },
+    /// Fetch raw file bytes (bounded) so a remote file can be opened locally.
+    Download {
+        session: SessionId,
+        path: String,
+    },
+    Before {
+        session: SessionId,
+        tool: ToolCallId,
+    },
+    /// Case-insensitive substring search over the session workspace file
+    /// names. The server walks the whole tree (bounded) and applies the
+    /// caller's visibility toggles; `query` is matched against both the
+    /// entry name and its relative path.
+    Search {
+        session: SessionId,
+        query: String,
+        show_hidden: bool,
+        include_ignored: bool,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Contents {
-    Directory { path: String, parent: Option<String>, entries: Vec<FileEntry>, truncated: bool },
-    Text { text: Option<String> },
+    Directory {
+        path: String,
+        parent: Option<String>,
+        entries: Vec<FileEntry>,
+        truncated: bool,
+    },
+    Text {
+        text: Option<String>,
+    },
+    /// Raw file bytes (bounded by the server) for opening a remote file locally.
+    Binary {
+        file_name: String,
+        bytes: Vec<u8>,
+    },
+    /// Recursive name search results, best matches first. The server caps
+    /// the count; the client renders them flat without a truncation notice.
+    SearchResults {
+        entries: Vec<FileEntry>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +65,13 @@ pub struct FileEntry {
     pub rel_path: String,
     pub name: String,
     pub is_dir: bool,
+    /// Name starts with `.` (dotfile). `.git` itself is never listed.
+    #[serde(default)]
+    pub is_hidden: bool,
+    /// Matched by gitignore (or a parent ignore rule). The file panel always
+    /// requests these from the server and filters client-side.
+    #[serde(default)]
+    pub ignored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

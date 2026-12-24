@@ -1,4 +1,6 @@
+use super::dialogs::{SettingsEditor, cancel_button, confirm_delete};
 use super::*;
+use crate::session_actions::{dialog_action_button, dialog_actions, dialog_form};
 use crate::theme::KithTheme as _;
 use serde_json::{Map, Value, json};
 
@@ -70,7 +72,6 @@ pub(crate) struct McpState {
     headers: Entity<TextareaState>,
     static_headers: Entity<TextareaState>,
     saving: bool,
-    confirm_delete: Option<String>,
 }
 
 impl McpState {
@@ -96,7 +97,6 @@ impl McpState {
             static_headers: cx
                 .new(|cx| TextareaState::new(window, cx).auto_grow(2, 5).placeholder("Accept=application/json")),
             saving: false,
-            confirm_delete: None,
         }
     }
 
@@ -106,7 +106,6 @@ impl McpState {
         self.load_failed = false;
         self.editing = None;
         self.saving = false;
-        self.confirm_delete = None;
     }
 
     pub(crate) fn apply(&mut self, result: Result<String, String>) {
@@ -114,18 +113,20 @@ impl McpState {
             Ok(document) => {
                 self.document = Some(document);
                 self.load_failed = false;
-                if self.saving {
-                    self.editing = None;
-                    self.confirm_delete = None;
-                }
             }
-            Err(_) => {
-                if self.document.is_none() {
-                    self.load_failed = true;
-                }
-            }
+            Err(_) if self.document.is_none() => self.load_failed = true,
+            Err(_) => {}
         }
+    }
+
+    pub(crate) fn finish_save(&mut self, result: Result<String, String>) -> bool {
+        let close_editor = result.is_ok() && self.editing.is_some();
         self.saving = false;
+        self.apply(result);
+        if close_editor {
+            self.editing = None;
+        }
+        close_editor
     }
 }
 
@@ -159,28 +160,50 @@ impl AppView {
             .update(cx, |input, cx| input.set_value(text_map(value.get("staticHeaders")), window, cx));
         page.mcp.transport = transport;
         page.mcp.original = value;
+        let title = t(if name.is_some() { "settings-mcp-edit" } else { "settings-mcp-add" });
         page.mcp.editing = Some(name);
-        page.mcp.confirm_delete = None;
-        cx.notify();
+        let focus = page.mcp.name.focus_handle(cx);
+        self.open_settings_editor(
+            SettingsEditor::Mcp,
+            title,
+            Self::render_mcp_editor,
+            |view| {
+                if let Some(page) = &mut view.settings {
+                    if page.mcp.saving {
+                        return false;
+                    }
+                    page.mcp.editing = None;
+                }
+                true
+            },
+            window,
+            cx,
+        );
+        focus.focus(window, cx);
     }
 
-    fn mcp_save_entry(&mut self, delete: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.settings else { return };
-        let Some(previous) = page.mcp.document.clone() else { return };
-        let Ok(mut document) = serde_json::from_str::<Value>(&previous) else { return };
-        let Some(servers) = document.get_mut("mcpServers").and_then(Value::as_object_mut) else { return };
+    fn mcp_save_entry(&mut self, delete: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(page) = &mut self.settings else { return false };
+        if page.mcp.saving {
+            return false;
+        }
+        let Some(previous) = page.mcp.document.clone() else { return false };
+        let Ok(mut document) = serde_json::from_str::<Value>(&previous) else { return false };
+        let Some(servers) = document.get_mut("mcpServers").and_then(Value::as_object_mut) else { return false };
         if let Some(name) = delete {
-            servers.remove(&name);
+            if servers.remove(&name).is_none() {
+                return true;
+            }
         } else {
             let name = page.mcp.name.read(cx).value().trim().to_owned();
             let original = page.mcp.editing.clone().flatten();
             if name.is_empty() || (original.as_deref() != Some(name.as_str()) && servers.contains_key(&name)) {
                 super::super::error_ui::push_error(t("settings-mcp-name-error"), window, cx);
                 cx.notify();
-                return;
+                return false;
             }
             let mut value = page.mcp.original.clone();
-            let Some(fields) = value.as_object_mut() else { return };
+            let Some(fields) = value.as_object_mut() else { return false };
             let target = match page.mcp.transport {
                 McpTransport::Stdio => page.mcp.command.read(cx).value().to_string(),
                 McpTransport::Http | McpTransport::Sse => page.mcp.url.read(cx).value().to_string(),
@@ -188,7 +211,7 @@ impl AppView {
             if target.trim().is_empty() {
                 super::super::error_ui::push_error(t("settings-mcp-target-error"), window, cx);
                 cx.notify();
-                return;
+                return false;
             }
             match page.mcp.transport {
                 McpTransport::Stdio => {
@@ -206,7 +229,7 @@ impl AppView {
                         let Some(env) = parse_map(&env) else {
                             super::super::error_ui::push_error(t("settings-mcp-pairs-error"), window, cx);
                             cx.notify();
-                            return;
+                            return false;
                         };
                         fields.insert("env".into(), env);
                     }
@@ -228,7 +251,7 @@ impl AppView {
                             let Some(map) = parse_map(&text) else {
                                 super::super::error_ui::push_error(t("settings-mcp-pairs-error"), window, cx);
                                 cx.notify();
-                                return;
+                                return false;
                             };
                             fields.insert(key.into(), map);
                         }
@@ -240,7 +263,7 @@ impl AppView {
             }
             servers.insert(name, value);
         }
-        let Ok(document) = serde_json::to_string_pretty(&document) else { return };
+        let Ok(document) = serde_json::to_string_pretty(&document) else { return false };
         let request = kith_protocol::mcp::SaveMcpDocument { previous, document };
         page.mcp.saving = true;
         let project = page.mcp.project.clone();
@@ -249,6 +272,80 @@ impl AppView {
             super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
         cx.notify();
+        page.mcp.saving
+    }
+
+    fn render_mcp_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(page) = &self.settings else { return div().into_any_element() };
+        let state = &page.mcp;
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let transports = [(McpTransport::Stdio, "stdio"), (McpTransport::Http, "HTTP"), (McpTransport::Sse, "SSE")]
+            .into_iter()
+            .map(|(transport, label)| {
+                choice(
+                    label,
+                    state.transport == transport,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.mcp.transport = transport;
+                        }
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+        let transport = match state.transport {
+            McpTransport::Stdio => "stdio",
+            McpTransport::Http => "HTTP",
+            McpTransport::Sse => "SSE",
+        };
+        let transport_picker = if state.saving {
+            dropdown_trigger("mcp-transport", transport.into(), &kit).disabled(true).into_any_element()
+        } else {
+            settings_choice_button("mcp-transport", transport, transports, &kit)
+        };
+        let mut editor = v_flex()
+            .id("mcp-editor-dialog")
+            .test_support()
+            .w_full()
+            .gap(px(tokens::SPACE_2))
+            .child(field_label(t("settings-mcp-name"), true, None, &theme))
+            .child(Input::new(&state.name).disabled(state.saving))
+            .child(settings_row(&theme, t("settings-mcp-transport"), None, transport_picker));
+        if state.transport == McpTransport::Stdio {
+            editor = editor
+                .child(field_label(t("settings-mcp-command"), true, None, &theme))
+                .child(Input::new(&state.command).disabled(state.saving))
+                .child(field_label(t("settings-mcp-args"), false, Some(t("settings-mcp-args-hint")), &theme))
+                .child(Textarea::new(&state.args).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .child(field_label(t("settings-mcp-env"), false, Some(t("settings-mcp-env-hint")), &theme))
+                .child(Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving));
+        } else {
+            editor = editor
+                .child(field_label(t("settings-mcp-url"), true, None, &theme))
+                .child(Input::new(&state.url).disabled(state.saving))
+                .child(field_label(t("settings-mcp-headers"), false, Some(t("settings-mcp-headers-hint")), &theme))
+                .child(Textarea::new(&state.headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .child(field_label(
+                    t("settings-mcp-static-headers"),
+                    false,
+                    Some(t("settings-mcp-static-headers-hint")),
+                    &theme,
+                ))
+                .child(Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving));
+        }
+        let actions =
+            dialog_actions().child(cancel_button("mcp-cancel", t("settings-mcp-cancel"), state.saving)).child(
+                dialog_action_button(Button::new("mcp-save"))
+                    .primary()
+                    .label(t("settings-mcp-save"))
+                    .disabled(state.saving)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.mcp_save_entry(None, window, cx);
+                    })),
+            );
+        dialog_form(editor, actions)
     }
 
     pub(super) fn mcp_cards(
@@ -338,94 +435,6 @@ impl AppView {
         } else {
             let document = state.document.as_deref().unwrap_or_default();
             let parsed = serde_json::from_str::<Value>(document).ok();
-            let mut editor = if state.editing.is_some() {
-                let transports =
-                    [(McpTransport::Stdio, "stdio"), (McpTransport::Http, "HTTP"), (McpTransport::Sse, "SSE")]
-                        .into_iter()
-                        .map(|(transport, label)| {
-                            choice(
-                                label,
-                                state.transport == transport,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(page) = &mut this.settings {
-                                        page.mcp.transport = transport;
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                        })
-                        .collect();
-                let mut editor = v_flex()
-                    .w_full()
-                    .gap(px(tokens::SPACE_2))
-                    .py(px(tokens::SPACE_2))
-                    .child(field_label(t("settings-mcp-name"), true, None, theme))
-                    .child(Input::new(&state.name))
-                    .child(settings_row(
-                        theme,
-                        t("settings-mcp-transport"),
-                        None,
-                        settings_choice_button(
-                            "mcp-transport",
-                            match state.transport {
-                                McpTransport::Stdio => "stdio",
-                                McpTransport::Http => "HTTP",
-                                McpTransport::Sse => "SSE",
-                            },
-                            transports,
-                            kit,
-                        ),
-                    ));
-                if state.transport == McpTransport::Stdio {
-                    editor = editor
-                        .child(field_label(t("settings-mcp-command"), true, None, theme))
-                        .child(Input::new(&state.command))
-                        .child(field_label(t("settings-mcp-args"), false, Some(t("settings-mcp-args-hint")), theme))
-                        .child(Textarea::new(&state.args).rounded(px(tokens::CARD_RADIUS)))
-                        .child(field_label(t("settings-mcp-env"), false, Some(t("settings-mcp-env-hint")), theme))
-                        .child(Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)));
-                } else {
-                    editor = editor
-                        .child(field_label(t("settings-mcp-url"), true, None, theme))
-                        .child(Input::new(&state.url))
-                        .child(field_label(
-                            t("settings-mcp-headers"),
-                            false,
-                            Some(t("settings-mcp-headers-hint")),
-                            theme,
-                        ))
-                        .child(Textarea::new(&state.headers).rounded(px(tokens::CARD_RADIUS)))
-                        .child(field_label(
-                            t("settings-mcp-static-headers"),
-                            false,
-                            Some(t("settings-mcp-static-headers-hint")),
-                            theme,
-                        ))
-                        .child(Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)));
-                }
-                editor = editor.child(
-                    h_flex()
-                        .gap(px(tokens::SPACE_2))
-                        .child(
-                            action_button(Button::new("mcp-save"))
-                                .primary()
-                                .label(t("settings-mcp-save"))
-                                .disabled(state.saving)
-                                .on_click(cx.listener(|this, _, window, cx| this.mcp_save_entry(None, window, cx))),
-                        )
-                        .child(action_button(Button::new("mcp-cancel")).label(t("settings-mcp-cancel")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(page) = &mut this.settings {
-                                    page.mcp.editing = None;
-                                }
-                                cx.notify();
-                            }),
-                        )),
-                );
-                Some(editor.into_any_element())
-            } else {
-                None
-            };
             if let Some(servers) = parsed.as_ref().and_then(|v| v.get("mcpServers")).and_then(Value::as_object) {
                 if servers.is_empty() {
                     rows.push(settings_empty_row(IconName::Inbox, t("settings-mcp-empty")));
@@ -474,101 +483,71 @@ impl AppView {
                                 .child(t("settings-mcp-unavailable")),
                         );
                     }
-                    if state.confirm_delete.as_deref() == Some(name) {
-                        controls = controls.child(
-                            action_button(Button::new(("mcp-confirm-delete", index)))
-                                .danger()
-                                .label(t("settings-mcp-confirm-delete"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.mcp_save_entry(Some(name_delete.clone()), window, cx)
-                                })),
-                        );
-                    } else {
-                        controls = controls.child(
+                    controls = controls
+                        .child(
+                            settings_icon_button(
+                                ("mcp-edit", index),
+                                gpui_kit::assets::IconName::Pencil,
+                                t("settings-mcp-edit"),
+                            )
+                            .disabled(state.saving)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.mcp_edit(Some(name_edit.clone()), window, cx)
+                            })),
+                        )
+                        .child(
                             settings_icon_button(
                                 ("mcp-delete", index),
                                 gpui_kit::assets::IconName::Trash,
                                 t("settings-mcp-delete"),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(page) = &mut this.settings {
-                                    page.mcp.confirm_delete = Some(name_delete.clone());
-                                }
-                                cx.notify();
+                            .disabled(state.saving)
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                let name = name_delete.clone();
+                                confirm_delete(
+                                    t("settings-mcp-delete-title"),
+                                    name.clone().into(),
+                                    window,
+                                    cx,
+                                    move |this, window, cx| this.mcp_save_entry(Some(name.clone()), window, cx),
+                                );
                             })),
                         );
-                    }
                     let detail =
                         config.get("command").or_else(|| config.get("url")).and_then(Value::as_str).unwrap_or("");
-                    let expanded = state.editing.as_ref().and_then(Option::as_deref) == Some(name.as_str());
-                    let title = h_flex()
-                        .id(("mcp-edit", index))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h(px(tokens::SETTINGS_ROW_TALL_HEIGHT))
-                        .items_center()
-                        .gap(px(tokens::SPACE_2))
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .pr(px(tokens::SPACE_4))
-                        .cursor_pointer()
-                        .child(
-                            Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(kit.text_faint),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(tokens::SPACE_0_5))
-                                .child(div().text_ui_medium().child(SharedString::from(name.clone())))
-                                .child(div().text_caption().text_color(kit.text_faint).child(detail.to_owned())),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if expanded {
-                                if let Some(page) = &mut this.settings {
-                                    page.mcp.editing = None;
-                                }
-                                cx.notify();
-                            } else {
-                                this.mcp_edit(Some(name_edit.clone()), window, cx);
-                            }
-                        }));
+                    let row = settings_detail_row(
+                        theme,
+                        name.clone(),
+                        Some(detail.to_owned().into()),
+                        controls.into_any_element(),
+                    );
                     let plugin_error = plugin
                         .and_then(|plugin| plugin.error.as_deref())
                         .filter(|err| !err.trim().is_empty())
                         .map(str::to_owned);
-                    let panel = v_flex()
-                        .w_full()
-                        .child(h_flex().w_full().items_center().child(title).child(controls.flex_none()))
-                        .when_some(plugin_error, |panel, error| {
-                            panel.child(div().w_full().pb(px(tokens::SPACE_2)).child(
-                                super::super::error_ui::error_inline_note(
-                                    format!("mcp-error-{index}"),
-                                    error.into(),
-                                    theme,
-                                ),
-                            ))
-                        })
-                        .when_some(if expanded { editor.take() } else { None }, |panel, editor| panel.child(editor));
+                    let panel = v_flex().w_full().child(row).when_some(plugin_error, |panel, error| {
+                        panel.child(div().w_full().pb(px(tokens::SPACE_2)).child(
+                            super::super::error_ui::error_inline_note(
+                                format!("mcp-error-{index}"),
+                                error.into(),
+                                theme,
+                            ),
+                        ))
+                    });
                     rows.push(panel.into_any_element());
                 }
             }
-            if let Some(editor) = editor {
-                rows.push(editor);
-            } else if state.editing.is_none() {
-                rows.push(
-                    h_flex()
-                        .py(px(tokens::SPACE_2))
-                        .child(
-                            action_button(Button::new("mcp-add"))
-                                .label(t("settings-mcp-add"))
-                                .on_click(cx.listener(|this, _, window, cx| this.mcp_edit(None, window, cx))),
-                        )
-                        .into_any_element(),
-                );
-            }
+            rows.push(
+                h_flex()
+                    .py(px(tokens::SPACE_2))
+                    .child(
+                        action_button(Button::new("mcp-add"))
+                            .label(t("settings-mcp-add"))
+                            .disabled(state.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.mcp_edit(None, window, cx))),
+                    )
+                    .into_any_element(),
+            );
         }
         let count = state
             .document
@@ -698,7 +677,10 @@ mod tests {
     fn transport_selection_saves_the_selected_protocol_and_keeps_other_fields(cx: &mut TestAppContext) {
         use crate::live::UiUpdate;
 
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
         let (cmd_tx, mut commands) = unbounded();
         let (_updates, rx) = unbounded();
         let mut app = None;
@@ -721,6 +703,7 @@ mod tests {
             window.render_frame(cx);
             window.click(("mcp-edit", 0usize), cx);
             window.render_frame(cx);
+            assert!(window.try_find("mcp-editor-dialog").is_some());
             assert!(app.read(cx).settings.as_ref().unwrap().mcp.transport == McpTransport::Sse);
             window.click("mcp-transport", cx);
             window.render_frame(cx);
@@ -735,6 +718,10 @@ mod tests {
             window.within("popup-menu").click(1usize, cx);
             window.render_frame(cx);
             window.click("mcp-save", cx);
+            window.render_frame(cx);
+            window.click("dialog-close-button", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-editor-dialog").is_some());
             let request = std::iter::from_fn(|| commands.try_recv().ok())
                 .find_map(|command| match command {
                     UiCmd::SaveMcp { request, .. } => Some(request),
@@ -746,6 +733,14 @@ mod tests {
             assert_eq!(server["type"], "http");
             assert_eq!(server["url"], "https://example.com/sse");
             assert_eq!(server["description"], "kept");
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::McpDocument { project: None, result: Ok(request.previous) }, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-editor-dialog").is_some());
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::McpSaved { project: None, result: Ok(request.document) }, window, cx);
+            });
             assert_eq!(server["headers"]["Authorization"], "MCP_TOKEN");
         });
     }

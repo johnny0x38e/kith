@@ -471,9 +471,10 @@ pub async fn settle_memory_changes(
             return Err("memory confirmation is unavailable".into());
         };
         let proposal = MemoryProposal {
-            id: format!("memprop-{}", MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
+            id: format!("memprop-{}-{}", now_ms(), MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
             session_id: control.session.clone(),
             reason,
+            after_entry: None,
             changes: changes.clone(),
         };
         if !broker.confirm(proposal, cancel).await? {
@@ -581,9 +582,10 @@ async fn confirm_tool_change(
                 change.scope = item.scope;
             }
             let proposal = MemoryProposal {
-                id: format!("memprop-{}", MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
+                id: format!("memprop-{}-{}", now_ms(), MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
                 session_id: control.session.clone(),
                 reason: MemoryProposalReason::Tool,
+                after_entry: None,
                 changes: vec![change],
             };
             broker.confirm(proposal, cancel).await

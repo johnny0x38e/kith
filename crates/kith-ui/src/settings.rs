@@ -1,3 +1,4 @@
+pub(super) mod dialogs;
 pub(super) mod mcp;
 mod rules;
 
@@ -41,6 +42,7 @@ pub(super) enum ProjectDetailTab {
 }
 
 pub(super) struct SettingsPage {
+    editor_dialog: Option<(dialogs::SettingsEditor, gpui_kit::component::dialog::DialogId)>,
     pub(super) connection: super::connection::ConnectionForm,
     pub(super) tab: SettingsTab,
     /// Project shown in the Projects tab; `None` shows the project list overview.
@@ -50,11 +52,11 @@ pub(super) struct SettingsPage {
     pub(super) mcp: mcp::McpState,
     pub(super) models: super::model_settings::ModelSettingsState,
     pub(super) rule_editor: Option<rules::RuleEditor>,
+    pub(super) memory_saving: bool,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_result: Option<kith_protocol::auth::IssuedDeviceToken>,
     pub(super) login_link: Option<kith_protocol::auth::IssuedLoginCode>,
-    pub(super) login_link_pending: bool,
-    pub(super) login_link_origin: Option<String>,
+    pub(super) login_link_pending: Option<u64>,
     pub(super) tailscale_pending: bool,
     /// Shows proxy, link-local, and Tailscale IPv6 addresses in the LAN card.
     pub(super) show_other_remote_urls: bool,
@@ -151,8 +153,7 @@ impl AppView {
         let Some(page) = &mut self.settings else { return };
         page.expanded_skills.clear();
         page.login_link = None;
-        page.login_link_pending = false;
-        page.login_link_origin = None;
+        page.login_link_pending = None;
         page.tab = tab;
         match tab {
             SettingsTab::Memory => {
@@ -237,6 +238,7 @@ impl AppView {
         });
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
+            editor_dialog: None,
             connection: super::connection::ConnectionForm::new(window, cx),
             tab: SettingsTab::General,
             project_id: None,
@@ -247,8 +249,7 @@ impl AppView {
             device_label,
             device_result: None,
             login_link: None,
-            login_link_pending: false,
-            login_link_origin: None,
+            login_link_pending: None,
             tailscale_pending: false,
             show_other_remote_urls: false,
             owner_password,
@@ -257,6 +258,7 @@ impl AppView {
             web_fetch_status: None,
             proxy_url,
             rule_editor: None,
+            memory_saving: false,
             archive_search,
             archive_filter: None,
         });
@@ -542,7 +544,6 @@ impl AppView {
             h_flex()
                 .size_full()
                 .min_h_0()
-                .bg(if super::chrome::SEPARATE_BAR { theme.sidebar } else { theme.background })
                 .child(
                     v_flex()
                         .w(px(tokens::SETTINGS_RAIL_WIDTH))
@@ -989,17 +990,72 @@ impl AppView {
             ),
         )];
         #[cfg(feature = "gpui")]
+        let notification_choices = {
+            let current = self.ui_prefs.turn_finish_notify;
+            let make = |value, key| {
+                choice(
+                    t(key),
+                    current == value,
+                    cx.listener(move |this, _, window, cx| {
+                        this.ui_prefs.turn_finish_notify = value;
+                        this.save_ui_prefs(window, cx);
+                        cx.notify();
+                    }),
+                )
+            };
+            vec![
+                make(super::ui_prefs::TurnFinishNotify::Never, "settings-notifications-never"),
+                make(super::ui_prefs::TurnFinishNotify::UnfocusedOnly, "settings-notifications-unfocused"),
+                make(super::ui_prefs::TurnFinishNotify::Always, "settings-notifications-always"),
+            ]
+        };
+        #[cfg(feature = "gpui")]
         let general_rows = {
             let mut rows = general_rows;
             rows.push(settings_row(
                 theme,
                 t("settings-notifications"),
                 Some(t("settings-notifications-hint")),
-                settings_switch("setting-notifications", self.ui_prefs.notifications, cx, |this, value, window, cx| {
-                    this.ui_prefs.notifications = value;
-                    this.save_ui_prefs(window, cx);
-                    cx.notify();
-                }),
+                settings_choice_button(
+                    "setting-notifications",
+                    t(match self.ui_prefs.turn_finish_notify {
+                        super::ui_prefs::TurnFinishNotify::Never => "settings-notifications-never",
+                        super::ui_prefs::TurnFinishNotify::UnfocusedOnly => "settings-notifications-unfocused",
+                        super::ui_prefs::TurnFinishNotify::Always => "settings-notifications-always",
+                    }),
+                    notification_choices,
+                    kit,
+                ),
+            ));
+            rows.push(settings_row(
+                theme,
+                t("settings-notification-approval"),
+                Some(t("settings-notification-approval-hint")),
+                settings_switch(
+                    "setting-notification-approval",
+                    self.ui_prefs.notify_approval,
+                    cx,
+                    |this, value, window, cx| {
+                        this.ui_prefs.notify_approval = value;
+                        this.save_ui_prefs(window, cx);
+                        cx.notify();
+                    },
+                ),
+            ));
+            rows.push(settings_row(
+                theme,
+                t("settings-notification-question"),
+                Some(t("settings-notification-question-hint")),
+                settings_switch(
+                    "setting-notification-question",
+                    self.ui_prefs.notify_question,
+                    cx,
+                    |this, value, window, cx| {
+                        this.ui_prefs.notify_question = value;
+                        this.save_ui_prefs(window, cx);
+                        cx.notify();
+                    },
+                ),
             ));
             rows
         };
@@ -1434,103 +1490,125 @@ impl AppView {
         for (index, item) in self.listed_memories.iter().enumerate() {
             let id = item.id.clone();
             let content = item.content.clone();
-            let editing = self.editing_memory.as_ref() == Some(&id);
-            if editing {
-                let save_id = id.clone();
-                let save_project = project.clone();
-                rows.push(
-                    v_flex()
-                        .w_full()
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .gap(px(tokens::SPACE_2))
-                        .child(Textarea::new(&self.memory_edit).rounded(px(tokens::CARD_RADIUS)).max_h(px(220.)))
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .gap(px(tokens::SPACE_1))
-                                .child(
-                                    action_button(Button::new(("memory-cancel", index)))
-                                        .ghost()
-                                        .label(t("memory-cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.editing_memory = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    action_button(Button::new(("memory-save", index)))
-                                        .primary()
-                                        .label(t("memory-save"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let content = this.memory_edit.read(cx).value().trim().to_owned();
-                                            if content.is_empty() {
-                                                return;
-                                            }
-                                            if this
-                                                .cmd_tx
-                                                .unbounded_send(UiCmd::UpdateMemory {
-                                                    id: save_id.clone(),
-                                                    content,
-                                                    scope,
-                                                    project: save_project.clone(),
-                                                })
-                                                .is_err()
-                                            {
-                                                super::error_ui::push_error(t("settings-link-closed"), window, cx);
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .into_any_element(),
-                );
-            } else {
-                let edit_id = id.clone();
-                let edit_content = content.clone();
-                let delete_project = project.clone();
-                let controls = h_flex()
-                    .gap(px(tokens::SPACE_1))
-                    .child(
-                        settings_icon_button(
-                            ("memory-edit", index),
-                            gpui_kit::assets::IconName::Pencil,
-                            t("memory-edit"),
-                        )
+            let edit_id = id.clone();
+            let edit_content = content.clone();
+            let edit_project = project.clone();
+            let delete_project = project.clone();
+            let delete_description = kith_protocol::history::summary_excerpt(&content, 180);
+            let controls = h_flex()
+                .gap(px(tokens::SPACE_1))
+                .child(
+                    settings_icon_button(("memory-edit", index), gpui_kit::assets::IconName::Pencil, t("memory-edit"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.editing_memory = Some(edit_id.clone());
-                            this.memory_edit.update(cx, |state, cx| {
-                                state.set_value(edit_content.clone(), window, cx);
-                            });
-                            this.memory_edit.focus_handle(cx).focus(window, cx);
-                            cx.notify();
+                            this.open_memory_editor(
+                                edit_id.clone(),
+                                &edit_content,
+                                scope,
+                                edit_project.clone(),
+                                window,
+                                cx,
+                            );
                         })),
+                )
+                .child(
+                    settings_icon_button(
+                        ("memory-delete", index),
+                        gpui_kit::assets::IconName::Trash,
+                        t("settings-memory-delete"),
                     )
-                    .child(
-                        settings_icon_button(
-                            ("memory-delete", index),
-                            gpui_kit::assets::IconName::Trash,
-                            t("settings-memory-delete"),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this
-                                .cmd_tx
-                                .unbounded_send(UiCmd::DeleteMemory {
-                                    id: id.clone(),
-                                    scope,
-                                    project: delete_project.clone(),
-                                })
-                                .is_err()
-                            {
-                                super::error_ui::push_error(t("settings-link-closed"), window, cx);
-                                cx.notify();
-                            }
-                        })),
-                    );
-                rows.push(settings_row(theme, SharedString::from(content), None, controls.into_any_element()));
-            }
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let id = id.clone();
+                        let project = delete_project.clone();
+                        dialogs::confirm_delete(
+                            t("settings-memory-delete-title"),
+                            delete_description.clone().into(),
+                            window,
+                            cx,
+                            move |this, window, cx| {
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::DeleteMemory {
+                                        id: id.clone(),
+                                        scope,
+                                        project: project.clone(),
+                                    })
+                                    .is_err()
+                                {
+                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                                    return false;
+                                }
+                                true
+                            },
+                        );
+                    })),
+                );
+            rows.push(settings_row(theme, SharedString::from(content), None, controls.into_any_element()));
         }
         let title = if project.is_some() { t("settings-memory-project") } else { t("settings-memory-global") };
         vec![settings_card(theme, kit, title, rows)]
+    }
+
+    fn open_memory_editor(
+        &mut self,
+        id: String,
+        content: &str,
+        scope: kith_protocol::memory::MemoryScope,
+        project: Option<kith_protocol::ids::ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_memory = Some(id.clone());
+        self.memory_edit.update(cx, |state, cx| state.set_value(content, window, cx));
+        self.open_settings_editor(
+            dialogs::SettingsEditor::Memory,
+            t("settings-memory-edit-title"),
+            move |this, cx| {
+                let saving = this.settings.as_ref().is_some_and(|page| page.memory_saving);
+                let id = id.clone();
+                let project = project.clone();
+                let body = v_flex().id("memory-editor-dialog").test_support().w_full().child(
+                    Textarea::new(&this.memory_edit).rounded(px(tokens::CARD_RADIUS)).max_h(px(220.)).disabled(saving),
+                );
+                let actions = super::session_actions::dialog_actions()
+                    .child(dialogs::cancel_button("memory-cancel", t("memory-cancel"), saving))
+                    .child(
+                        super::session_actions::dialog_action_button(Button::new("memory-save"))
+                            .primary()
+                            .label(t("memory-save"))
+                            .disabled(saving)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                let Some(page) = &mut view.settings else { return };
+                                if page.memory_saving {
+                                    return;
+                                }
+                                let content = view.memory_edit.read(cx).value().trim().to_owned();
+                                if content.is_empty() {
+                                    super::error_ui::push_error(t("settings-memory-content-required"), window, cx);
+                                    return;
+                                }
+                                let cmd =
+                                    UiCmd::UpdateMemory { id: id.clone(), content, scope, project: project.clone() };
+                                if view.cmd_tx.unbounded_send(cmd).is_err() {
+                                    super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                                    return;
+                                }
+                                page.memory_saving = true;
+                                cx.notify();
+                            })),
+                    );
+                super::session_actions::dialog_form(body, actions)
+            },
+            |view| {
+                if view.settings.as_ref().is_some_and(|page| page.memory_saving) {
+                    return false;
+                }
+                view.editing_memory = None;
+                true
+            },
+            window,
+            cx,
+        );
+        self.memory_edit.focus_handle(cx).focus(window, cx);
     }
 
     fn device_cards(
@@ -2715,7 +2793,7 @@ fn macos_cli_target_row(
                     );
                 }
                 Err(super::macos_cli::InstallError::Cancelled) => {
-                    super::error_ui::push_info_toast(t("settings-macos-cli-cancelled"), None, window, cx);
+                    super::error_ui::push_success_toast(t("settings-macos-cli-cancelled"), None, window, cx);
                 }
                 Err(super::macos_cli::InstallError::Failed(err)) => {
                     super::error_ui::push_error(
@@ -3288,7 +3366,7 @@ mod tests {
     use gpui_kit as gpui;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
+    use gpui_kit::{AppContext as _, Focusable as _, ScrollDelta, TestAppContext, point, px};
 
     #[test]
     fn plugin_list_excludes_mcp_servers_and_builtin_memory() {
@@ -4262,9 +4340,41 @@ mod tests {
             window.click("service-add", cx);
             window.render_frame(cx);
             assert!(window.try_find("service-dialog").is_some());
+            let toast_count = window.notifications(cx).len();
             window.click("save-server", cx);
             window.render_frame(cx);
-            assert!(!window.notifications(cx).is_empty());
+            assert!(window.try_find("service-url-error").is_some());
+            assert_eq!(window.notifications(cx).len(), toast_count);
+            let form = &app.read(cx).settings.as_ref().unwrap().connection;
+            let url = form.url.clone();
+            let token = form.token.clone();
+            assert!(url.focus_handle(cx).is_focused(window));
+
+            url.update(cx, |input, cx| input.set_value("https://example.com/invalid-path", window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("service-url-error").is_some());
+            url.update(cx, |input, cx| input.set_value("https://example.com", window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("service-url-error").is_none());
+            assert!(window.try_find("service-token-error").is_some());
+            let error = window.find("service-token-error").bounds();
+            let save = window.find("save-server").bounds();
+            assert!(save.top() - error.bottom() >= px(tokens::DIALOG_SECTION_GAP - 1.));
+            window.click("test-server", cx);
+            window.render_frame(cx);
+            assert!(token.focus_handle(cx).is_focused(window));
+            assert_eq!(window.notifications(cx).len(), toast_count);
+            let surface = window.within("dialog").find("surface").bounds();
+            let viewport = window.find("dialog-scroll-viewport").bounds();
+            let field = window.find("service-token").bounds();
+            assert!(field.left() - surface.left() >= px(tokens::DIALOG_PADDING_X));
+            assert!(surface.right() - field.right() >= px(tokens::DIALOG_PADDING_X));
+            assert!(field.left() - viewport.left() >= px(3.));
+            assert!(viewport.right() - field.right() >= px(3.));
+
+            token.update(cx, |input, cx| input.set_value("device-token-for-test", window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("service-token-error").is_none());
             window.click("cancel-server", cx);
             window.render_frame(cx);
             window.click("service-edit-srv", cx);
@@ -4273,6 +4383,8 @@ mod tests {
             assert_eq!(page.connection.name.read(cx).value().as_ref(), "My server");
             assert_eq!(page.connection.url.read(cx).value().as_ref(), "https://example.com");
             assert!(page.connection.token.read(cx).value().is_empty());
+            assert!(window.try_find("service-url-error").is_none());
+            assert!(window.try_find("service-token-error").is_none());
             window.click("cancel-server", cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).services[0].name, "My server");

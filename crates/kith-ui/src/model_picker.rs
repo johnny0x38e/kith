@@ -383,6 +383,41 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn new_session_default_model_prefers_settings_default_over_providers_default(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _commands) = mpsc::unbounded();
+        let (_update_tx, update_rx) = mpsc::unbounded::<(u64, UiUpdate)>();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                // No open session (draft): the settings-page default model must
+                // win over the providers.toml default for the composer label
+                // and for the model sent with StartSession.
+                view.providers = providers_with_models(3);
+                view.config.model.default = Some("deepseek/model-2".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).active_model_spec().as_deref(), Some("deepseek/model-2"));
+
+            // An explicit draft pick still wins over both defaults.
+            app.update(cx, |view, cx| {
+                view.draft_model = Some("deepseek/model-3".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).active_model_spec().as_deref(), Some("deepseek/model-3"));
+        });
+    }
+
     #[test]
     fn search_threshold_requires_more_than_ten_options() {
         assert!(!should_show_search(0));
@@ -514,6 +549,7 @@ mod tests {
             model: Some("deepseek/model-1".into()),
             permission_mode: Default::default(),
             status: "idle".into(),
+            pending_attention: false,
             last_event_seq: 0,
             created_at: 0,
             updated_at: 0,

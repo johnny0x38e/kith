@@ -169,7 +169,8 @@ impl Render for PaletteView {
                     .items_center()
                     .justify_between()
                     .px(px(tokens::SPACE_3))
-                    .py(px(tokens::SPACE_2))
+                    .pt(px(tokens::SPACE_2))
+                    .pb(px(tokens::SPACE_4))
                     .border_b_1()
                     .border_color(kit.border_muted)
                     .child(
@@ -251,7 +252,8 @@ impl Render for PaletteView {
                     .items_center()
                     .gap(px(tokens::SPACE_4))
                     .px(px(tokens::SPACE_3))
-                    .py(px(tokens::SPACE_2))
+                    .pt(px(tokens::SPACE_4))
+                    .pb(px(tokens::SPACE_2))
                     .border_t_1()
                     .border_color(kit.border_muted)
                     .child(hint("↑↓", "palette-hint-navigate", cx))
@@ -507,7 +509,7 @@ impl AppView {
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .w(px(tokens::PALETTE_WIDTH))
+                .w(px(tokens::DIALOG_WIDTH))
                 .rounded(px(tokens::CARD_RADIUS))
                 .p_0()
                 .overflow_hidden()
@@ -558,6 +560,7 @@ mod tests {
                         model: None,
                         permission_mode: Default::default(),
                         status: "idle".into(),
+                        pending_attention: false,
                         last_event_seq: 0,
                         created_at: 0,
                         updated_at: 0,

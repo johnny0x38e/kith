@@ -71,17 +71,6 @@ pub(super) fn push_success_toast(
     push_auto_toast(Notification::success(message), title, TOAST_SUCCESS_DURATION, window, cx);
 }
 
-/// Show a top-center informational toast that auto-dismisses after [`TOAST_SUCCESS_DURATION`].
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn push_info_toast(
-    message: impl Into<SharedString>,
-    title: Option<SharedString>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    push_auto_toast(Notification::info(message), title, TOAST_SUCCESS_DURATION, window, cx);
-}
-
 /// Show a persistent top-center error toast with visible copy and close buttons.
 ///
 /// Empty or whitespace-only messages are ignored. Identical title/message pairs share a key so

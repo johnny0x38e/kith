@@ -422,6 +422,8 @@ impl EventSink for EventHub {
 pub struct SummaryChange {
     pub session_id: SessionId,
     pub kind: SummaryChangeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -449,17 +451,21 @@ impl SummaryChange {
             AgentEvent::PermissionResolved { .. }
             | AgentEvent::UserQuestionAnswered { .. }
             | AgentEvent::MemoryProposalResolved { .. } => SummaryChangeKind::ApprovalResolved,
-            AgentEvent::TurnFinished { .. } | AgentEvent::Error { .. } => SummaryChangeKind::TurnFinished,
+            AgentEvent::TurnFinished { .. } => SummaryChangeKind::TurnFinished,
             AgentEvent::SessionTitleUpdated { .. } | AgentEvent::SessionTitleGenerating { .. } => {
                 SummaryChangeKind::Title
             }
             _ => return None,
         };
-        Some(Self { session_id: SessionId::new(""), kind })
+        let stop_reason = match event {
+            AgentEvent::TurnFinished { reason } => Some(*reason),
+            _ => None,
+        };
+        Some(Self { session_id: SessionId::new(""), kind, stop_reason })
     }
 
     pub fn list(session_id: SessionId) -> Self {
-        Self { session_id, kind: SummaryChangeKind::List }
+        Self { session_id, kind: SummaryChangeKind::List, stop_reason: None }
     }
 }
 
@@ -1182,6 +1188,22 @@ impl SessionManager {
             .collect()
     }
 
+    /// Sessions with unanswered permission, question or memory requests, including idle sessions.
+    pub fn attention_sessions(&self) -> std::collections::HashSet<SessionId> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, live)| {
+                !live.approvals.list_pending().is_empty()
+                    || !live.questions.list_pending().is_empty()
+                    || !live.memory_proposals.list_pending().is_empty()
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Snapshot of the current provider registry.
     pub(crate) fn providers(&self) -> ProviderRegistry {
         self.inner.providers.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
@@ -1575,6 +1597,7 @@ impl SessionManager {
             usage,
             project_usage,
             resolved_prompts,
+            memory_anchors,
             classifier_decisions,
             todo_items,
             mut process_timings,
@@ -1584,8 +1607,18 @@ impl SessionManager {
             .call(move |s| {
                 let events = s.list_events_after(&sid, 0)?;
                 let mut process_timings = kith_protocol::event::timing::ProcessTimings::default();
+                let mut memory_anchors = HashMap::new();
+                let mut last_visible_entry = None;
                 for event in &events {
                     process_timings.apply(event);
+                    if let Some(entry) = kith_protocol::event::visible_message_entry(&event.event) {
+                        last_visible_entry = Some(entry.clone());
+                    }
+                    if let AgentEvent::MemoryProposalAsked { proposal } = &event.event
+                        && let Some(entry) = &last_visible_entry
+                    {
+                        memory_anchors.insert(proposal.id.clone(), entry.clone());
+                    }
                 }
                 let resolved_prompts =
                     kith_protocol::event::resolved_prompts(events.iter().map(|envelope| &envelope.event));
@@ -1619,6 +1652,7 @@ impl SessionManager {
                     usage,
                     project_usage,
                     resolved_prompts,
+                    memory_anchors,
                     classifier_decisions,
                     todo_items,
                     process_timings,
@@ -1630,7 +1664,7 @@ impl SessionManager {
         let sid = meta.id.clone();
         self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
-        let (status, pending_permissions, pending_questions, pending_memory_proposals, live_mode, title_generating) = {
+        let (status, pending_permissions, pending_questions, mut pending_memory_proposals, live_mode, title_generating) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
@@ -1646,6 +1680,12 @@ impl SessionManager {
                 (meta.status, Vec::new(), Vec::new(), Vec::new(), None, false)
             }
         };
+
+        for proposal in &mut pending_memory_proposals {
+            if proposal.after_entry.is_none() {
+                proposal.after_entry = memory_anchors.get(&proposal.id).cloned();
+            }
+        }
 
         process_timings.now_ms = now_ms().max(process_timings.now_ms);
         Ok(SessionSnapshot {
@@ -1966,7 +2006,11 @@ impl SessionManager {
                 live.hub.emit(AgentEvent::SessionTitleGenerating { generating: false });
             }
         } else {
-            self.notify_summary(SummaryChange { session_id: session_id.clone(), kind: SummaryChangeKind::Title });
+            self.notify_summary(SummaryChange {
+                session_id: session_id.clone(),
+                kind: SummaryChangeKind::Title,
+                stop_reason: None,
+            });
         }
         Ok(())
     }
