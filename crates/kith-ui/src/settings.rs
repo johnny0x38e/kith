@@ -3106,9 +3106,7 @@ pub(super) fn settings_note_row(theme: &Theme, text: SharedString) -> AnyElement
         .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
         .items_center()
         .py(px(tokens::SPACE_2))
-        .text_empty()
-        .text_color(theme.kit().text_muted)
-        .child(text)
+        .child(div().w_full().min_w_0().text_empty().text_color(theme.kit().text_muted).whitespace_normal().child(text))
         .into_any_element()
 }
 

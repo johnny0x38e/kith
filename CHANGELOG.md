@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Fix the Settings service hint text overflowing the card edge instead of wrapping inside it.
 - Keep the live timer next to the thinking or tool heading, raise the drawer footer divider by 4 px, and move the `kithd` version into the compact service card’s tooltip.
 - Increase the spacing around dialog titles and actions, align the close button with the dialog content, and place the provider protocol dropdown on the same row as its label.
 - Group model parameters and arrange reasoning levels across multiple rows.
@@ -120,6 +121,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 修复设置页服务列表说明超卡片右边界溢出的问题。
 - 思考和工具调用的读秒紧跟标题，右侧面板底栏分隔线上移 4px。左下角服务卡片缩为一行，悬停可查看 `kithd` 版本。
 - 增加弹窗标题、正文和操作区之间的留白，关闭按钮沿正文右缘对齐，自定义服务商的协议标签和下拉框放在同一行。
 - 模型参数分组显示，思考档位分行排列。
