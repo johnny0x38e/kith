@@ -21,6 +21,8 @@
 
 ## 2026-12-25
 
+- 思考和工具调用的读秒紧跟标题，右侧面板底栏增高 4px，左下角服务卡片改为单行，悬停可查看 `kithd` 版本。`just test-ui`、`just check-desktop` 和 `just fmt-check` 通过。
+
 - 提交 2026-12-24 的一批改动：文件与变更面板底栏筛选和搜索、远程文件外部应用打开、通知与待处理状态统一、过程耗时位置调整、Artifacts 采集范围收窄、弹窗布局与设置操作弹窗化、默认模型取值修正、Windows 文件树路径前缀剥离。版本号升到 `0.1.0-alpha.13`。`just ci` 通过（Fedora，含 `lint-desktop`、`lint-wasm`、`test-ui`）。
 - 文档同步：`architecture.md` §14.3 / §20、`design.md`、`usage.md`、`reference.md`、`data-model.md`、`ROADMAP.md` §2.9、中英 `CHANGELOG.md` 与本文。
 

@@ -1522,12 +1522,13 @@ pub(super) fn service_avatar(
     theme: &Theme,
     border: Hsla,
     avatar_background: Hsla,
+    (size, icon_size, dot_size): (f32, f32, f32),
 ) -> impl IntoElement {
     let kit = theme.kit();
     div()
         .relative()
         .flex_none()
-        .size(px(tokens::SIDEBAR_SERVICE_AVATAR))
+        .size(px(size))
         .rounded_full()
         .bg(avatar_background)
         .border_1()
@@ -1535,13 +1536,13 @@ pub(super) fn service_avatar(
         .flex()
         .items_center()
         .justify_center()
-        .child(super::os_icon::os_icon(os_id, tokens::SIDEBAR_SERVICE_ICON, theme.foreground))
+        .child(super::os_icon::os_icon(os_id, icon_size, theme.foreground))
         .child(
             div()
                 .absolute()
                 .right(px(-1.))
                 .bottom(px(-1.))
-                .size(px(tokens::SIDEBAR_SERVICE_STATUS))
+                .size(px(dot_size))
                 .rounded_full()
                 .border_1()
                 .border_color(border)
@@ -1558,33 +1559,27 @@ fn service_card(
 ) -> impl IntoElement {
     let kit = theme.kit();
     let dot = service_card_dot(row, &kit);
-    let url = service_endpoint_url(&row.endpoint);
-    let os = row.os.clone();
-    let version = if row.version.is_empty() { String::new() } else { format!("kithd {}", row.version) };
+    let mut details = vec![service_endpoint_url(&row.endpoint), row.os.clone()];
+    if !row.version.is_empty() {
+        details.push(format!("kithd {}", row.version));
+    }
+    details.retain(|line| !line.is_empty());
     h_flex()
         .id(id)
         .w_full()
         .min_w_0()
         .items_center()
         .gap(px(tokens::SPACE_2))
-        .when(!url.is_empty() || !os.is_empty(), |card| {
+        .when(!details.is_empty(), |card| {
             card.tooltip(move |window, cx| {
-                let url = url.clone();
-                let os = os.clone();
+                let details = details.clone();
                 super::tooltip::caption_tooltip_element(
                     move |_, cx| {
                         v_flex()
                             .gap(px(tokens::SPACE_0_5))
-                            .when(!url.is_empty(), |tip| {
-                                tip.child(
-                                    div().text_caption().text_color(cx.theme().kit().text_muted).child(url.clone()),
-                                )
-                            })
-                            .when(!os.is_empty(), |tip| {
-                                tip.child(
-                                    div().text_caption().text_color(cx.theme().kit().text_muted).child(os.clone()),
-                                )
-                            })
+                            .text_caption()
+                            .text_color(cx.theme().kit().text_muted)
+                            .children(details.iter().cloned().map(|line| div().child(line)))
                             .into_any_element()
                     },
                     window,
@@ -1592,25 +1587,23 @@ fn service_card(
                 )
             })
         })
-        .child(service_avatar(&row.os_id, dot, theme, border, avatar_background))
+        .child(service_avatar(
+            &row.os_id,
+            dot,
+            theme,
+            border,
+            avatar_background,
+            (tokens::SIDEBAR_SERVICE_AVATAR, tokens::SIDEBAR_SERVICE_ICON, tokens::SIDEBAR_SERVICE_STATUS),
+        ))
         .child(
-            v_flex()
+            div()
                 .flex_1()
                 .min_w_0()
-                .gap(px(tokens::SPACE_1))
-                .child(
-                    div()
-                        .truncate()
-                        .text_ui_small()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .child(row.label.clone()),
-                )
-                .when(!version.is_empty(), |text| {
-                    text.child(
-                        div().min_w_0().truncate().text_caption().text_color(theme.kit().text_muted).child(version),
-                    )
-                }),
+                .truncate()
+                .text_ui_small()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(row.label.clone()),
         )
 }
 

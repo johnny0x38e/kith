@@ -313,7 +313,6 @@ impl AppView {
                         .child(object),
                 )
             })
-            .when(running, |row| row.child(div().flex_1()))
             .when_some(status, |row, status| {
                 row.child(
                     div()
@@ -327,6 +326,7 @@ impl AppView {
             .when_some(self.tool_row_elapsed_secs(tool_ix), |row, secs| {
                 row.child(process_elapsed(("tool-elapsed", tool_ix), secs, &theme))
             })
+            .when(running, |row| row.child(div().flex_1()))
             .child(chevron);
         let mut row = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
@@ -1079,33 +1079,36 @@ impl AppView {
             .text_ui()
             .text_color(kit.text_muted)
             .hover(|this| this.bg(kit.overlay_hover))
-            .child(if live_title {
-                tool_shimmer(
-                    SharedString::from(format!("work-shimmer-{group_key}")),
-                    title,
-                    kit.text_muted,
-                    theme.foreground,
-                )
-                .into_any_element()
-            } else {
+            .child(
                 h_flex()
                     .min_w_0()
                     .items_center()
                     .gap(px(tokens::SPACE_3))
-                    .child(div().min_w_0().truncate().child(title))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("work-title-{group_key}")))
+                            .test_support()
+                            .min_w_0()
+                            .truncate()
+                            .child(if live_title {
+                                tool_shimmer(
+                                    SharedString::from(format!("work-shimmer-{group_key}")),
+                                    title,
+                                    kit.text_muted,
+                                    theme.foreground,
+                                )
+                            } else {
+                                title.into_any_element()
+                            }),
+                    )
                     .when_some(secs, |row, secs| {
                         row.child(process_elapsed(
                             SharedString::from(format!("work-elapsed-{group_key}")),
                             secs,
                             &theme,
                         ))
-                    })
-                    .into_any_element()
-            })
-            .when(live_title, |row| row.child(div().flex_1()))
-            .when_some(secs.filter(|_| live_title), |row, secs| {
-                row.child(process_elapsed(SharedString::from(format!("work-elapsed-{group_key}")), secs, &theme))
-            })
+                    }),
+            )
             .child(div().flex_1().min_w_0())
             .child(
                 div()
@@ -5495,6 +5498,7 @@ mod tests {
 
     #[gpui::test]
     fn work_group_shares_bounded_scroll_across_detailed_concise_and_mobile(cx: &mut TestAppContext) {
+        use crate::theme::tokens;
         use crate::ui_prefs::ConversationDetail;
         use gpui_kit::{ScrollDelta, ScrollEvent, point, px, size};
         use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, StopReason};
@@ -5598,11 +5602,8 @@ mod tests {
             window.render_frame(cx);
             let viewport_h = f32::from(app.read(cx).chat_scroll.viewport_bounds().size.height);
             let elapsed = window.find("work-elapsed-work:1:0").bounds();
-            let header = window.find("work:1:0").bounds();
-            assert!(
-                f32::from(elapsed.left() - header.left()) < f32::from(header.size.width) * 0.75,
-                "elapsed time should sit after the heading, not right-aligned near the chevron",
-            );
+            let title = window.find("work-title-work:1:0").bounds();
+            assert!((f32::from(elapsed.left() - title.right()) - tokens::SPACE_3).abs() <= 1.);
             let body = window.find("work-body-work:1:0").bounds();
             let expected_cap = (viewport_h - 132.).max(160.);
             assert!(

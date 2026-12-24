@@ -3152,7 +3152,7 @@ pub(super) fn settings_service_row(
                 .min_w_0()
                 .items_center()
                 .gap(px(tokens::SPACE_3))
-                .child(super::sidebar::service_avatar(os_id, dot, theme, kit.layer_01, kit.layer_02))
+                .child(super::sidebar::service_avatar(os_id, dot, theme, kit.layer_01, kit.layer_02, (40., 24., 10.)))
                 .child(
                     v_flex()
                         .flex_1()

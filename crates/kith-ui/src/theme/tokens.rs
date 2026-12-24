@@ -49,10 +49,10 @@ pub const SIDEBAR_PROJECT_GAP: f32 = 16.;
 pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
 /// Current-service card in the sidebar footer and service menu.
-pub const SIDEBAR_SERVICE_CARD_HEIGHT: f32 = 60.;
-pub const SIDEBAR_SERVICE_AVATAR: f32 = 40.;
-pub const SIDEBAR_SERVICE_ICON: f32 = 24.;
-pub const SIDEBAR_SERVICE_STATUS: f32 = 10.;
+pub const SIDEBAR_SERVICE_CARD_HEIGHT: f32 = 48.;
+pub const SIDEBAR_SERVICE_AVATAR: f32 = 32.;
+pub const SIDEBAR_SERVICE_ICON: f32 = 20.;
+pub const SIDEBAR_SERVICE_STATUS: f32 = 8.;
 
 /// Maximum width of the reply and composer before adding side padding.
 pub const CONVERSATION_CONTENT_WIDTH: f32 = 760.;
@@ -109,7 +109,7 @@ pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
 pub const DRAWER_SUBHEADER_HEIGHT: f32 = 34.;
-pub const DRAWER_FOOTER_HEIGHT: f32 = 50.;
+pub const DRAWER_FOOTER_HEIGHT: f32 = 54.;
 /// All controls in the drawer footer (dropdown trigger, filter button, search
 /// input) share one height so they align on the same baseline.
 pub const DRAWER_FOOTER_CONTROL_HEIGHT: f32 = SETTINGS_CHOICE_HEIGHT;
