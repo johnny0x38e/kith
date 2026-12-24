@@ -25,6 +25,22 @@ pub struct SubagentResult {
     pub steps: u32,
     pub tokens: Usage,
     pub stop_reason: StopReason,
+    /// Set when the Auto-mode return check flagged the summary (warning only; K-090).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+impl SubagentResult {
+    /// Build a result with no return-check warning.
+    pub fn new(
+        child_session_id: SessionId,
+        summary: String,
+        steps: u32,
+        tokens: Usage,
+        stop_reason: StopReason,
+    ) -> Self {
+        Self { child_session_id, summary, steps, tokens, stop_reason, warning: None }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -139,7 +155,11 @@ pub fn task_tool_spec_with_agents(custom_agents: &[(String, String)]) -> ToolSpe
             "type": "object",
             "properties": {
                 "agent": {"type": "string", "description": agent_desc},
-                "prompt": {"type": "string"}
+                "prompt": {"type": "string"},
+                "resume": {
+                    "type": "string",
+                    "description": "Optional child_session_id from an earlier task result; the subagent continues with its existing context and `prompt` is the follow-up instruction."
+                }
             },
             "required": ["prompt"]
         }),

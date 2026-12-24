@@ -209,6 +209,23 @@ pub struct ChildSessionMeta<'a> {
     pub mode: kith_protocol::permission::PermissionMode,
 }
 
+/// Persisted state of a subagent child session, loaded to resume it (K-090).
+#[derive(Debug, Clone)]
+pub struct StoredChildSession {
+    pub id: SessionId,
+    pub parent_id: SessionId,
+    pub project_id: Option<ProjectId>,
+    pub subagent: String,
+    pub cwd: std::path::PathBuf,
+    pub model: Option<String>,
+    pub mode: kith_protocol::permission::PermissionMode,
+    /// Active-branch messages rebuilt from the child's leaf entry.
+    pub messages: Vec<Message>,
+    pub leaf: Option<EntryId>,
+    /// Last allocated id counter floor derived from the persisted event seq.
+    pub id_floor: u64,
+}
+
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     /// Stores without a rule repository leave in-memory rules untouched.
@@ -237,6 +254,12 @@ pub trait SessionStore: Send + Sync {
     /// Ensure a subagent child session row exists before appending child entries (docs §5).
     async fn ensure_child_session(&self, _meta: ChildSessionMeta<'_>) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Load a persisted subagent child session and its active-branch messages so a later `task`
+    /// call can resume it (K-090). Returns `Ok(None)` when no such child session exists.
+    async fn load_child_session(&self, _child: &SessionId) -> Result<Option<StoredChildSession>, String> {
+        Ok(None)
     }
 }
 

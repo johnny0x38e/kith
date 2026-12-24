@@ -165,6 +165,40 @@ impl SessionStore for StoreHandle {
         .await
         .map_err(|err| err.to_string())
     }
+
+    async fn load_child_session(
+        &self,
+        child: &SessionId,
+    ) -> Result<Option<kith_core::session::StoredChildSession>, String> {
+        let child = child.clone();
+        self.call(move |store| {
+            let repo = crate::session_repo::SessionRepository::new(&store.conn);
+            let Some(row) = repo.get(&child)? else {
+                return Ok(None);
+            };
+            let Some(parent_id) = row.parent_session_id.clone() else {
+                return Ok(None);
+            };
+            let messages = match &row.leaf_entry_id {
+                Some(leaf) => store.load_branch(&child, leaf)?,
+                None => Vec::new(),
+            };
+            Ok(Some(kith_core::session::StoredChildSession {
+                id: row.id,
+                parent_id,
+                project_id: row.project_id,
+                subagent: row.subagent.unwrap_or_else(|| "general".into()),
+                cwd: row.cwd.map(std::path::PathBuf::from).unwrap_or_default(),
+                model: row.model,
+                mode: row.permission_mode,
+                messages,
+                leaf: row.leaf_entry_id,
+                id_floor: row.last_event_seq.saturating_add(1),
+            }))
+        })
+        .await
+        .map_err(|err| err.to_string())
+    }
 }
 
 #[async_trait]

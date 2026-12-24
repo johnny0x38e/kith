@@ -8,6 +8,7 @@
 
 use async_trait::async_trait;
 use kith_protocol::event::ResolvedBy;
+use kith_protocol::ids::{PermissionRequestId, SessionId, ToolCallId};
 use kith_protocol::message::Message;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use std::sync::{Arc, Mutex};
@@ -196,11 +197,62 @@ pub enum ClassifierVerdict {
     Unsure,
 }
 
+/// One Auto-mode subagent check (docs §5, K-090): delegating a `task`, or a subagent's returned
+/// summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentCheck {
+    /// Parent session that owns the delegation (used for the classifier session id).
+    pub session_id: SessionId,
+    /// Subagent spec name.
+    pub agent: String,
+    /// Delegation prompt, or the original prompt for a return check.
+    pub prompt: String,
+    /// Present for the return check: the child's final summary.
+    pub summary: Option<String>,
+    /// Present when the delegation resumes an existing child session.
+    pub resume: Option<SessionId>,
+}
+
+impl SubagentCheck {
+    pub fn is_return(&self) -> bool {
+        self.summary.is_some()
+    }
+
+    /// Adapt the check into a permission request so default/test approvers can review it.
+    pub fn to_permission_request(&self) -> PermissionRequest {
+        let (action, summary) = match &self.summary {
+            Some(_) => ("subagent.return", format!("Subagent `{}` returned a summary", self.agent)),
+            None => {
+                let line: String = self.prompt.lines().next().unwrap_or_default().chars().take(200).collect();
+                ("subagent.delegate", format!("Delegate a task to subagent `{}`: {line}", self.agent))
+            }
+        };
+        PermissionRequest {
+            id: PermissionRequestId::new("subagent-check"),
+            session_id: self.session_id.clone(),
+            tool_call_id: ToolCallId::new("subagent-check"),
+            tool: "task".into(),
+            action: action.into(),
+            resource: self.agent.clone(),
+            risk: Risk::Exec,
+            protected: false,
+            summary,
+            subagent: None,
+        }
+    }
+}
+
 /// LLM-backed auto reviewer (docs §7.4). Sees only user messages + prior tool *calls*, never tool
 /// outputs or the agent's own prose ("reasoning-blind"), to resist prompt injection.
 #[async_trait]
 pub trait AutoApprover: Send + Sync {
     async fn review(&self, request: &PermissionRequest, transcript: &[Message]) -> ClassifierVerdict;
+
+    /// Auto-mode subagent delegation / return check (docs §5). Defaults to routing the check
+    /// through [`Self::review`] so simple approvers keep working unchanged.
+    async fn review_subagent(&self, check: &SubagentCheck, transcript: &[Message]) -> ClassifierVerdict {
+        self.review(&check.to_permission_request(), transcript).await
+    }
 }
 
 /// Approver that denies everything; used for headless contexts and tests.

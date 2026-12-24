@@ -101,4 +101,44 @@ async fn repositories_and_session_store_share_a_worker() {
         .unwrap();
     assert_eq!(memory.len(), 1);
     assert_eq!(audit[0].status, ToolCallStatus::Ok);
+
+    // Child session rows round-trip with their branch so `task` can resume them (K-090).
+    let child = SessionId::new("sub-child");
+    let child_for_create = child.clone();
+    let parent_for_create = session.clone();
+    let project_for_child = project.clone();
+    handle
+        .call(move |store| {
+            SessionRepository::new(&store.conn).create(NewSessionRecord {
+                id: &child_for_create,
+                project_id: Some(&project_for_child),
+                parent_session_id: Some(&parent_for_create),
+                subagent: Some("explore"),
+                cwd: Some("/repo"),
+                model: Some("provider/model"),
+                permission_mode: PermissionMode::Ask,
+                config: kith_protocol::config::Config::default(),
+                created_at: 4,
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(handle.load_child_session(&child).await.unwrap().unwrap().messages.is_empty());
+    let prompt = Entry {
+        id: EntryId::new("child-entry"),
+        parent: None,
+        kind: EntryKind::Message(Message::user_text("continue")),
+    };
+    handle.append(&child, prompt).await.unwrap();
+    let stored = handle.load_child_session(&child).await.unwrap().unwrap();
+    assert_eq!(stored.parent_id, session);
+    assert_eq!(stored.subagent, "explore");
+    assert_eq!(stored.model.as_deref(), Some("provider/model"));
+    assert_eq!(stored.messages.len(), 1);
+    assert_eq!(stored.messages[0].text(), "continue");
+    assert_eq!(stored.leaf, Some(EntryId::new("child-entry")));
+    // A top-level session is not a resumable child.
+    assert!(handle.load_child_session(&session).await.unwrap().is_none());
+    assert!(handle.load_child_session(&SessionId::new("missing")).await.unwrap().is_none());
 }
