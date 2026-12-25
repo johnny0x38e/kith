@@ -5,14 +5,15 @@ use super::i18n::t;
 use super::i18n::t_args;
 #[cfg(not(target_family = "wasm"))]
 use super::live::UiCmd;
-use super::tabs::{SessionTabs, TabKind, preview_language};
+use super::tabs::{SessionTabs, TabKind, is_markdown_path, preview_language};
 use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::*;
 use kith_protocol::config::{DiffChangeStyle, PreviewLayout};
@@ -305,55 +306,6 @@ impl AppView {
         }
     }
 
-    pub(super) fn render_in_chat_artifacts(
-        &self,
-        artifacts: &[&kith_protocol::artifact::Artifact],
-        theme: &gpui_kit::component::Theme,
-        kit: &crate::theme::KithTokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .flex_wrap()
-            .gap(px(tokens::SPACE_1))
-            .children(artifacts.iter().map(|artifact| {
-                let item = (*artifact).clone();
-                let click_item = item.clone();
-                h_flex()
-                    .id(SharedString::from(format!("chat-artifact-{}", item.id.as_str())))
-                    .test_support()
-                    .items_center()
-                    .gap(px(tokens::SPACE_1_5))
-                    .px(px(tokens::SPACE_2))
-                    .py(px(tokens::SPACE_1))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(kit.border_muted)
-                    .bg(kit.layer_01)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(kit.overlay_hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_artifact(&click_item, window, cx);
-                    }))
-                    .child(
-                        Icon::new(super::artifacts::artifact_kind_icon(item.kind))
-                            .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(theme.kit().text_muted),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(280.))
-                            .truncate()
-                            .text_ui_small()
-                            .text_color(theme.foreground)
-                            .child(item.title.clone()),
-                    )
-                    .into_any_element()
-            }))
-            .into_any_element()
-    }
-
     /// Body of the active non-conversation tab.
     pub(super) fn render_tab_content(
         &mut self,
@@ -366,113 +318,239 @@ impl AppView {
             TabKind::Terminal => empty_state(IconName::SquareTerminal, t("drawer-terminal-empty")).into_any_element(),
             TabKind::Artifact { artifact_id, rel_path } => {
                 let art = artifact_id.as_ref().and_then(|id| {
-                    self.session_artifacts
-                        .iter()
-                        .chain(self.project_artifacts.iter())
-                        .chain(self.all_artifacts.iter())
-                        .find(|a| &a.id == id)
-                        .cloned()
+                    self.session_artifacts.iter().chain(self.all_artifacts.iter()).find(|a| &a.id == id).cloned()
                 });
-                let state = artifact_id.as_ref().and_then(|id| self.artifact_previews.get(id).cloned());
                 let local = self.is_local_desktop();
-                let mut column = v_flex()
+                let markdown = is_markdown_path(art.as_ref().map_or(rel_path.as_str(), |a| a.target.as_str()));
+                let rendered = markdown && artifact_id.as_ref().is_none_or(|id| !self.artifact_source.contains(id));
+                let mut header = h_flex()
+                    .id("artifact-preview-header")
+                    .test_support()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        div()
+                            .id("artifact-preview-path")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ui_small()
+                            .text_color(theme.kit().text_muted)
+                            .child(rel_path.clone()),
+                    );
+                if let Some(a) = art.clone() {
+                    let toggle_id = artifact_id.clone();
+                    let can_toggle = markdown && toggle_id.is_some();
+                    header = header.child(div().flex_none().text_caption().text_color(theme.kit().text_muted).child(
+                        format!(
+                            "{} · {}",
+                            t(super::artifacts::artifact_kind_key(a.kind)),
+                            super::artifacts::format_artifact_time(a.created_at),
+                        ),
+                    ));
+                    let reveal_art = a.clone();
+                    let open_art = a.clone();
+                    let download_art = a.clone();
+                    if can_toggle && let Some(id) = toggle_id.clone() {
+                        let to_source = id.clone();
+                        header = header.child(
+                            h_flex()
+                                .id("artifact-preview-mode")
+                                .test_support()
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("artifact-preview-rendered")
+                                        .small()
+                                        .label(t("files-preview-rendered"))
+                                        .selected(rendered)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.artifact_source.remove(&id);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("artifact-preview-source")
+                                        .small()
+                                        .label(t("files-preview-source"))
+                                        .selected(!rendered)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.artifact_source.insert(to_source.clone());
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                    }
+                    if local {
+                        header = header
+                            .child(
+                                Button::new("artifact-preview-reveal")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .caption_tooltip(t("artifacts-reveal-folder"))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.reveal_artifact_dir(&reveal_art, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("artifact-preview-open")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .caption_tooltip(t("files-open-external"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_artifact(&open_art, window, cx);
+                                    })),
+                            );
+                    } else {
+                        header = header.child(
+                            Button::new("artifact-preview-download")
+                                .ghost()
+                                .small()
+                                .icon(gpui_kit::assets::IconName::Download)
+                                .caption_tooltip(t("artifacts-download"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.download_artifact(&download_art, cx))),
+                        );
+                    }
+                }
+                let state = artifact_id.as_ref().and_then(|id| self.artifact_previews.get(id).cloned());
+                let body: AnyElement = match state {
+                    Some(super::artifacts::ArtifactPreviewState::Image(image)) => div()
+                        .id("artifact-image-preview")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            img(image)
+                                .max_w_full()
+                                .max_h(px(640.))
+                                .rounded(px(tokens::CARD_RADIUS))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element(),
+                    Some(super::artifacts::ArtifactPreviewState::Text(text)) => {
+                        let target = art.as_ref().map_or(rel_path.as_str(), |a| a.target.as_str()).to_owned();
+                        if markdown
+                            && rendered
+                            && let Some(id) = artifact_id
+                        {
+                            let markdown_state = self.artifact_markdown.get(id).cloned().or_else(|| {
+                                let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+                                self.artifact_markdown.insert(id.clone(), state.clone());
+                                Some(state)
+                            });
+                            match markdown_state {
+                                Some(state) => div()
+                                    .id("artifact-markdown-preview")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .overflow_y_scroll()
+                                    .child(
+                                        div().w_full().min_w_0().child(super::chat::reply_with_code_actions(
+                                            TextView::new(&state)
+                                                .text_body()
+                                                .text_color(theme.foreground)
+                                                .style(super::chat::reply_style(&theme.kit())),
+                                        )),
+                                    )
+                                    .into_any_element(),
+                                None => unavailable(cx),
+                            }
+                        } else if let Some(id) = artifact_id {
+                            let editor = self.artifact_editors.get(id).cloned().or_else(|| {
+                                let language = preview_language(&target);
+                                let state = cx.new(|cx| {
+                                    EditorState::new(window, cx)
+                                        .language(language)
+                                        .line_number(true)
+                                        .default_value(text)
+                                });
+                                self.artifact_editors.insert(id.clone(), state.clone());
+                                Some(state)
+                            });
+                            match editor {
+                                Some(state) => div()
+                                    .id("artifact-source-preview")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(
+                                        Editor::new(&state)
+                                            .text_size(tokens::code_size(&theme))
+                                            .readonly(true)
+                                            .h_full(),
+                                    )
+                                    .into_any_element(),
+                                None => unavailable(cx),
+                            }
+                        } else {
+                            div()
+                                .id("artifact-source-preview")
+                                .test_support()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .overflow_y_scroll()
+                                .child(div().text_body().whitespace_normal().child(text))
+                                .into_any_element()
+                        }
+                    }
+                    Some(super::artifacts::ArtifactPreviewState::Binary { file_name, size }) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(empty_state(
+                            IconName::File,
+                            format!("{file_name} · {}", super::artifacts::format_file_size(size as u64)).into(),
+                        ))
+                        .into_any_element(),
+                    Some(super::artifacts::ArtifactPreviewState::Error(err)) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .child(super::error_ui::error_inline_note("artifact-preview-error", err.into(), &theme))
+                        .into_any_element(),
+                    Some(super::artifacts::ArtifactPreviewState::Loading) => diff_status_message("diff-loading", cx),
+                    None => {
+                        if local {
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(super::empty::empty_state_compact(
+                                    IconName::File,
+                                    t("files-preview-unavailable"),
+                                ))
+                                .into_any_element()
+                        } else {
+                            unavailable(cx)
+                        }
+                    }
+                };
+                v_flex()
                     .size_full()
                     .min_h_0()
                     .min_w_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .p_4()
-                    .child(Icon::new(
-                        art.as_ref()
-                            .map_or(gpui_kit::assets::IconName::File, |a| super::artifacts::artifact_kind_icon(a.kind)),
-                    ))
-                    .child(div().text_ui_medium().child(rel_path.clone()));
-                if let Some(a) = art.as_ref() {
-                    let meta = format!(
-                        "{} · {}",
-                        t(super::artifacts::artifact_kind_key(a.kind)),
-                        super::artifacts::format_artifact_time(a.created_at),
-                    );
-                    column = column.child(div().text_caption().text_color(theme.kit().text_muted).child(meta));
-                }
-                match state {
-                    Some(super::artifacts::ArtifactPreviewState::Image(image)) => {
-                        column = column.child(
-                            img(image)
-                                .max_w_full()
-                                .max_h(px(480.))
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .object_fit(ObjectFit::Contain),
-                        );
-                    }
-                    Some(super::artifacts::ArtifactPreviewState::Text(text)) => {
-                        column = column.child(
-                            div()
-                                .id("artifact-text-preview")
-                                .w_full()
-                                .max_h(px(420.))
-                                .overflow_y_scroll()
-                                .p_3()
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.kit().layer_01)
-                                .text_body()
-                                .child(text),
-                        );
-                    }
-                    Some(super::artifacts::ArtifactPreviewState::Binary { file_name, size }) => {
-                        column = column.child(
-                            div()
-                                .text_caption()
-                                .text_color(theme.kit().text_muted)
-                                .child(format!("{file_name} · {}", super::artifacts::format_file_size(size as u64))),
-                        );
-                    }
-                    Some(super::artifacts::ArtifactPreviewState::Error(err)) => {
-                        column = column.child(super::error_ui::error_inline_note(
-                            "artifact-preview-error",
-                            err.into(),
-                            &theme,
-                        ));
-                    }
-                    Some(super::artifacts::ArtifactPreviewState::Loading) => {
-                        column = column
-                            .child(div().text_caption().text_color(theme.kit().text_muted).child(t("diff-loading")));
-                    }
-                    None => {
-                        if !local {
-                            column = column.child(super::empty::empty_state_compact(
-                                IconName::File,
-                                t("files-preview-unavailable"),
-                            ));
-                        }
-                    }
-                }
-                let mut actions = h_flex().items_center().gap_2();
-                if local {
-                    let path = rel_path.clone();
-                    actions = actions.child(
-                        Button::new("open-artifact")
-                            .label(t("files-open-external"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_external(&path, cx))),
-                    );
-                    if let Some(a) = art.clone() {
-                        actions = actions.child(
-                            Button::new("reveal-artifact")
-                                .label(t("artifacts-reveal-folder"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.reveal_artifact_dir(&a, cx))),
-                        );
-                    }
-                } else if let Some(a) = art.clone() {
-                    actions = actions.child(
-                        Button::new("download-artifact")
-                            .label(t("artifacts-download"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.download_artifact(&a, cx))),
-                    );
-                }
-                column.child(actions).into_any_element()
+                    .px(px(tokens::SPACE_4))
+                    .pt(px(tokens::SPACE_3))
+                    .pb(px(tokens::SPACE_3))
+                    .gap(px(tokens::SPACE_2))
+                    .child(header)
+                    .child(body)
+                    .into_any_element()
             }
             TabKind::Task(_) | TabKind::Todo(_) => {
                 let Some((label, state, output)) = self.task_detail(kind) else {
@@ -542,8 +620,97 @@ impl AppView {
                 }
             }
             TabKind::File { rel_path } => {
+                let markdown = is_markdown_path(rel_path);
+                let key = self.file_tree.root().map(|root| self.preview_cache_key(root.join(rel_path)));
+                let rendered = markdown && key.as_ref().is_some_and(|key| !self.file_preview_source.contains(key));
                 let Some(state) = self.file_preview(rel_path, window, cx) else {
                     return unavailable(cx);
+                };
+                let mut header = h_flex()
+                    .id("file-preview-header")
+                    .test_support()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        div()
+                            .id("file-preview-path")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ui_small()
+                            .text_color(theme.kit().text_muted)
+                            .child(rel_path.clone()),
+                    );
+                if markdown {
+                    let toggle_key = key.clone();
+                    let source_key = key.clone();
+                    header = header.child(
+                        h_flex()
+                            .id("file-preview-mode")
+                            .test_support()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("file-preview-rendered")
+                                    .small()
+                                    .label(t("files-preview-rendered"))
+                                    .selected(rendered)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(key) = &toggle_key {
+                                            this.file_preview_source.remove(key);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("file-preview-source")
+                                    .small()
+                                    .label(t("files-preview-source"))
+                                    .selected(!rendered)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(key) = &source_key {
+                                            this.file_preview_source.insert(key.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                let body = if rendered {
+                    let Some(markdown_state) =
+                        key.as_ref().and_then(|key| self.file_preview_markdown.get(key).cloned())
+                    else {
+                        return unavailable(cx);
+                    };
+                    div()
+                        .id("file-preview-markdown")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .child(
+                            div().w_full().min_w_0().child(super::chat::reply_with_code_actions(
+                                TextView::new(&markdown_state)
+                                    .text_body()
+                                    .text_color(theme.foreground)
+                                    .style(super::chat::reply_style(&theme.kit())),
+                            )),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full())
+                        .into_any_element()
                 };
                 v_flex()
                     .size_full()
@@ -553,26 +720,8 @@ impl AppView {
                     .pt(px(tokens::SPACE_3))
                     .pb(px(tokens::SPACE_2))
                     .gap(px(tokens::SPACE_2))
-                    .child(
-                        div()
-                            .id("file-preview-path")
-                            .test_support()
-                            .flex_none()
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .text_ui_small()
-                            .text_color(theme.kit().text_muted)
-                            .child(rel_path.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full()),
-                    )
+                    .child(header)
+                    .child(body)
                     .into_any_element()
             }
         }
@@ -594,6 +743,10 @@ impl AppView {
         }
         let text = super::diff::read_local_file(rel_path, Some(&root))?;
         let language = preview_language(rel_path);
+        if is_markdown_path(rel_path) && !self.file_preview_markdown.contains_key(&key) {
+            let markdown = cx.new(|cx| TextViewState::markdown(&text, cx));
+            self.file_preview_markdown.insert(key.clone(), markdown);
+        }
         let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).default_value(text));
         self.file_previews.insert(key, state.clone());
         Some(state)

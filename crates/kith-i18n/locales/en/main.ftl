@@ -29,6 +29,10 @@ turn-files-changed = { $count ->
     [one] { $count } file changed
    *[other] { $count } files changed
 }
+turn-artifacts-count = { $count ->
+    [one] { $count } artifact
+   *[other] { $count } artifacts
+}
 turn-files-review = Review
 turn-files-show-more = Show { $count } more
 turn-files-show-less = Show less
@@ -331,7 +335,13 @@ settings-close = Close
 settings-logout = Sign out
 settings-link-closed = The service connection is closed.
 sidebar-settings = Settings
-chat-attach = Add image
+chat-attach = Attach
+chat-attach-image = Add image
+chat-attach-file = Reference a file
+chat-file-remove = Remove file
+chat-file-limit = Up to 8 files per message.
+chat-file-needs-session = Open or start a session before referencing a file.
+chat-file-too-large = Files must be 50 MB or smaller.
 chat-images-unsupported = This model does not accept images. Switch to a vision-capable model.
 chat-image-too-large = Images must be 10 MB or smaller.
 chat-image-limit = Up to 4 images per message.
@@ -347,30 +357,19 @@ tool-outcome-interrupted = stopped
 tool-outcome-cancelled = cancelled
 tool-failed-count = { $count } failed
 tool-stopped-count = { $count } stopped
-tool-verb-read = Read
-tool-verb-search = Search
-tool-verb-list = List
-tool-verb-run = Run
-tool-verb-open = Open
-tool-verb-hand-off = Delegate
-tool-verb-note = Update todos
-tool-verb-load = Load
-tool-verb-ask = Ask
-tool-verb-call = Call
-tool-verb-consult = Consult
 tool-running-read = Reading { $object }
+tool-running-edit = Editing { $object }
+tool-running-write = Writing { $object }
+tool-running-find = Finding { $object }
 tool-running-search = Searching { $object }
 tool-running-list = Listing { $object }
 tool-running-run = Running { $object }
-tool-running-open = Opening { $object }
+tool-running-fetch = Fetching { $object }
 tool-running-hand-off = Delegating { $object }
 tool-running-note = Updating todos
 tool-running-load = Loading { $object }
 tool-running-ask = Asking { $object }
 tool-running-call = Calling { $object }
-tool-name-join = ,
-tool-consult-more = { $names } ({ $count } files)
-tool-consult-more-items = { $names } ({ $count } items)
 tool-consult-count = Consulted { $count ->
     [one] { $count } file
    *[other] { $count } files
@@ -382,6 +381,10 @@ tool-consult-items = Consulted { $count ->
 tool-run-count = Ran { $count ->
     [one] { $count } command
    *[other] { $count } commands
+}
+tool-changed-count = Changed { $count ->
+    [one] { $count } file
+   *[other] { $count } files
 }
 tool-call-count = Called { $count ->
     [one] { $count } tool
@@ -405,7 +408,7 @@ approval-disconnected = Connection closed. Your decision could not be sent.
 approval-risk-r0 = Read-only
 approval-risk-r1 = Local edit
 approval-risk-r2 = Run command
-approval-risk-r3 = Externally visible
+approval-risk-r3 = High risk
 question-title = Question from Kith
 question-answer-placeholder = Type your answer…
 question-submit = Submit
@@ -488,6 +491,8 @@ tab-close-right = Close to the right
 tab-close-all = Close all
 tab-open-diff = Open in tab
 files-preview-unavailable = Preview unavailable
+files-preview-rendered = Rendered
+files-preview-source = Source
 files-reference = Reference in input
 files-open-external = Open in external editor
 prompt-queued = Waiting for the request above
@@ -720,6 +725,9 @@ settings-web-fetch-allowlist-hint = Off allows any public domain; on restricts f
 settings-web-fetch-domains = Allowed domains
 settings-web-fetch-domains-hint = Separate entries with commas or newlines (e.g. docs.rs, *.rust-lang.org).
 settings-web-fetch-clear = Clear
+settings-web-fetch-edit = Edit
+settings-web-fetch-none = None set
+settings-web-fetch-more = +{ $count } more
 settings-web-fetch-saved = Saved. Applies to new sessions.
 settings-mcp-loading = Loading MCP servers…
 settings-mcp-count = { $enabled } of { $total } MCP servers enabled
@@ -847,8 +855,6 @@ artifacts-preview = Preview
 artifacts-download = Download
 artifacts-open-session = Open session
 artifacts-reveal-folder = Show in folder
-artifacts-scope-session = Session
-artifacts-scope-project = Project
 artifacts-kind-image = Images
 artifacts-kind-document = Documents
 artifacts-kind-media = Media

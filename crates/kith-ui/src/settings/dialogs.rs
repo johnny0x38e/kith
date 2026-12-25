@@ -17,6 +17,7 @@ pub(crate) enum SettingsEditor {
     Mcp,
     Rule,
     LoginQr,
+    WebFetchDomains,
 }
 
 type RenderForm = dyn Fn(&AppView, &mut Context<AppView>) -> AnyElement;

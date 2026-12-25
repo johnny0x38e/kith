@@ -131,6 +131,12 @@ impl SessionTabs {
     }
 }
 
+/// Whether a preview renders as Markdown instead of editor source.
+pub(super) fn is_markdown_path(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "md" | "markdown")
+}
+
 /// Editor language for a file preview, from its extension.
 pub(super) fn preview_language(path: &str) -> &'static str {
     let ext = path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
@@ -233,5 +239,8 @@ mod tests {
         assert_eq!(TabKind::GitDiff { rel_path: "theme/kith.json".into(), staged: false }.title(), "kith.json");
         assert_eq!(preview_language("a/B.RS"), "rust");
         assert_eq!(preview_language("Makefile"), "text");
+        assert!(is_markdown_path("docs/README.md"));
+        assert!(is_markdown_path("notes.MARKDOWN"));
+        assert!(!is_markdown_path("src/main.rs"));
     }
 }

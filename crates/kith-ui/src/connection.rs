@@ -747,6 +747,7 @@ pub(super) struct ServiceView {
     pub draft_permission_overridden: bool,
     pub draft_model: Option<String>,
     pub attachments: Vec<kith_protocol::message::ImageAttachment>,
+    pub file_refs: Vec<super::attachments::FileRef>,
     pub tabs: std::collections::HashMap<kith_protocol::ids::SessionId, super::tabs::SessionTabs>,
     pub collapsed_projects: std::collections::HashSet<kith_protocol::ids::ProjectId>,
     pub collapsed_space: bool,

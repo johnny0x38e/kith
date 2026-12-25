@@ -152,11 +152,17 @@ gpui_kit::assets::icon_assets!(
         Brain,
         Columns2,
         Diff,
+        Download,
+        FileCode,
         FileDiff,
+        FilePen,
+        FilePlus,
+        Film,
         Folder,
         FolderTree,
         GitBranch,
         House,
+        Image,
         Layers,
         Maximize2,
         MessageSquare,
@@ -410,5 +416,15 @@ mod asset_tests {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
         assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/git-branch.svg"));
+        for path in [
+            "icons/download.svg",
+            "icons/file-code.svg",
+            "icons/file-pen.svg",
+            "icons/file-plus.svg",
+            "icons/film.svg",
+            "icons/image.svg",
+        ] {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
     }
 }

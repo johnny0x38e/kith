@@ -81,11 +81,30 @@ impl AppView {
                         .text_ui_small()
                         .text_color(theme.foreground.opacity(0.86))
                         .child(Icon::new(IconName::Image).size(px(tokens::ICON_SIZE_SMALL)))
-                        .child(t("chat-attach")),
+                        .child(t("chat-attach-image")),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.mobile.close_composer_controls();
                     this.pick_images(window, cx);
+                }));
+            let attach_file_button = Button::new("mobile-attach-file")
+                .ghost()
+                .h(px(tokens::MOBILE_COMPOSER_TRIGGER_HEIGHT))
+                .px(px(tokens::COMPOSER_TRIGGER_PAD_START))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .caption_tooltip(t("chat-attach-file"))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .text_ui_small()
+                        .text_color(theme.foreground.opacity(0.86))
+                        .child(Icon::new(IconName::FileText).size(px(tokens::ICON_SIZE_SMALL)))
+                        .child(t("chat-attach-file")),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.mobile.close_composer_controls();
+                    this.pick_file_refs(window, cx);
                 }));
 
             let draft_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
@@ -109,6 +128,7 @@ impl AppView {
                         .items_center()
                         .gap(px(tokens::SPACE_1_5))
                         .child(attach_button)
+                        .child(attach_file_button)
                         .children(self.permission_trigger(window, cx))
                         .children(self.model_trigger(&model, window, cx))
                         .children(self.context_usage_trigger(window, cx)),

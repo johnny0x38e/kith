@@ -1,7 +1,5 @@
 use super::run_status::Phase;
-use super::transcript::{
-    PromptCard, Transcript, is_consult_tool, is_file_tool, prompt_anchors, prompt_indices, turn_action_indices,
-};
+use super::transcript::{PromptCard, Transcript, is_file_tool, prompt_anchors, prompt_indices, turn_action_indices};
 use kith_protocol::event::PromptRecord;
 use kith_protocol::files::TurnFileResult;
 use kith_protocol::ids::ToolCallId;
@@ -84,10 +82,22 @@ pub(super) struct ConversationInputs {
     thinking: bool,
     notice: bool,
     phase: Option<Phase>,
+    /// Tool calls that own an artifact. A block with artifacts gets a result
+    /// card even when it changed no files.
+    artifact_calls: Vec<ToolCallId>,
 }
 
 impl ConversationInputs {
-    pub(super) fn new(transcript: &Transcript, turns: usize, notice: bool, phase: Option<&Phase>) -> Self {
+    pub(super) fn new(
+        transcript: &Transcript,
+        turns: usize,
+        notice: bool,
+        phase: Option<&Phase>,
+        artifact_calls: &[ToolCallId],
+    ) -> Self {
+        let mut artifact_calls = artifact_calls.to_vec();
+        artifact_calls.sort();
+        artifact_calls.dedup();
         Self {
             messages: transcript.messages.len(),
             entries: transcript.entries.len(),
@@ -105,6 +115,7 @@ impl ConversationInputs {
             thinking: !transcript.thinking.trim().is_empty(),
             notice,
             phase: phase.cloned(),
+            artifact_calls,
         }
     }
 }
@@ -123,6 +134,10 @@ struct LayoutBuilder<'a> {
     layout: ConversationLayout,
     work: WorkRow,
     files: Vec<usize>,
+    /// Tool calls of the most recently flushed work block. The file/artifact
+    /// card that follows the block uses them to find the block's artifacts.
+    block_calls: Vec<usize>,
+    artifact_calls: &'a [ToolCallId],
 }
 
 impl LayoutBuilder<'_> {
@@ -136,15 +151,23 @@ impl LayoutBuilder<'_> {
         }
         let mut work = std::mem::take(&mut self.work);
         work.live = live;
+        self.block_calls = work.calls.clone();
         self.push(RowKey::Work(work.key.clone()), RowBody::Work(work));
     }
 
     fn flush_files(&mut self) {
-        if let Some(&first) = self.files.first() {
-            let key = RowKey::Files(self.transcript.tools[first].id.clone());
-            let files = std::mem::take(&mut self.files);
-            self.push(key, RowBody::Files(files));
+        let calls = std::mem::take(&mut self.block_calls);
+        let has_artifacts = calls.iter().any(|&ix| self.artifact_calls.contains(&self.transcript.tools[ix].id));
+        if self.files.is_empty() && !has_artifacts {
+            return;
         }
+        // The card covers the whole block that just ended: its file tools and
+        // the other calls whose artifacts it lists.
+        let first = self.files.first().copied().or_else(|| calls.first().copied()).unwrap_or(0);
+        let key = RowKey::Files(self.transcript.tools[first].id.clone());
+        self.files.clear();
+        let calls = if calls.is_empty() { vec![first] } else { calls };
+        self.push(key, RowBody::Files(calls));
     }
 
     fn boundary(&mut self) {
@@ -161,17 +184,11 @@ impl LayoutBuilder<'_> {
     fn tool(&mut self, index: usize, key: impl FnOnce() -> String) {
         let name = &self.transcript.tools[index].name;
         if is_file_tool(name) {
-            self.flush_work(false);
             self.files.push(index);
-            return;
         }
-        let consult = is_consult_tool(name);
-        self.flush_files();
         self.work_key(key);
         self.work.calls.push(index);
-        if let Some(WorkPart::Tools(indices)) = self.work.parts.last_mut()
-            && indices.first().is_some_and(|&first| is_consult_tool(&self.transcript.tools[first].name) == consult)
-        {
+        if let Some(WorkPart::Tools(indices)) = self.work.parts.last_mut() {
             indices.push(index);
         } else {
             self.work.parts.push(WorkPart::Tools(vec![index]));
@@ -201,6 +218,7 @@ impl ConversationLayout {
         turns: &[TurnFileResult],
         notice: bool,
         phase: Option<&Phase>,
+        artifact_calls: &[ToolCallId],
     ) -> Self {
         let messages = &transcript.messages;
         let base = transcript.history_cursor.as_ref().map_or(0, |cursor| cursor.before);
@@ -209,6 +227,8 @@ impl ConversationLayout {
             layout: Self { base, ..Default::default() },
             work: WorkRow::default(),
             files: Vec::new(),
+            block_calls: Vec::new(),
+            artifact_calls,
         };
         builder.layout.assistant_entries = messages
             .iter()
@@ -294,7 +314,6 @@ impl ConversationLayout {
                 if message.role == Role::Assistant {
                     match block {
                         ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
-                            builder.flush_files();
                             let key = if first_thinking {
                                 first_thinking = false;
                                 index
@@ -349,7 +368,6 @@ impl ConversationLayout {
             }
         }
         if !transcript.thinking.trim().is_empty() {
-            builder.flush_files();
             builder.work_key(|| format!("work:{}:0", base + messages.len()));
             builder.work.parts.push(WorkPart::LiveThinking);
         }
@@ -362,13 +380,16 @@ impl ConversationLayout {
                 || (!transcript.await_turn_prompt
                     && (transcript.active_prompt.is_some() || transcript.process_timings.model.is_some()))
                 || builder.work.calls.iter().any(|&index| transcript.tools[index].output.is_none()));
-        let active_files = working && builder.files.iter().any(|&index| transcript.tools[index].output.is_none());
         builder.work.live_model = !builder.work.parts.is_empty() && (has_active_work || !transcript.draft.is_empty());
-        builder.flush_work(has_active_work && transcript.draft.is_empty());
-        builder.flush_files();
-        if (working && !has_active_work && !active_files && transcript.draft.is_empty())
-            || phase == Some(&Phase::Compacting)
-        {
+        // File cards and artifact chips wait for the whole work block to end:
+        // while the block is live they stay hidden, and once it finishes they
+        // appear as a sibling row right after it.
+        let live = has_active_work && transcript.draft.is_empty();
+        builder.flush_work(live);
+        if !live {
+            builder.flush_files();
+        }
+        if (working && !has_active_work && transcript.draft.is_empty()) || phase == Some(&Phase::Compacting) {
             builder.push(RowKey::Activity, RowBody::Activity);
         }
         if !transcript.draft.is_empty() {

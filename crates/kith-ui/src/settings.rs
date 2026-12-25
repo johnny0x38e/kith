@@ -102,6 +102,7 @@ pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::Share
 impl AppView {
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         self.open_settings_at(SettingsTab::General, None, window, cx);
         self.mobile.open_settings_list();
     }
@@ -328,17 +329,56 @@ impl AppView {
             page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
         }
         self.save_config(false, window, cx);
+        self.close_settings_editor(dialogs::SettingsEditor::WebFetchDomains, window, cx);
         cx.notify();
     }
 
-    fn clear_web_fetch_domains(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.settings {
-            page.web_fetch_domains.update(cx, |state, cx| state.set_value("", window, cx));
-            page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
+    fn open_web_fetch_domains_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let domains = self.config.web_fetch.allowed_domains.join("\n");
+            if let Some(page) = &self.settings {
+                page.web_fetch_domains.update(cx, |state, cx| state.set_value(&domains, window, cx));
+            }
         }
-        self.config.web_fetch.allowed_domains.clear();
-        self.save_config(false, window, cx);
-        cx.notify();
+        self.open_settings_editor(
+            dialogs::SettingsEditor::WebFetchDomains,
+            t("settings-web-fetch-domains"),
+            |this, cx| {
+                let Some(page) = &this.settings else { return div().into_any_element() };
+                let theme = cx.theme().clone();
+                let body = settings_dialog_field(
+                    &theme,
+                    t("settings-web-fetch-domains"),
+                    Some(t("settings-web-fetch-domains-hint")),
+                    Textarea::new(&page.web_fetch_domains).rounded(px(tokens::CONTROL_RADIUS)),
+                );
+                let mut actions = super::session_actions::dialog_actions();
+                if !this.config.web_fetch.allowed_domains.is_empty() {
+                    // Clear stays inside the dialog so the user can still type a new list.
+                    actions = actions.child(
+                        super::session_actions::dialog_action_button(Button::new("clear-web-fetch-domains"))
+                            .ghost()
+                            .label(t("settings-web-fetch-clear"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if let Some(page) = &view.settings {
+                                    page.web_fetch_domains.update(cx, |state, cx| state.set_value("", window, cx));
+                                }
+                            })),
+                    );
+                }
+                let actions =
+                    actions.child(dialogs::cancel_button("web-fetch-domains-cancel", t("memory-cancel"), false)).child(
+                        super::session_actions::dialog_action_button(Button::new("save-web-fetch-domains"))
+                            .primary()
+                            .label(t("settings-provider-save"))
+                            .on_click(cx.listener(|view, _, window, cx| view.save_web_fetch_domains(window, cx))),
+                    );
+                super::session_actions::dialog_form(body, actions)
+            },
+            |_| true,
+            window,
+            cx,
+        );
     }
 
     fn create_device_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1978,41 +2018,64 @@ impl AppView {
             }),
         )];
         if enabled {
-            let mut actions = h_flex().justify_end().gap(px(tokens::SPACE_2));
-            if !self.config.web_fetch.allowed_domains.is_empty() {
-                actions = actions.child(
-                    action_button(Button::new("clear-web-fetch-domains"))
-                        .ghost()
-                        .label(t("settings-web-fetch-clear"))
-                        .on_click(cx.listener(|this, _, window, cx| this.clear_web_fetch_domains(window, cx))),
-                );
-            }
-            actions = actions.child(
-                action_button(Button::new("save-web-fetch-domains"))
-                    .primary()
-                    .label(t("settings-provider-save"))
-                    .on_click(cx.listener(|this, _, window, cx| this.save_web_fetch_domains(window, cx))),
-            );
+            let domains = if self.config.web_fetch.allowed_domains.is_empty() {
+                t("settings-web-fetch-none")
+            } else {
+                let joined: Vec<String> = self.config.web_fetch.allowed_domains.iter().take(3).cloned().collect();
+                let mut text = joined.join(", ");
+                let extra = self.config.web_fetch.allowed_domains.len().saturating_sub(3);
+                if extra > 0 {
+                    text.push_str(t_args("settings-web-fetch-more", &[("count", (extra as u32).into())]).as_ref());
+                }
+                SharedString::from(text)
+            };
             rows.push(
-                v_flex()
+                h_flex()
                     .w_full()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .gap(px(tokens::SPACE_2))
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_3))
+                    .px(px(tokens::SPACE_4))
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
-                            .gap(px(tokens::SPACE_1))
-                            .child(div().text_ui().text_color(theme.foreground).child(t("settings-web-fetch-domains")))
-                            .child(settings_hint(t("settings-web-fetch-domains-hint"), theme)),
+                            .gap(px(tokens::SPACE_2))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_ui()
+                                    .text_color(theme.foreground)
+                                    .child(t("settings-web-fetch-domains")),
+                            )
+                            .child(settings_hint(t("settings-web-fetch-domains-hint"), theme))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ui_small()
+                                    .text_color(kit.text_muted)
+                                    .child(domains),
+                            ),
                     )
-                    .child(Textarea::new(&page.web_fetch_domains).rounded(px(tokens::CARD_RADIUS)).max_h(px(120.)))
-                    .child(actions)
+                    .child(
+                        action_button(Button::new("edit-web-fetch-domains"))
+                            .ghost()
+                            .label(t("settings-web-fetch-edit"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_web_fetch_domains_editor(window, cx)),
+                            ),
+                    )
                     .into_any_element(),
             );
             if let Some(status) = &page.web_fetch_status {
                 rows.push(
                     div()
                         .py(px(tokens::SPACE_2))
+                        .px(px(tokens::SPACE_4))
                         .text_ui_small()
                         .text_color(theme.kit().text_muted)
                         .child(status.clone())
@@ -4131,12 +4194,19 @@ mod tests {
                 .any(|cmd| matches!(cmd, UiCmd::SaveWebSearch(req) if req.clear_api_key));
             assert!(sent_clear);
 
-            // Turn on allowlist switch, then save and clear web_fetch allowed domains.
+            // Turn on allowlist switch, then edit domains in a dialog and save.
             window.click("setting-web-fetch-allowlist", cx);
             window.render_frame(cx);
             assert!(app.read(cx).config.web_fetch.allowlist_enabled);
-            assert!(window.try_find("save-web-fetch-domains").is_some());
+            assert!(window.try_find("edit-web-fetch-domains").is_some());
+            assert!(window.try_find("save-web-fetch-domains").is_none());
             while cmd_rx.try_recv().is_ok() {}
+
+            window.click("edit-web-fetch-domains", cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find("save-web-fetch-domains").is_some());
+            assert!(window.try_find("clear-web-fetch-domains").is_none());
 
             app.update(cx, |view, cx| {
                 let input = view.settings.as_ref().unwrap().web_fetch_domains.clone();
@@ -4144,8 +4214,8 @@ mod tests {
             });
             window.click("save-web-fetch-domains", cx);
             window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
             assert_eq!(app.read(cx).config.web_fetch.allowed_domains, ["docs.rs", "*.rust-lang.org"]);
-            assert!(window.try_find("clear-web-fetch-domains").is_some());
             let saved_config = std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
                 matches!(
                     cmd,
@@ -4156,10 +4226,18 @@ mod tests {
             });
             assert!(saved_config);
 
+            window.click("edit-web-fetch-domains", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("clear-web-fetch-domains").is_some());
             window.click("clear-web-fetch-domains", cx);
             window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).settings.as_ref().unwrap().web_fetch_domains.read(cx).value().trim(),
+                ""
+            );
+            window.click("save-web-fetch-domains", cx);
+            window.render_frame(cx);
             assert!(app.read(cx).config.web_fetch.allowed_domains.is_empty());
-            assert!(window.try_find("clear-web-fetch-domains").is_none());
         });
     }
 

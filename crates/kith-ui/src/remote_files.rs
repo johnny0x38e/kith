@@ -2,7 +2,7 @@ use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::session_actions::{dialog_actions, dialog_form, form_dialog_content, titled_dialog};
-use super::tabs::{TabKind, preview_language};
+use super::tabs::{TabKind, is_markdown_path, preview_language};
 use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -393,7 +394,13 @@ impl AppView {
                 } else if let Some(root) = self.file_tree.root() {
                     let key = self.preview_cache_key(root.join(&path));
                     self.file_previews.remove(&key);
+                    self.file_preview_markdown.remove(&key);
+                    self.file_preview_source.remove(&key);
                     if let Ok(Contents::Text { text: Some(text) }) = result {
+                        if is_markdown_path(&path) {
+                            let markdown = cx.new(|cx| TextViewState::markdown(&text, cx));
+                            self.file_preview_markdown.insert(key.clone(), markdown);
+                        }
                         let state = cx.new(|cx| {
                             EditorState::new(window, cx)
                                 .language(preview_language(&path))

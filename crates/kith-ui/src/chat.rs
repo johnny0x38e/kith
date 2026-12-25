@@ -260,21 +260,24 @@ impl AppView {
                     .size(px(tokens::ICON_SIZE_SMALL))
                     .text_color(kit.text_muted),
             );
-        let verb = if super::transcript::tool_verb_key(&line.name) == "tool-verb-call" {
-            line.name.clone()
-        } else {
-            t(super::transcript::tool_verb_key(&line.name)).to_string()
-        };
+        // Inner rows show the raw tool name, not a localized verb; the running
+        // state is conveyed by the shimmer and the header title.
         let object = super::transcript::tool_object(&line.name, &line.input, &line.detail);
         let title: AnyElement = if running {
-            tool_shimmer(("tool-shimmer", tool_ix), live_tool_label(line), kit.text_muted, theme.foreground)
+            tool_shimmer(("tool-shimmer", tool_ix), line.name.clone(), kit.text_muted, theme.foreground)
         } else {
-            div().text_ui().text_color(tool_outcome_color(line, &theme, kit.text_muted)).child(verb).into_any_element()
+            div()
+                .text_ui()
+                .text_color(tool_outcome_color(line, &theme, kit.text_muted))
+                .child(line.name.clone())
+                .into_any_element()
         };
         use gpui_kit::assets::IconName as ToolIcon;
 
         let icon = match line.name.as_str() {
             "read" => ToolIcon::FileText,
+            "edit" => ToolIcon::FilePen,
+            "write" => ToolIcon::FilePlus,
             "glob" => ToolIcon::Folder,
             "grep" => ToolIcon::Search,
             "shell" => ToolIcon::SquareTerminal,
@@ -327,6 +330,26 @@ impl AppView {
                 row.child(process_elapsed(("tool-elapsed", tool_ix), secs, &theme))
             })
             .when(running, |row| row.child(div().flex_1()))
+            .when(
+                line.name == "read"
+                    && line.input.get("path").and_then(serde_json::Value::as_str).is_some_and(|path| !path.is_empty()),
+                |row| {
+                    let path =
+                        line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                    row.child(
+                        Button::new(("tool-open-file", tool_ix))
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::ExternalLink)
+                            .accessibility_label(t("tool-open-file"))
+                            .caption_tooltip(t("tool-open-file"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_file_tab(&path, cx);
+                            })),
+                    )
+                },
+            )
             .child(chevron);
         let mut row = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
@@ -366,18 +389,6 @@ impl AppView {
                     .child(command.to_owned()),
             );
         }
-        if line.name == "read"
-            && let Some(path) =
-                line.input.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.is_empty())
-        {
-            let path = path.to_owned();
-            body = body.child(Button::new(("tool-open-file", tool_ix)).ghost().label(t("tool-open-file")).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.open_file_tab(&path, cx);
-                }),
-            ));
-        }
         if let Some(output) = &line.output {
             let shown =
                 if line.name == "shell" { super::transcript::shell_output_body(output) } else { output.clone() };
@@ -411,12 +422,22 @@ impl AppView {
             }
         }
         body = body.child(
-            div()
+            h_flex()
                 .id(("tool-raw", tool_ix))
+                .test_support()
+                .items_center()
+                .gap(px(tokens::SPACE_1))
+                .px(px(tokens::SPACE_1))
+                .py(px(tokens::SPACE_1))
+                .rounded(px(tokens::CONTROL_RADIUS))
                 .cursor_pointer()
-                .text_ui_small()
-                .text_color(kit.text_faint)
-                .child(t("tool-raw"))
+                .hover(|this| this.bg(kit.overlay_hover))
+                .child(
+                    Icon::new(if raw_open { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(kit.text_faint),
+                )
+                .child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-raw")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if !this.stream_groups_open.remove(&toggle_raw) {
@@ -525,147 +546,13 @@ impl AppView {
         hover_only: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(&first) = indices.first() else { return };
-        let artifact_call_ids: Vec<kith_protocol::ids::ToolCallId> =
-            indices.iter().filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone())).collect();
-        let consult_group = indices.len() >= 2
-            && indices.iter().all(|&ix| super::transcript::is_consult_tool(&self.transcript.tools[ix].name));
-        let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
-        if consult_group {
-            rows.push(self.render_consult_group(first, indices, hover_only, cx));
-        } else {
-            for &ix in indices {
-                if let Some(card) = self.render_tool_row(ix, hover_only, cx) {
-                    rows.push(card);
-                }
+        // Tools render flat as one row each; there is no consult sub-group inside
+        // the work block (`read` / `glob` / `grep` stay individual rows).
+        for &ix in indices {
+            if let Some(card) = self.render_tool_row(ix, hover_only, cx) {
+                rows.push(card);
             }
         }
-        if running == 0 && !self.session_artifacts.is_empty() {
-            let call_refs: Vec<&kith_protocol::ids::ToolCallId> = artifact_call_ids.iter().collect();
-            let owned: Vec<kith_protocol::artifact::Artifact> =
-                super::artifacts::artifacts_for_tool_calls(&self.session_artifacts, &call_refs)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-            if !owned.is_empty() {
-                let refs: Vec<&kith_protocol::artifact::Artifact> = owned.iter().collect();
-                let theme = cx.theme().clone();
-                let kit = theme.kit();
-                rows.push(self.render_in_chat_artifacts(&refs, &theme, &kit, cx));
-            }
-        }
-    }
-
-    fn render_consult_group(
-        &mut self,
-        first: usize,
-        indices: &[usize],
-        hover_only: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let kit = theme.kit();
-        let key = format!("consult:{}", self.transcript.tools[first].id);
-        let open = self.stream_groups_open.contains(&key);
-        let toggle = key.clone();
-        let lines: Vec<&super::transcript::ToolLine> =
-            indices.iter().filter_map(|&ix| self.transcript.tools.get(ix)).collect();
-        let names = super::transcript::consult_names(&lines);
-        let sep = t("tool-name-join");
-        let joined = names.join(if sep.as_ref() == "," { ", " } else { sep.as_ref() });
-        let all_reads = indices.iter().all(|&ix| self.transcript.tools[ix].name == "read");
-        let object = if indices.len() > 2 {
-            let more_key = if all_reads { "tool-consult-more" } else { "tool-consult-more-items" };
-            t_args(more_key, &[("names", joined.into()), ("count", (indices.len() as u32).into())]).to_string()
-        } else {
-            joined
-        };
-        let running = indices.iter().rev().find_map(|&ix| {
-            let line = self.transcript.tools.get(ix)?;
-            line.output.is_none().then_some(line)
-        });
-        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error()).count();
-        let stopped = indices.iter().filter(|&&ix| self.transcript.tools[ix].stopped()).count();
-        let group: SharedString = format!("consult-{}", self.transcript.tools[first].id).into();
-        let title: AnyElement = if let Some(line) = running {
-            tool_shimmer(("consult-shimmer", first), live_tool_label(line), kit.text_muted, theme.foreground)
-        } else {
-            div().text_ui().text_color(kit.text_muted).child(t("tool-verb-consult")).into_any_element()
-        };
-        let mut header = h_flex()
-            .id(("consult-group", first))
-            .test_support()
-            .group(group.clone())
-            .h(px(row_height(hover_only)))
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_2))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .cursor_pointer()
-            .hover(|this| this.bg(kit.overlay_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.stream_groups_open.remove(&toggle) {
-                    this.stream_groups_open.insert(toggle.clone());
-                }
-                cx.notify();
-            }))
-            .child(
-                Icon::new(gpui_kit::assets::IconName::Search)
-                    .size(px(tokens::ICON_SIZE_SMALL))
-                    .text_color(kit.text_muted),
-            )
-            .child(title)
-            .when_some(self.consult_group_elapsed_secs(indices), |row, secs| {
-                row.child(process_elapsed(("consult-elapsed", indices[0]), secs, &theme))
-            })
-            .when(running.is_none(), |row| {
-                row.child(div().flex_1().min_w_0().truncate().text_ui_small().text_color(kit.text_faint).child(object))
-            })
-            .when(running.is_some(), |row| row.child(div().flex_1()));
-        if running.is_none() && failed > 0 {
-            header = header.child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(theme.danger)
-                    .child(t_args("tool-failed-count", &[("count", (failed as u32).into())])),
-            );
-        }
-        if running.is_none() && stopped > 0 {
-            header = header.child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(kit.text_faint)
-                    .child(t_args("tool-stopped-count", &[("count", (stopped as u32).into())])),
-            );
-        }
-        header = header.child(
-            div().opacity(if open || !hover_only { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
-                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .size(px(tokens::ICON_SIZE_SMALL))
-                    .text_color(kit.text_muted),
-            ),
-        );
-        let mut group_el = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
-        if open {
-            let mut body = v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(tokens::SPACE_1))
-                .pl(px(tokens::TOOL_DETAIL_INDENT))
-                .border_l_1()
-                .border_color(theme.border);
-            for &ix in indices {
-                if let Some(card) = self.render_tool_row(ix, hover_only, cx) {
-                    body = body.child(card);
-                }
-            }
-            group_el = group_el.child(body);
-        }
-        group_el.into_any_element()
     }
 
     fn render_file_batch(&mut self, indices: &[usize], hover_only: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -684,8 +571,29 @@ impl AppView {
 
         let theme = cx.theme().clone();
         let kit = theme.kit();
+        // The card covers the whole work block that just ended: file tools
+        // become file rows, other calls contribute their artifacts as rows.
+        let file_indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&ix| super::transcript::is_file_tool(&self.transcript.tools[ix].name))
+            .collect();
+        let artifact_calls: Vec<kith_protocol::ids::ToolCallId> = indices
+            .iter()
+            .filter(|&&ix| !super::transcript::is_file_tool(&self.transcript.tools[ix].name))
+            .filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone()))
+            .collect();
+        let artifacts: Vec<kith_protocol::artifact::Artifact> = if artifact_calls.is_empty()
+            || self.session_artifacts.is_empty()
+        {
+            Vec::new()
+        } else {
+            let refs: Vec<&kith_protocol::ids::ToolCallId> = artifact_calls.iter().collect();
+            super::artifacts::artifacts_for_tool_calls(&self.session_artifacts, &refs).into_iter().cloned().collect()
+        };
+        let card_id = file_indices.first().copied().unwrap_or(indices[0]);
         let mut files: Vec<(String, Vec<usize>)> = Vec::new();
-        for &ix in indices {
+        for &ix in &file_indices {
             let line = &self.transcript.tools[ix];
             let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
             if !path.is_empty()
@@ -765,7 +673,7 @@ impl AppView {
         let file_count = entries.len();
         let secs = self.process_seconds(indices.iter().filter_map(|&index| self.tool_process_span(index)));
         let mut card = v_flex()
-            .id(("stream-file-card", indices[0]))
+            .id(("stream-file-card", card_id))
             .test_support()
             .w_full()
             .min_w_0()
@@ -786,28 +694,42 @@ impl AppView {
                     .items_center()
                     .gap(px(tokens::SPACE_3))
                     .child(
-                        div()
+                        h_flex()
                             .min_w_0()
-                            .truncate()
+                            .items_center()
+                            .gap(px(tokens::SPACE_1))
                             .text_ui()
                             .text_color(kit.text_muted)
-                            .child(t_args("turn-files-changed", &[("count", (file_count as u32).into())])),
+                            .when(file_count > 0, |row| {
+                                row.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(t_args("turn-files-changed", &[("count", (file_count as u32).into())])),
+                                )
+                            })
+                            .when(!artifacts.is_empty(), |row| {
+                                row.child(div().min_w_0().truncate().child(t_args(
+                                    "turn-artifacts-count",
+                                    &[("count", (artifacts.len() as u32).into())],
+                                )))
+                            }),
                     )
                     .when_some(secs, |row, secs| {
-                        row.child(process_elapsed(("file-batch-elapsed", indices[0]), secs, &theme))
+                        row.child(process_elapsed(("file-batch-elapsed", card_id), secs, &theme))
                     }),
             )
             .child(div().flex_1().min_w_0());
         if !review_tools.is_empty() {
             header = header.child(
-                review_icon_button(("stream-file-diff", indices[0]), hover_only)
+                review_icon_button(("stream-file-diff", card_id), hover_only)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_batch_review(&review_tools, cx))),
             );
         }
         card = card.child(header);
 
         for (file_idx, entry) in entries.into_iter().enumerate() {
-            let is_last = file_idx + 1 == file_count;
+            let is_last = file_idx + 1 == file_count && artifacts.is_empty();
             let file_key = format!("file:{}", self.transcript.tools[entry.calls[0]].id);
             let file_open = self.stream_groups_open.contains(&file_key);
             let toggle = file_key.clone();
@@ -924,6 +846,58 @@ impl AppView {
                 card = card.child(body);
             }
         }
+        let artifact_count = artifacts.len();
+        for (artifact_idx, artifact) in artifacts.into_iter().enumerate() {
+            let is_last = artifact_idx + 1 == artifact_count;
+            let item = artifact.clone();
+            let directory = artifact
+                .target
+                .rfind(['/', '\\'])
+                .map(|index| artifact.target[..index].to_owned())
+                .filter(|directory| !directory.is_empty());
+            let row = h_flex()
+                .id(("stream-artifact", artifact_idx))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(tokens::SPACE_2))
+                .px(px(tokens::SPACE_3))
+                .h(px(row_height(hover_only)))
+                .cursor_pointer()
+                .when(is_last, |row| row.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS)))
+                .hover(|row| row.bg(kit.overlay_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_artifact(&item, window, cx);
+                }))
+                .child(
+                    Icon::new(super::artifacts::artifact_kind_icon(artifact.kind))
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(kit.text_muted),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_2))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .child(artifact.title.clone()),
+                        )
+                        .when_some(directory, |row, directory| {
+                            row.child(
+                                div().min_w_0().truncate().text_ui_small().text_color(kit.text_muted).child(directory),
+                            )
+                        }),
+                );
+            card = card.child(row);
+        }
         card.into_any_element()
     }
 
@@ -945,13 +919,6 @@ impl AppView {
         let running = line.output.is_none();
         let secs = self.process_seconds(self.tool_process_span(index))?;
         if running || secs >= 1 { Some(secs) } else { None }
-    }
-
-    /// Combined elapsed seconds of a collapsed consult group.
-    fn consult_group_elapsed_secs(&self, indices: &[usize]) -> Option<u64> {
-        let spans = indices.iter().filter_map(|&index| self.tool_process_span(index));
-        let secs = self.process_seconds(spans)?;
-        (secs >= 1).then_some(secs)
     }
 
     fn process_seconds(&self, spans: impl IntoIterator<Item = ProcessSpan>) -> Option<u64> {
@@ -1041,14 +1008,15 @@ impl AppView {
         let live_title = work.live && self.run_status.is_running() && !self.run_status.is_compacting();
         let secs = self.work_process_seconds(work).or_else(|| live_title.then(|| self.run_status.elapsed_secs()));
         let title = if live_title {
-            if self.run_status.phase == Some(Phase::Retrying) {
-                t("run-retrying").to_string()
-            } else if self.run_status.phase == Some(Phase::Thinking) && !self.transcript.thinking.trim().is_empty() {
-                t("run-thinking").to_string()
-            } else if let Some(line) =
+            // The header names whatever in this block is running now: the newest
+            // tool still awaiting output wins over the run phase, so a tool that
+            // just started never falls through to the generic working label.
+            if let Some(line) =
                 indices.iter().rev().find_map(|&ix| self.transcript.tools.get(ix).filter(|line| line.output.is_none()))
             {
                 live_tool_label(line)
+            } else if self.run_status.phase == Some(Phase::Retrying) {
+                t("run-retrying").to_string()
             } else if !self.transcript.thinking.trim().is_empty() {
                 t("run-thinking").to_string()
             } else {
@@ -1221,7 +1189,6 @@ impl AppView {
         &mut self,
         result: &kith_protocol::files::TurnFileResult,
         action: Option<(usize, String)>,
-        hover_group: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -1249,9 +1216,7 @@ impl AppView {
                 .text_color(theme.kit().text_muted)
                 .child(stats),
         );
-        metadata
-            .when_some(hover_group, |row, group| row.opacity(0.).group_hover(group, |style| style.opacity(1.)))
-            .into_any_element()
+        metadata.into_any_element()
     }
 
     fn render_turn_result(
@@ -1597,7 +1562,6 @@ impl AppView {
         block_index: usize,
         last: bool,
         result: Option<usize>,
-        hover_only: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -1624,32 +1588,19 @@ impl AppView {
             TextView::new(&state).text_body().text_color(theme.foreground).style(reply_style(&kit)),
         ));
         if last {
-            let group: SharedString = format!("message-hover-{index}").into();
             let message_text = message.text();
             let mut message_row = v_flex()
                 .id(("assistant-reply", index))
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .group(group.clone())
-                .gap(px(tokens::SPACE_2))
+                .gap(px(tokens::SPACE_3))
                 .child(div().id(("assistant-reply-body", index)).test_support().w_full().child(reply));
             if let Some(result) = result.and_then(|index| self.turn_result_at(index)).cloned() {
-                message_row = message_row.child(self.render_turn_metadata(
-                    &result,
-                    Some((index, message_text)),
-                    hover_only.then_some(group),
-                    cx,
-                ));
+                message_row = message_row.child(self.render_turn_metadata(&result, Some((index, message_text)), cx));
             } else {
                 let actions = self.message_actions(index, message_text, cx);
-                message_row = message_row.child(
-                    div()
-                        .id(("message-toolbar", index))
-                        .test_support()
-                        .when(hover_only, |row| row.opacity(0.).group_hover(group, |style| style.opacity(1.)))
-                        .child(actions),
-                );
+                message_row = message_row.child(div().id(("message-toolbar", index)).test_support().child(actions));
             }
             message_row.into_any_element()
         } else {
@@ -1704,12 +1655,11 @@ impl AppView {
                 let content = self.user_message(*index, &text, &images, hover_only, cx);
                 div()
                     .w_full()
-                    .py(px(tokens::RHYTHM_S))
                     .child(div().id(("history-message", *index)).test_support().w_full().child(content))
                     .into_any_element()
             }
             RowBody::Reply { message, block, last, result } => {
-                self.render_reply_row(*message, *block, *last, *result, hover_only, cx)
+                self.render_reply_row(*message, *block, *last, *result, cx)
             }
             RowBody::Work(work) => self.render_work_row(work, viewport_height, hover_only, cx),
             RowBody::Files(indices) => self.render_file_batch(indices, hover_only, cx),
@@ -1812,9 +1762,23 @@ impl AppView {
         }
         let turns = self.turn_files.as_ref().and_then(|result| result.as_ref().ok()).map_or(&[][..], Vec::as_slice);
         let notice = self.conversation_notice().is_some();
-        let inputs = ConversationInputs::new(&self.transcript, turns.len(), notice, self.run_status.phase.as_ref());
+        let artifact_calls: Vec<kith_protocol::ids::ToolCallId> =
+            self.session_artifacts.iter().filter_map(|artifact| artifact.tool_call_id.clone()).collect();
+        let inputs = ConversationInputs::new(
+            &self.transcript,
+            turns.len(),
+            notice,
+            self.run_status.phase.as_ref(),
+            &artifact_calls,
+        );
         if self.conversation_inputs.as_ref() != Some(&inputs) {
-            let next = ConversationLayout::build(&self.transcript, turns, notice, self.run_status.phase.as_ref());
+            let next = ConversationLayout::build(
+                &self.transcript,
+                turns,
+                notice,
+                self.run_status.phase.as_ref(),
+                &artifact_calls,
+            );
             self.sync_conversation_layout(next, cx);
             self.conversation_inputs = Some(inputs);
         } else {
@@ -1881,7 +1845,7 @@ impl AppView {
                     .w_full()
                     .when(index == 0, |row| row.pt(px(tokens::CONVERSATION_TOP_PAD)))
                     .when(index + 1 == row_count, |row| row.pb(px(tokens::CONVERSATION_BOTTOM_PAD)))
-                    .when(index + 1 < row_count, |row| row.pb(px(tokens::RHYTHM_S)))
+                    .when(index + 1 < row_count, |row| row.pb(px(tokens::CONVERSATION_ROW_GAP)))
                     .child(div().w_full().min_w_0().px(px(side)).child(content))
                     .into_any_element()
             })
@@ -2861,8 +2825,8 @@ impl AppView {
         let side = tokens::CONVERSATION_PAD_X;
         let model = self.active_model_spec().unwrap_or_default();
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let images_supported = self.current_model_supports_images();
         let paste_view = cx.weak_entity();
+        let view = cx.entity().downgrade();
         let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
             Textarea::new(&self.composer)
                 .bordered(false)
@@ -2886,10 +2850,26 @@ impl AppView {
                     .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                     .rounded(px(tokens::RADIUS_PILL))
                     .icon(IconName::Plus)
-                    .caption_tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
+                    .caption_tooltip(t("chat-attach"))
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                        let view_image = view.clone();
+                        let view_file = view.clone();
+                        menu.item(
+                            PopupMenuItem::new(t("chat-attach-image"))
+                                .icon(Icon::new(gpui_kit::assets::IconName::Image).size(px(tokens::ICON_SIZE_SMALL)))
+                                .on_click(move |_, window, cx| {
+                                    let _ = view_image.update(cx, |this, cx| this.pick_images(window, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(t("chat-attach-file"))
+                                .icon(Icon::new(gpui_kit::assets::IconName::FileText).size(px(tokens::ICON_SIZE_SMALL)))
+                                .on_click(move |_, window, cx| {
+                                    let _ = view_file.update(cx, |this, cx| this.pick_file_refs(window, cx));
+                                }),
+                        )
+                    }),
             )
-            .children(self.permission_trigger(window, cx))
             .child(div().flex_1().min_w(px(tokens::SPACE_1)))
             .children(self.model_trigger(&model, window, cx))
             .children(self.context_usage_trigger(window, cx))
@@ -2965,7 +2945,7 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.attachments.is_empty() {
+        if self.attachments.is_empty() && self.file_refs.is_empty() {
             return None;
         }
         let mut row = h_flex().w_full().min_w_0().flex_wrap().items_center().gap(px(tokens::SPACE_2));
@@ -3000,6 +2980,48 @@ impl AppView {
                         ),
                 );
             }
+        }
+        for (index, item) in self.file_refs.iter().enumerate() {
+            let tip: SharedString = item.path.clone().into();
+            row = row.child(
+                h_flex()
+                    .id(("file-ref", index))
+                    .test_support()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1))
+                    .pl(px(tokens::SPACE_2))
+                    .pr(px(tokens::SPACE_1))
+                    .py(px(tokens::SPACE_1))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(kit.border_muted)
+                    .bg(kit.layer_01)
+                    .hover(|style| style.bg(kit.overlay_hover))
+                    .tooltip(move |window, cx| crate::tooltip::caption_tooltip(tip.clone(), window, cx))
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::FileText)
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(kit.text_muted),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(160.))
+                            .truncate()
+                            .text_ui_small()
+                            .text_color(theme.foreground)
+                            .child(item.name.clone()),
+                    )
+                    .child(
+                        Button::new(("remove-file-ref", index))
+                            .ghost()
+                            .h(px(18.))
+                            .w(px(18.))
+                            .rounded(px(tokens::SPACE_1_5))
+                            .icon(IconName::Close)
+                            .caption_tooltip(t("chat-file-remove"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_file_ref(index, cx))),
+                    ),
+            );
         }
         let strip = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1_5)).child(row);
         Some(strip.into_any_element())
@@ -3359,7 +3381,7 @@ fn effort_slider_panel(
         .into_any_element()
 }
 
-fn reply_style(kit: &KithTokens) -> TextViewStyle {
+pub(super) fn reply_style(kit: &KithTokens) -> TextViewStyle {
     let scale = kit.ui_scale;
     TextViewStyle::default()
         .code_block(
@@ -3378,7 +3400,7 @@ fn reply_style(kit: &KithTokens) -> TextViewStyle {
         .inline_code(HighlightStyle { background_color: Some(kit.inline_code_background), ..Default::default() })
 }
 
-fn reply_with_code_actions(view: TextView) -> TextView {
+pub(super) fn reply_with_code_actions(view: TextView) -> TextView {
     view.code_block_actions(|block, _, cx| {
         let copy = t("chat-copy-code");
         h_flex()
@@ -3505,6 +3527,7 @@ fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed
     let mut consult_calls = 0usize;
     let mut consult_only_reads = true;
     let mut runs = 0usize;
+    let mut changed_files = std::collections::BTreeSet::new();
     let mut other_calls = 0usize;
     for &ix in indices {
         let Some(line) = tools.get(ix) else { continue };
@@ -3518,6 +3541,13 @@ fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed
             } else {
                 consult_files.insert(super::transcript::tool_object(&line.name, &line.input, &line.detail));
             }
+        } else if super::transcript::is_file_tool(&line.name) {
+            let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            if path.is_empty() {
+                changed_files.insert(super::transcript::tool_object(&line.name, &line.input, &line.detail));
+            } else {
+                changed_files.insert(path);
+            }
         } else if line.name == "shell" {
             runs += 1;
         } else {
@@ -3529,6 +3559,9 @@ fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed
         let count = if consult_files.is_empty() { consult_calls } else { consult_files.len() };
         let key = if consult_only_reads { "tool-consult-count" } else { "tool-consult-items" };
         parts.push(t_args(key, &[("count", (count as u32).into())]).to_string());
+    }
+    if !changed_files.is_empty() {
+        parts.push(t_args("tool-changed-count", &[("count", (changed_files.len() as u32).into())]).to_string());
     }
     if runs > 0 {
         parts.push(t_args("tool-run-count", &[("count", (runs as u32).into())]).to_string());
@@ -3681,7 +3714,7 @@ mod tests {
             window.hover("composer", cx);
             window.render_frame(cx);
             assert!(!window.find(("message-toolbar", 0usize)).visible());
-            assert!(!window.find(("turn-result-meta", 1usize)).visible());
+            assert!(window.find(("turn-result-meta", 1usize)).visible());
             window.hover(("user-bubble", 0usize), cx);
             window.render_frame(cx);
             assert!(window.find(("message-toolbar", 0usize)).visible());
@@ -3866,7 +3899,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn consecutive_reads_collapse_into_one_consult_row(cx: &mut TestAppContext) {
+    fn consecutive_consult_tools_render_flat_without_a_consult_group(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (cmd_tx, _cmd_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();
@@ -3952,12 +3985,11 @@ mod tests {
             window.activate_window();
             window.render_frame(cx);
             assert!(window.try_find(("consult-group", 0usize)).is_none());
+            assert!(window.try_find(("tool-row", 0usize)).is_none());
             window.click("work:0:0", cx);
             window.render_frame(cx);
-            assert!(window.try_find(("consult-group", 0usize)).is_some());
-            assert!(window.try_find(("tool-row", 0usize)).is_none());
-            window.click(("consult-group", 0usize), cx);
-            window.render_frame(cx);
+            // Flat: no consult group header, each consult tool is its own row.
+            assert!(window.try_find(("consult-group", 0usize)).is_none());
             assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(window.try_find(("tool-row", 1usize)).is_some());
         });
@@ -4324,6 +4356,8 @@ mod tests {
             });
             window.render_frame(cx);
             window.click("attach", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(0usize, cx);
         });
         assert!(cx.did_prompt_for_paths());
         cx.simulate_path_prompt_response(move |_| Some(vec![path]));
@@ -4356,12 +4390,115 @@ mod tests {
             });
             window.render_frame(cx);
             window.click("attach", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(0usize, cx);
         });
         assert!(!cx.did_prompt_for_paths());
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(!window.notifications(cx).is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn file_reference_chip_inserts_at_path_into_the_sent_message(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let doc = docs.join("spec.md");
+        std::fs::write(&doc, "# spec\n").unwrap();
+        let (cmd_tx, mut commands) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let session_id = SessionId::new("s-file-ref");
+        let summary = SessionSummary {
+            id: session_id.clone(),
+            project_id: None,
+            title: None,
+            title_generating: false,
+            archived_at: None,
+            cwd: Some(dir.path().to_string_lossy().into_owned()),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            pending_attention: false,
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: session_id.clone(),
+            project_id: None,
+            title: None,
+            title_generating: false,
+            cwd: summary.cwd.clone(),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+            process_timings: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            // The + button opens a menu; its second item picks a file reference.
+            window.click("attach", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+            window.within("popup-menu").click(1usize, cx);
+        });
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![doc]));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                assert_eq!(view.file_refs.len(), 1);
+                assert_eq!(view.file_refs[0].path, "docs/spec.md");
+                assert!(window.try_find(("file-ref", 0usize)).is_some());
+                assert!(view.attachments.is_empty());
+                while commands.try_recv().is_ok() {}
+                view.send_message(window, cx);
+                assert!(view.file_refs.is_empty());
+            });
+            assert!(window.notifications(cx).is_empty());
+        });
+        match commands.try_recv().unwrap() {
+            UiCmd::Send(id, text, images, _) => {
+                assert_eq!(id, session_id);
+                assert_eq!(text, "@docs/spec.md");
+                assert!(images.is_empty());
+            }
+            other => panic!("expected Send, got {other:?}"),
+        }
     }
 
     #[gpui::test]
@@ -5176,19 +5313,27 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
+            // The block ended, so the card appears after it: two file rows plus
+            // the shell artifact row, with no duplicate rows for edit/write.
             assert!(window.try_find(("stream-file-card", 0usize)).is_some());
             assert!(window.try_find(("stream-file", 0usize)).is_some());
             assert!(window.try_find(("stream-file", 1usize)).is_some());
-            assert!(window.try_find("chat-artifact-shell-1").is_none());
-            window.click("work:1:2", cx);
-            window.render_frame(cx);
+            assert!(window.try_find(("stream-artifact", 0usize)).is_some());
+            assert!(window.try_find(("stream-artifact", 1usize)).is_none());
             assert!(window.try_find("chat-artifact-edit-1").is_none());
             assert!(window.try_find("chat-artifact-edit-2").is_none());
-            assert!(window.try_find("chat-artifact-shell-1").is_some());
-            window.click("work:1:2", cx);
+            assert!(window.try_find("chat-artifact-shell-1").is_none());
+
+            // edit/write run inside the work block as tool rows.
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-row", 0usize)).is_some());
+            assert!(window.try_find(("tool-row", 1usize)).is_some());
+            assert!(window.try_find(("tool-row", 2usize)).is_some());
+            window.click("work:1:0", cx);
             window.render_frame(cx);
 
-            // File cards stay visible when the work block is collapsed in concise mode.
+            // The card stays visible when the work block is collapsed in concise mode.
             app.update(cx, |view, cx| {
                 view.ui_prefs.conversation_detail = crate::ui_prefs::ConversationDetail::Concise;
                 view.work_groups_open.clear();
@@ -5197,8 +5342,8 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("stream-file-card", 0usize)).is_some());
             assert!(window.try_find(("stream-file", 0usize)).is_some());
+            assert!(window.try_find(("stream-artifact", 0usize)).is_some());
             assert!(window.try_find(("tool-row", 2usize)).is_none());
-            assert!(window.try_find("chat-artifact-shell-1").is_none());
 
             // Clicking a file row expands its inline diff and does not open a preview tab.
             window.click(("stream-file", 0usize), cx);

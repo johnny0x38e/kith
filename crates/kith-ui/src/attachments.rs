@@ -1,4 +1,6 @@
-//! Image attachment selection and preview decoding (K-150).
+//! Attachment selection: images (K-150) and file references (docs pinned into
+//! the next message, uploaded to the session workspace when the desktop or web
+//! client is talking to a remote kithd).
 
 use super::app::AppView;
 use super::error_ui;
@@ -11,6 +13,46 @@ use kith_protocol::message::{ImageAttachment, MAX_IMAGE_BYTES, MAX_IMAGES_PER_ME
 use std::sync::Arc;
 
 const IMAGE_CACHE_LIMIT: usize = 128;
+
+/// A file pinned into the next message as a text reference (`@path`). For a
+/// local desktop the path is relative to the session root (or absolute when
+/// the file is outside it); for a remote or web client the file is first
+/// uploaded into `<session cwd>/.kith/uploads/` and the returned relative path
+/// is stored here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FileRef {
+    pub name: String,
+    pub path: String,
+}
+
+/// How many file references one message may carry.
+pub(super) const MAX_FILE_REFS: usize = 8;
+
+/// Append pinned file references to a message as `@path` lines (one per file).
+pub(super) fn append_file_refs(text: String, refs: &[FileRef]) -> String {
+    if refs.is_empty() {
+        return text;
+    }
+    let block: String = refs.iter().map(|item| format!("@{}", item.path)).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() { block } else { format!("{text}\n{block}") }
+}
+
+/// Format a picked local file as a path relative to `root` when possible,
+/// otherwise as an absolute path.
+#[cfg(not(target_family = "wasm"))]
+fn relative_or_absolute(root: Option<&std::path::Path>, picked: &std::path::Path) -> String {
+    if let Some(root) = root {
+        if let Ok(rel) = picked.strip_prefix(root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        if let (Ok(root), Ok(picked)) = (root.canonicalize(), picked.canonicalize())
+            && let Ok(rel) = picked.strip_prefix(&root)
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    picked.to_string_lossy().replace('\\', "/")
+}
 
 fn image_format(media_type: &str) -> Option<ImageFormat> {
     match media_type {
@@ -160,6 +202,146 @@ impl AppView {
         }
     }
 
+    pub(super) fn remove_file_ref(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.file_refs.len() {
+            self.file_refs.remove(index);
+            cx.notify();
+        }
+    }
+
+    /// Add remote-upload results (or local path references) to the composer chip strip.
+    pub(super) fn receive_file_refs(&mut self, refs: Vec<FileRef>, window: &mut Window, cx: &mut Context<Self>) {
+        let room = MAX_FILE_REFS.saturating_sub(self.file_refs.len());
+        if refs.len() > room {
+            error_ui::push_error(t("chat-file-limit"), window, cx);
+        }
+        for item in refs.into_iter().take(room) {
+            if !self.file_refs.iter().any(|existing| existing.path == item.path) {
+                self.file_refs.push(item);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether picked files must be uploaded to the server first: true on the
+    /// web and when the desktop talks to a remote kithd. A local desktop can
+    /// reference the working directory directly.
+    fn needs_upload(&self) -> bool {
+        #[cfg(target_family = "wasm")]
+        {
+            true
+        }
+        #[cfg(all(not(target_family = "wasm"), feature = "gpui"))]
+        {
+            self.server.remote
+        }
+        #[cfg(all(not(target_family = "wasm"), not(feature = "gpui")))]
+        {
+            true
+        }
+    }
+
+    /// Uploads need an existing session workspace; a draft session has none yet.
+    pub(super) fn file_refs_need_session(&self) -> bool {
+        self.current.is_none() && self.needs_upload()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn pick_file_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_refs_need_session() {
+            error_ui::push_error(t("chat-file-needs-session"), window, cx);
+            cx.notify();
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t("chat-attach-file")),
+        });
+        let upload = self.needs_upload();
+        let root = if upload { None } else { self.file_tree.root().map(std::path::Path::to_path_buf) };
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let mut refs = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
+            for path in paths.into_iter().take(MAX_FILE_REFS) {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                if upload {
+                    let Ok(bytes) = std::fs::read(&path) else {
+                        failed.push(name);
+                        continue;
+                    };
+                    if bytes.len() as u64 > kith_protocol::files::MAX_UPLOAD_BYTES {
+                        failed.push(name);
+                        continue;
+                    }
+                    let _ = this.update_in(cx, |this, _, cx| this.request_file_upload(name.clone(), bytes, cx));
+                } else {
+                    let rel = relative_or_absolute(root.as_deref(), &path);
+                    refs.push(FileRef { name, path: rel });
+                }
+            }
+            if !refs.is_empty() {
+                let _ = this.update_in(cx, |this, window, cx| this.receive_file_refs(refs, window, cx));
+            }
+            if !failed.is_empty() {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    error_ui::push_error(t("chat-file-too-large"), window, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn pick_file_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_refs_need_session() {
+            error_ui::push_error(t("chat-file-needs-session"), window, cx);
+            cx.notify();
+            return;
+        }
+        let receiver = match web_file_picker() {
+            Ok(receiver) => receiver,
+            Err(key) => {
+                error_ui::push_error(t(key), window, cx);
+                cx.notify();
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(files) = receiver.await else { return };
+            for file in files.into_iter().take(MAX_FILE_REFS) {
+                let name = file.name();
+                let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(web_sys::Blob::array_buffer(&file)).await else {
+                    continue;
+                };
+                let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+                if bytes.len() as u64 > kith_protocol::files::MAX_UPLOAD_BYTES {
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        error_ui::push_error(t("chat-file-too-large"), window, cx);
+                        cx.notify();
+                    });
+                    continue;
+                }
+                let _ = this.update_in(cx, |this, _, cx| this.request_file_upload(name, bytes, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Ask the daemon to store an uploaded file in the session workspace; the
+    /// reply adds a chip with the returned relative path. A draft session has
+    /// no workspace, so the picker is refused before it opens.
+    fn request_file_upload(&mut self, name: String, bytes: Vec<u8>, _cx: &mut Context<Self>) {
+        let Some(session) = self.current.clone() else { return };
+        let _ = self.cmd_tx.unbounded_send(super::live::UiCmd::UploadFile { session, name, bytes });
+    }
+
     /// Attach images from a paste payload. Returns whether the paste was consumed.
     pub(super) fn paste_images(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(payload) = clipboard_payload(item) else {
@@ -278,6 +460,17 @@ fn read_paths(paths: Vec<std::path::PathBuf>) -> Result<Vec<ImageAttachment>, &'
 
 #[cfg(target_family = "wasm")]
 fn web_picker() -> Result<futures::channel::oneshot::Receiver<Vec<web_sys::File>>, &'static str> {
+    web_picker_accept("image/png,image/jpeg,image/gif,image/webp")
+}
+
+/// Any file (no `accept` filter); used for file references uploaded to the server.
+#[cfg(target_family = "wasm")]
+fn web_file_picker() -> Result<futures::channel::oneshot::Receiver<Vec<web_sys::File>>, &'static str> {
+    web_picker_accept("")
+}
+
+#[cfg(target_family = "wasm")]
+fn web_picker_accept(accept: &str) -> Result<futures::channel::oneshot::Receiver<Vec<web_sys::File>>, &'static str> {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::closure::Closure;
     use web_sys::HtmlInputElement;
@@ -289,7 +482,9 @@ fn web_picker() -> Result<futures::channel::oneshot::Receiver<Vec<web_sys::File>
         .dyn_into::<HtmlInputElement>()
         .map_err(|_| "chat-image-read-failed")?;
     input.set_type("file");
-    input.set_accept("image/png,image/jpeg,image/gif,image/webp");
+    if !accept.is_empty() {
+        input.set_accept(accept);
+    }
     input.set_multiple(true);
     input.set_attribute("style", "display:none").map_err(|_| "chat-image-read-failed")?;
     document.body().ok_or("chat-image-read-failed")?.append_child(&input).map_err(|_| "chat-image-read-failed")?;
@@ -393,4 +588,20 @@ async fn read_web_files(files: Vec<web_sys::File>) -> Result<Vec<ImageAttachment
         images.push(attachment(name, bytes)?);
     }
     Ok(images)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_refs_append_as_at_lines() {
+        let refs = vec![
+            FileRef { name: "a.md".into(), path: "docs/a.md".into() },
+            FileRef { name: "b.pdf".into(), path: ".kith/uploads/b.pdf".into() },
+        ];
+        assert_eq!(append_file_refs("look".into(), &refs), "look\n@docs/a.md\n@.kith/uploads/b.pdf");
+        assert_eq!(append_file_refs(String::new(), &refs), "@docs/a.md\n@.kith/uploads/b.pdf");
+        assert_eq!(append_file_refs("look".into(), &[]), "look");
+    }
 }

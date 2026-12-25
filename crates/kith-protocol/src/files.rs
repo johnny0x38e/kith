@@ -60,6 +60,17 @@ pub enum Contents {
     },
 }
 
+/// Upload a local file into a session workspace so a remote or web client can
+/// hand a document to the agent. The server stores the bytes under
+/// `<cwd>/.kith/uploads/` (adding a numeric suffix instead of overwriting) and
+/// returns the path relative to the session working directory.
+pub const MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadFileResult {
+    pub path: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
     pub rel_path: String,

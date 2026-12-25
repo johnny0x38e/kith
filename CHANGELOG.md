@@ -13,8 +13,22 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- The R3 approval risk badge is now labelled "High risk" instead of "Externally visible", matching what R3 actually covers (destructive, irreversible, or outward-visible actions).
+
+- The aggregated Artifacts page now paginates rows, 20 per page, with a standard pager at the bottom; changing kind, project, or search resets to page 1.
+- The right-hand Artifacts panel now lists only the current session's artifacts; the session/project scope switch is gone.
+- The Artifact preview tab now matches the file preview tab: a path header with kind/time and compact action buttons, a full-height scrollable body, rendered Markdown with a source toggle for `.md` artifacts, syntax-highlighted source for other text, and centered images.
+
 - Auto mode now also reviews subagent delegation and returns: a blocked delegation is denied, while a flagged return still returns the summary with an `auto-review warning` in `SubagentResult.warning`. Ask and Beast modes do not run the classifier for subagents.
 - `task` accepts an optional `resume` child session id and continues that subagent from its saved history instead of starting fresh.
+- `edit` and `write` now run inside the process card as tool rows (showing “Editing …” / “Writing …” while running) instead of splitting the block. File changes and artifacts share one result card that appears after the whole process block ends: file rows first, then artifact rows for `shell` and plugin deliverables, with `write` deliverables shown only as file rows.
+- The completed thinking row inside the process card is labelled 思考 again instead of 已思考; the English label stays “Thought”.
+- The composer’s `+` button now opens an attachment menu: “Add image” keeps the image picker, and “Reference a file” pins any local file as a chip (up to 8) that is appended to the sent message as `@path` lines for the model to read with its own tools. A local desktop references the session working directory directly; the Web client and a desktop connected to a remote `kithd` first upload the file to the session workspace under `.kith/uploads/` (50 MB uploads, same names get a numeric suffix) via the new `POST /v1/sessions/{id}/upload`. Draft sessions without a workspace refuse the picker with a hint.
+- Flatten the process card: consecutive `read` / `glob` / `grep` calls no longer collapse into a nested “查阅” group inside the block; each renders as its own row showing the tool’s icon and raw name plus its object (for example file-text icon + `read` + `chat.rs`), with no localized verb names inside. Only the outer heading keeps the current-action label while running (for example “正在阅读 chat.rs”, or the unified “正在处理 / 正在思考 / 正在回复 / 正在重试” when there is no specific tool), and the finished summary stays “查阅 N 个文件/项 · 改动 N 个文件 · 运行 N 条命令 · 调用 N 次工具”. Add the missing Lucide icons (`FilePen`, `FilePlus`, `Image`, `Download`, `FileCode`, `Film`) to the desktop and web icon bundles so `edit`, `write`, image, and artifact rows show their icons again.
+- Restyle the two small controls inside an expanded tool row: “Open file” is now a trailing ExternalLink icon button on the `read` row instead of a full-width ghost button above the output, and “Raw data” is a proper hover toggle with a chevron instead of bare faint text.
+- Turn spacing in the conversation: consecutive rows use a 16 px gap, and user bubbles no longer add their own vertical padding. The reply’s copy/quote buttons, elapsed time, and output speed sit in a row directly under the reply and stay visible; the earlier hover overlay covered the last line and pushed the stats out of view. User-message actions still appear on hover on desktop (always shown on touch layouts).
+- Markdown file previews now render by default, with a Rendered/Source toggle in the preview header to switch back to the editor source view. Other files keep the highlighted source preview.
+- Move the web-fetch allowlist domains editor from an inline textarea into a dialog, like the other Settings editors: the card now shows a short domain summary with an “Edit” button, and the dialog holds the textarea with Cancel / Clear / Save actions.
 
 - Fix the Settings service hint text overflowing the card edge instead of wrapping inside it.
 - Keep the live timer next to the thinking or tool heading, raise the drawer footer divider by 4 px, and move the `kithd` version into the compact service card’s tooltip.
@@ -124,8 +138,22 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 审批卡片的 R3 风险徽章文案由「对外可见」改为「高风险」，与 R3 的实际含义一致（破坏性、不可撤销或对外可见的操作）。
+
+- 左侧 Artifacts 聚合页改为分页，每页 20 条，底部使用标准分页条；切换类型、项目或搜索时回到第 1 页。
+- 右侧 Artifacts 面板现在只列当前会话的产物，去掉「当前会话 / 本项目」范围切换。
+- Artifacts 预览标签页改为与文件预览一致：顶部路径栏含类型、时间和紧凑操作按钮，正文占满标签并可滚动，`.md` 产物默认渲染 Markdown 并可切回源码，其他文本用语法高亮只读编辑器，图片居中显示。
+
 - Auto 模式现在也检查 subagent 的委派和返回：委派被拦截时直接拒绝，返回被标记时仍返回摘要并在 `SubagentResult.warning` 中给出 `auto-review warning`。Ask 和 Beast 模式不对 subagent 运行分类器。
 - `task` 支持可选的 `resume` 子会话 id，从保存的历史继续该子会话，而不是重新开始。
+- `edit` / `write` 现在在过程块内作为工具行显示（原始工具名行，运行中不显示动作名），不再打断过程块。文件改动与产物共用一张结果卡片，在整块过程结束后才显示：文件行在前，`shell` 与插件产生的交付物作为产物行在后，`write` 的交付物只由文件行表示。
+- 过程块内已结束的思考行中文标签改回「思考」（英文仍为 Thought）。
+- 输入框的「+」现在打开附件菜单：「添加图片」保持原样，「引用文件」把任意本地文件固定为输入框上方的文件 chip（最多 8 个），发送时作为 `@路径` 行附在消息后面，让模型用自己的工具读取。本机桌面直接引用会话工作目录里的相对路径；Web 端和连接远程 `kithd` 的桌面端先通过新的 `POST /v1/sessions/{id}/upload` 把文件上传到会话工作目录的 `.kith/uploads/`（上限 50 MB，同名文件加数字后缀），再用返回的相对路径引用。没有工作目录的草稿页会提示先打开或新建会话。
+- 拍平过程块内部层级：连续的 `read` / `glob` / `grep` 不再合成为嵌套的「查阅」分组，每条都平铺显示，不再使用阅读/编辑/运行等本地化动作名，而是图标 + 工具原始名 + 对象（例如 FileText 图标 + `read` + `chat.rs`，运行中同样只显示工具名）。只有折叠卡外层标题保留当前动作命名（例如「正在阅读 chat.rs」；没有具体工具时统一为「正在处理 / 正在思考 / 正在回复 / 正在重试」），回合结束后仍汇总为「查阅 N 个文件/项 · 改动 N 个文件 · 运行 N 条命令 · 调用 N 次工具」。补齐桌面与 Web 图标包中缺失的 `FilePen`、`FilePlus`、`Image`、`Download`、`FileCode`、`Film`，使 `edit`、`write`、图片和产物行能显示对应图标。
+- 优化展开工具行里的两个小控件：「打开文件」不再是贴在输出上方的全宽按钮，改为 `read` 行行尾的 ExternalLink 图标按钮；「原始数据」改为带箭头和悬停底色的开关行，不再是裸露的浅色文字。
+- 收紧回合之间的间隔：对话列表相邻行间距由 16 改为 12，用户气泡不再额外加上下内边距，回合不再与上下文正文拉开明显距离（注：现行间距已回到 16）。回复末尾的复制/引用按钮、回合耗时和输出速度改回显示在回复下方的一行里并常显；悬停浮层会盖住正文最后一行，还会把统计挤到看不见。用户消息的操作按钮仍在桌面端悬停时显示（移动端常显）。
+- Markdown 文件预览默认渲染，预览页头可切换回源码编辑器；其他文件仍是高亮源码预览。
+- 网页抓取的允许域名编辑改为弹窗，与设置页其他编辑入口一致：卡片只显示域名摘要和「编辑」按钮，弹窗内编辑并以取消 / 清空 / 保存提交。
 
 - 修复设置页服务列表说明超卡片右边界溢出的问题。
 - 思考和工具调用的读秒紧跟标题，右侧面板底栏分隔线上移 4px。左下角服务卡片缩为一行，悬停可查看 `kithd` 版本。

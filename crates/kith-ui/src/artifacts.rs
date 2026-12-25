@@ -9,7 +9,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::assets::IconName as LucideIconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,13 +33,32 @@ pub(super) struct ArtifactsPage {
     pub(super) kind_filter: Option<ArtifactKind>,
     pub(super) project_filter: Option<ProjectId>,
     pub(super) search: Entity<InputState>,
+    /// 1-based current page of the aggregated list.
+    pub(super) page: usize,
 }
+
+/// Rows per page on the aggregated Artifacts page.
+pub(super) const ARTIFACTS_PAGE_SIZE: usize = 20;
 
 impl ArtifactsPage {
     pub(super) fn new(window: &mut Window, cx: &mut App) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("artifacts-search-placeholder")));
-        Self { kind_filter: None, project_filter: None, search }
+        Self { kind_filter: None, project_filter: None, search, page: 1 }
     }
+}
+
+/// Number of 1-based pages needed for `total` items.
+pub(super) fn artifact_page_count(total: usize) -> usize {
+    total.div_ceil(ARTIFACTS_PAGE_SIZE).max(1)
+}
+
+/// Items of the requested 1-based `page`, clamped to the available pages.
+pub(super) fn artifact_page_slice(items: &[Artifact], page: usize) -> &[Artifact] {
+    let pages = artifact_page_count(items.len());
+    let page = page.clamp(1, pages);
+    let start = (page - 1).saturating_mul(ARTIFACTS_PAGE_SIZE);
+    let end = start.saturating_add(ARTIFACTS_PAGE_SIZE).min(items.len());
+    items.get(start..end).unwrap_or(&[])
 }
 
 pub(super) fn artifact_kind_icon(kind: ArtifactKind) -> LucideIconName {
@@ -205,7 +224,18 @@ impl AppView {
         self.settings = None;
         self.mobile.dismiss_overlay();
         if self.artifacts_page.is_none() {
-            self.artifacts_page = Some(ArtifactsPage::new(window, cx));
+            let page = ArtifactsPage::new(window, cx);
+            let search = page.search.clone();
+            let sub = cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(p) = &mut this.artifacts_page
+                {
+                    p.page = 1;
+                }
+                cx.notify();
+            });
+            self.artifacts_search_sub = Some(sub);
+            self.artifacts_page = Some(page);
         }
         let _ = self.cmd_tx.unbounded_send(UiCmd::ListAllArtifacts);
         cx.notify();
@@ -213,6 +243,7 @@ impl AppView {
 
     pub(super) fn close_artifacts(&mut self, cx: &mut Context<Self>) {
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         cx.notify();
     }
 
@@ -261,6 +292,7 @@ impl AppView {
         }
         // Web and remote Desktop: switch to the owning session if needed and open a preview/download tab.
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         if self.current.as_ref() != Some(&artifact.session_id) {
             self.open_session(artifact.session_id.clone(), cx);
         }
@@ -285,6 +317,7 @@ impl AppView {
 
     pub(super) fn open_artifact_session(&mut self, session_id: SessionId, cx: &mut Context<Self>) {
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         self.open_session(session_id, cx);
     }
 
@@ -416,6 +449,7 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.artifacts_page {
                             page.kind_filter = kind;
+                            page.page = 1;
                         }
                         cx.notify();
                     }))
@@ -440,6 +474,7 @@ impl AppView {
                             let _ = view_none.update(cx, |this, cx| {
                                 if let Some(p) = &mut this.artifacts_page {
                                     p.project_filter = None;
+                                    p.page = 1;
                                 }
                                 cx.notify();
                             });
@@ -456,6 +491,7 @@ impl AppView {
                             let _ = view_p.update(cx, |this, cx| {
                                 if let Some(p) = &mut this.artifacts_page {
                                     p.project_filter = Some(pid);
+                                    p.page = 1;
                                 }
                                 cx.notify();
                             });
@@ -480,16 +516,38 @@ impl AppView {
             )
             .child(filter_bar);
 
+        let page_count = artifact_page_count(items.len());
+        let current_page = page.page.clamp(1, page_count);
         let list_body = if items.is_empty() {
             div().flex_1().min_h_0().child(empty_state(IconName::Inbox, t("artifacts-empty"))).into_any_element()
         } else {
-            let rows: Vec<AnyElement> = items
-                .into_iter()
+            let rows: Vec<AnyElement> = artifact_page_slice(&items, current_page)
+                .iter()
                 .enumerate()
-                .map(|(index, artifact)| self.render_artifact_list_row(index, &artifact, true, &theme, &kit, cx))
+                .map(|(index, artifact)| self.render_artifact_list_row(index, artifact, true, &theme, &kit, cx))
                 .collect();
             let list = v_flex().w_full().gap(px(tokens::SPACE_0_5)).children(rows);
-            div().id("artifacts-page-scroll").flex_1().min_h_0().overflow_y_scroll().child(list).into_any_element()
+            let view = cx.entity().downgrade();
+            let pager = h_flex().w_full().justify_center().pt(px(tokens::SPACE_2)).child(
+                gpui_kit::component::pagination::Pagination::new("artifacts-pagination")
+                    .current_page(current_page)
+                    .total_pages(page_count)
+                    .on_click(move |page, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if let Some(p) = &mut this.artifacts_page {
+                                p.page = *page;
+                            }
+                            cx.notify();
+                        });
+                    }),
+            );
+            v_flex()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .child(div().id("artifacts-page-scroll").flex_1().min_h_0().overflow_y_scroll().child(list))
+                .child(pager)
+                .into_any_element()
         };
 
         let content = v_flex()
@@ -747,5 +805,25 @@ mod tests {
     fn containing_dir_uses_parent_for_files() {
         assert_eq!(artifact_containing_dir(Path::new("/repo/charts/sales.png")), PathBuf::from("/repo/charts"));
         assert_eq!(artifact_containing_dir(Path::new("sales.png")), PathBuf::from("sales.png"));
+    }
+
+    #[test]
+    fn paginates_aggregated_artifacts_twenty_per_page() {
+        use super::{ARTIFACTS_PAGE_SIZE, artifact_page_count, artifact_page_slice};
+        let items: Vec<Artifact> = (0..45)
+            .map(|i| sample_artifact(&format!("a{i}"), "s1", None, ArtifactKind::Document, &format!("f{i}.md"), i))
+            .collect();
+        assert_eq!(ARTIFACTS_PAGE_SIZE, 20);
+        assert_eq!(artifact_page_count(0), 1);
+        assert_eq!(artifact_page_count(20), 1);
+        assert_eq!(artifact_page_count(21), 2);
+        assert_eq!(artifact_page_count(45), 3);
+        assert_eq!(artifact_page_slice(&items, 1)[0].id.as_str(), "a0");
+        assert_eq!(artifact_page_slice(&items, 1).len(), 20);
+        assert_eq!(artifact_page_slice(&items, 2)[0].id.as_str(), "a20");
+        assert_eq!(artifact_page_slice(&items, 3).len(), 5);
+        // Out-of-range pages clamp to the last page.
+        assert_eq!(artifact_page_slice(&items, 9).len(), 5);
+        assert_eq!(artifact_page_slice(&[], 1).len(), 0);
     }
 }

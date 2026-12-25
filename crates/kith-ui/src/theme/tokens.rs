@@ -64,6 +64,8 @@ pub const PREVIEW_MIN_WIDTH: f32 = 180.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
 /// Breathing room between the last line of the conversation and the composer.
 pub const CONVERSATION_BOTTOM_PAD: f32 = 60.;
+/// Breathing room between consecutive conversation rows (turns).
+pub const CONVERSATION_ROW_GAP: f32 = SPACE_4;
 /// Subtle top fade shown when conversation content has scrolled above the viewport.
 pub const CONVERSATION_TOP_FADE_HEIGHT: f32 = 18.;
 /// Two-band eased bottom scrim above the composer so scrolling text dissolves cleanly instead of clipping.

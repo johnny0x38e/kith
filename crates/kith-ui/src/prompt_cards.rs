@@ -1085,7 +1085,7 @@ mod tests {
             window.render_frame(cx);
             let first = window.find(("inline-card", 0usize)).bounds();
             let second = window.find(("inline-card", 1usize)).bounds();
-            assert_eq!(second.top() - first.bottom(), gpui_kit::px(crate::theme::tokens::RHYTHM_S));
+            assert_eq!(second.top() - first.bottom(), gpui_kit::px(crate::theme::tokens::CONVERSATION_ROW_GAP));
         });
     }
 
@@ -1262,7 +1262,7 @@ mod tests {
             let view = app.read(cx);
             let top =
                 window.find(("history-message", 6usize)).bounds().top() - view.chat_scroll.viewport_bounds().top();
-            assert!((top - px(16.)).abs() <= px(1.), "top: {top:?}");
+            assert!(top.abs() <= px(1.), "top: {top:?}");
             assert!(!view.stick_bottom);
             assert!(window.try_find("chat-jump-latest").is_some());
             window.click("chat-jump-latest", cx);
@@ -1343,7 +1343,7 @@ mod tests {
             );
             let top =
                 window.find(("history-message", 0usize)).bounds().top() - view.chat_scroll.viewport_bounds().top();
-            assert!((top - px(16.)).abs() <= px(1.), "top: {top:?}");
+            assert!(top.abs() <= px(1.), "top: {top:?}");
             assert!(!view.stick_bottom);
         });
         assert!(commands.try_recv().is_err());

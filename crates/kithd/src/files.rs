@@ -299,6 +299,29 @@ fn search_workspace(
     Ok(Contents::SearchResults { entries })
 }
 
+/// Store an uploaded file under `<cwd>/.kith/uploads/` and return its path
+/// relative to the session working directory. Same names get a numeric suffix
+/// instead of overwriting an earlier upload.
+pub(crate) fn write_upload(cwd: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
+    let root = Path::new(cwd).canonicalize()?;
+    let dir = root.join(".kith").join("uploads");
+    std::fs::create_dir_all(&dir)?;
+    let (stem, ext) = match name.rfind('.') {
+        Some(index) if index > 0 => (&name[..index], &name[index..]),
+        _ => (name, ""),
+    };
+    let mut candidate = dir.join(name);
+    let mut counter = 1u32;
+    while candidate.exists() {
+        candidate = dir.join(format!("{stem}-{counter}{ext}"));
+        counter += 1;
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    let rel = candidate.strip_prefix(&root).map_err(|_| denied())?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
 fn list(root: &Path, dir: &Path, folders: bool, private: &[std::path::PathBuf]) -> io::Result<Contents> {
     if !dir.is_dir() || private.iter().any(|p| dir.starts_with(p)) {
         return Err(denied());
@@ -366,6 +389,18 @@ fn list(root: &Path, dir: &Path, folders: bool, private: &[std::path::PathBuf]) 
 mod tests {
     use super::*;
     use kith_protocol::ids::SessionId;
+
+    #[test]
+    fn uploads_land_under_kith_uploads_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().to_str().unwrap();
+        let first = write_upload(cwd, "report.md", b"one").unwrap();
+        let second = write_upload(cwd, "report.md", b"two").unwrap();
+        assert_eq!(first, ".kith/uploads/report.md");
+        assert_eq!(second, ".kith/uploads/report-1.md");
+        assert_eq!(std::fs::read(tmp.path().join(&first)).unwrap(), b"one");
+        assert_eq!(std::fs::read(tmp.path().join(&second)).unwrap(), b"two");
+    }
 
     #[test]
     fn workspace_preview_keeps_private_and_sibling_files_out() {

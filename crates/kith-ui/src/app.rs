@@ -122,6 +122,8 @@ pub struct AppView {
     pub(super) composer: Entity<TextareaState>,
     /// Images picked for the next message, cleared after sending.
     pub(super) attachments: Vec<ImageAttachment>,
+    /// File references pinned for the next message; each appears as `@path` text.
+    pub(super) file_refs: Vec<super::attachments::FileRef>,
     /// Decoded images for composer previews and transcripts, keyed by content hash.
     pub(super) image_cache: HashMap<u64, Arc<gpui_kit::Image>>,
     pub(super) chat_scroll: ListState,
@@ -222,6 +224,10 @@ pub struct AppView {
     pub(super) tabs: HashMap<SessionId, super::tabs::SessionTabs>,
     /// Read-only file previews by `(service, absolute path)`, kept while their tabs may reopen.
     pub(super) file_previews: HashMap<(String, PathBuf), Entity<gpui_kit::component::input::EditorState>>,
+    /// Rendered Markdown for previews, keyed like `file_previews`. Only `.md` files get one.
+    pub(super) file_preview_markdown: HashMap<(String, PathBuf), Entity<TextViewState>>,
+    /// Preview cache keys the user switched to source view; absent means rendered.
+    pub(super) file_preview_source: HashSet<(String, PathBuf)>,
     pub(super) queued: Vec<kith_protocol::command::QueuedMessage>,
     pub(super) queue_editor: Option<(i64, Entity<TextareaState>)>,
     pub(super) live: Entity<TextViewState>,
@@ -264,11 +270,17 @@ pub struct AppView {
     pub(super) changes_search: Entity<InputState>,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
     pub(super) session_artifacts: Vec<kith_protocol::artifact::Artifact>,
-    pub(super) project_artifacts: Vec<kith_protocol::artifact::Artifact>,
     pub(super) all_artifacts: Vec<kith_protocol::artifact::Artifact>,
-    pub(super) drawer_artifacts_project: bool,
     pub(super) artifact_previews: HashMap<kith_protocol::ids::ArtifactId, super::artifacts::ArtifactPreviewState>,
+    /// Rendered Markdown for text artifact previews, keyed by artifact id.
+    pub(super) artifact_markdown: HashMap<kith_protocol::ids::ArtifactId, Entity<TextViewState>>,
+    /// Text artifact previews shown as syntax-highlighted source.
+    pub(super) artifact_editors:
+        HashMap<kith_protocol::ids::ArtifactId, Entity<gpui_kit::component::input::EditorState>>,
+    /// Artifact ids the user switched to source view on a Markdown artifact.
+    pub(super) artifact_source: HashSet<kith_protocol::ids::ArtifactId>,
     pub(super) artifacts_page: Option<super::artifacts::ArtifactsPage>,
+    pub(super) artifacts_search_sub: Option<Subscription>,
     pub(super) diff_mode: DiffMode,
     pub(super) diff_soft_wrap: bool,
     git_pending: bool,
@@ -488,6 +500,7 @@ impl AppView {
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
             attachments: Vec::new(),
+            file_refs: Vec::new(),
             image_cache: HashMap::new(),
             chat_scroll: ListState::new(0, ListAlignment::Top, px(600.)),
             conversation_layout: Default::default(),
@@ -573,6 +586,8 @@ impl AppView {
             inline_diffs: HashMap::new(),
             tabs: HashMap::new(),
             file_previews: HashMap::new(),
+            file_preview_markdown: HashMap::new(),
+            file_preview_source: HashSet::new(),
             queued: Vec::new(),
             queue_editor: None,
             live,
@@ -599,11 +614,13 @@ impl AppView {
             changes_search,
             git_diffs: HashMap::new(),
             session_artifacts: Vec::new(),
-            project_artifacts: Vec::new(),
             all_artifacts: Vec::new(),
-            drawer_artifacts_project: false,
             artifact_previews: HashMap::new(),
+            artifact_markdown: HashMap::new(),
+            artifact_editors: HashMap::new(),
+            artifact_source: HashSet::new(),
             artifacts_page: None,
+            artifacts_search_sub: None,
             diff_mode: DiffMode::Unified,
             diff_soft_wrap: false,
             git_pending: false,
@@ -638,10 +655,6 @@ impl AppView {
 
     pub(super) fn current_session(&self) -> Option<&SessionSummary> {
         self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
-    }
-
-    pub(super) fn current_project_id(&self) -> Option<kith_protocol::ids::ProjectId> {
-        self.current_session().and_then(|session| session.project_id.clone())
     }
 
     pub(super) fn active_model_spec(&self) -> Option<String> {
@@ -867,6 +880,7 @@ impl AppView {
             draft_permission_overridden: self.draft_permission_overridden,
             draft_model: self.draft_model.clone(),
             attachments: self.attachments.clone(),
+            file_refs: self.file_refs.clone(),
             tabs: self.tabs.clone(),
             collapsed_projects: self.collapsed_projects.clone(),
             collapsed_space: self.collapsed_space,
@@ -897,9 +911,11 @@ impl AppView {
         self.draft_permission_overridden = view.draft_permission_overridden;
         self.draft_model = view.draft_model;
         let attachments = view.attachments;
+        let file_refs = view.file_refs;
         self.composer.update(cx, |state, cx| state.set_value(&view.draft, window, cx));
         self.settings = None;
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         self.approval = None;
         self.question = None;
         self.plugins.clear();
@@ -922,12 +938,14 @@ impl AppView {
             self.current = Some(id);
             self.reset_transcript(cx);
             self.attachments = attachments;
+            self.file_refs = file_refs;
             self.sync_file_tree_from_session();
         } else {
             self.current = None;
             self.session_context = None;
             self.reset_transcript(cx);
             self.attachments = attachments;
+            self.file_refs = file_refs;
             self.file_tree.set_root(None);
         }
         self.reveal_tab();
@@ -993,6 +1011,7 @@ impl AppView {
     pub(super) fn show_files(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         self.drawer_open = true;
         self.persist_panel_state();
         self.drawer_tab = super::drawer::DRAWER_TAB_FILES;
@@ -1209,6 +1228,7 @@ impl AppView {
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.settings = None;
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         self.mobile.dismiss_overlay();
         cx.notify();
         if self.current.as_ref() == Some(&id) {
@@ -1232,11 +1252,6 @@ impl AppView {
             self.refresh_git();
             self.refresh_turn_files();
             let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(id));
-            if self.drawer_artifacts_project
-                && let Some(project) = self.current_project_id()
-            {
-                let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(project));
-            }
         }
         cx.notify();
     }
@@ -1326,6 +1341,7 @@ impl AppView {
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
         self.settings = None;
         self.artifacts_page = None;
+        self.artifacts_search_sub = None;
         self.mobile.dismiss_overlay();
         self.cache_current_session();
         self.session_cache.truncate(SESSION_CACHE_CAPACITY);
@@ -1387,6 +1403,7 @@ impl AppView {
         self.tray_tab = None;
         self.tray_expanded = None;
         self.attachments.clear();
+        self.file_refs.clear();
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.compact_notice = None;
         self.resolved_prompts_open.clear();
@@ -1700,7 +1717,7 @@ impl AppView {
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.attachments.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() && self.file_refs.is_empty() {
             return;
         }
         if !self.attachments.is_empty() && !self.current_model_supports_images() {
@@ -1709,6 +1726,8 @@ impl AppView {
             return;
         }
         let images = std::mem::take(&mut self.attachments);
+        let refs = std::mem::take(&mut self.file_refs);
+        let text = super::attachments::append_file_refs(text, &refs);
         self.send_text_with_images(text, images, window, cx);
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
         if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
@@ -2072,14 +2091,8 @@ impl AppView {
             UiUpdate::SessionArtifacts(id, items) => {
                 if self.current.as_ref() == Some(&id) {
                     self.session_artifacts = items;
+                    self.conversation_inputs = None;
                     self.chat_scroll.remeasure();
-                    cx.notify();
-                }
-                return;
-            }
-            UiUpdate::ProjectArtifacts(project_id, items) => {
-                if self.drawer_artifacts_project && self.current_project_id().as_ref() == Some(&project_id) {
-                    self.project_artifacts = items;
                     cx.notify();
                 }
                 return;
@@ -2158,6 +2171,13 @@ impl AppView {
                     }
                 }
                 cx.notify();
+                return;
+            }
+            UiUpdate::FileUploaded { name, result } => {
+                match result {
+                    Ok(path) => self.receive_file_refs(vec![super::attachments::FileRef { name, path }], window, cx),
+                    Err(err) => super::error_ui::push_error(err, window, cx),
+                }
                 return;
             }
             UiUpdate::GitDiff { session, path, staged, diff } => {
@@ -2708,11 +2728,6 @@ impl AppView {
                 self.refresh_git();
                 self.session_artifacts.clear();
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(snap.id.clone()));
-                if self.drawer_artifacts_project
-                    && let Some(pid) = snap.project_id.as_ref()
-                {
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(pid.clone()));
-                }
                 self.refresh_turn_files();
                 self.history = Default::default();
                 self.queued.clear();
@@ -2807,11 +2822,6 @@ impl AppView {
                     self.refresh_git();
                     self.refresh_file_tree_after_activity();
                     let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(env.session_id.clone()));
-                    if self.drawer_artifacts_project
-                        && let Some(pid) = self.current_project_id()
-                    {
-                        let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(pid));
-                    }
                     if self.artifacts_page.is_some() {
                         let _ = self.cmd_tx.unbounded_send(UiCmd::ListAllArtifacts);
                     }
@@ -2819,9 +2829,8 @@ impl AppView {
                 if let kith_protocol::event::AgentEvent::ArtifactsRecorded { artifacts } = &env.event {
                     if self.current.as_ref() == Some(&env.session_id) {
                         super::artifacts::merge_artifact_list(&mut self.session_artifacts, artifacts.clone());
-                    }
-                    if self.drawer_artifacts_project && self.current_project_id().is_some() {
-                        super::artifacts::merge_artifact_list(&mut self.project_artifacts, artifacts.clone());
+                        // Artifacts decide whether a block gets a result card.
+                        self.conversation_inputs = None;
                     }
                     if self.artifacts_page.is_some() {
                         super::artifacts::merge_artifact_list(&mut self.all_artifacts, artifacts.clone());

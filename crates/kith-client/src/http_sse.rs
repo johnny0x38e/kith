@@ -296,6 +296,25 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    /// Upload a file into the session workspace (`POST /v1/sessions/{id}/upload?name=…`)
+    /// and return its path relative to the session working directory.
+    pub async fn upload_file(
+        &self,
+        session: &SessionId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<kith_protocol::files::UploadFileResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/upload"))))
+            .query(&[("name", name)])
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     /// Register a project directory on the kithd machine (`POST /v1/projects`). An already
     /// registered root returns the existing project.
     pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {

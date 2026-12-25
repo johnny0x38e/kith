@@ -47,7 +47,6 @@ pub(super) enum UiCmd {
     ProjectGitStatus(ProjectId),
     ListAllArtifacts,
     ListSessionArtifacts(SessionId),
-    ListProjectArtifacts(ProjectId),
     FetchArtifactContent {
         id: kith_protocol::ids::ArtifactId,
         name: String,
@@ -59,6 +58,12 @@ pub(super) enum UiCmd {
     DownloadFile {
         session: SessionId,
         path: String,
+    },
+    /// Upload a picked local file into the session workspace and return its relative path.
+    UploadFile {
+        session: SessionId,
+        name: String,
+        bytes: Vec<u8>,
     },
     GitDiff {
         id: SessionId,
@@ -270,7 +275,6 @@ pub(super) enum UiUpdate {
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
     AllArtifacts(Vec<kith_protocol::artifact::Artifact>),
     SessionArtifacts(SessionId, Vec<kith_protocol::artifact::Artifact>),
-    ProjectArtifacts(ProjectId, Vec<kith_protocol::artifact::Artifact>),
     ArtifactContent {
         id: kith_protocol::ids::ArtifactId,
         result: Result<kith_protocol::artifact::ArtifactContent, String>,
@@ -280,6 +284,11 @@ pub(super) enum UiUpdate {
     FileDownloaded {
         path: String,
         result: Result<(String, Vec<u8>), String>,
+    },
+    /// Uploaded file's path relative to the session working directory.
+    FileUploaded {
+        name: String,
+        result: Result<String, String>,
     },
     GitDiff {
         session: SessionId,
@@ -772,16 +781,6 @@ async fn apply_cmd(
             });
             CmdEffect::Stay
         }
-        UiCmd::ListProjectArtifacts(project_id) => {
-            let client = client.clone();
-            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(items) = client.list_artifacts(None, Some(&project_id), None, Some(500)).await {
-                    reply.send(UiUpdate::ProjectArtifacts(project_id, items));
-                }
-            });
-            CmdEffect::Stay
-        }
         UiCmd::FetchArtifactContent { id, name, download } => {
             let client = client.clone();
             let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
@@ -802,6 +801,18 @@ async fn apply_cmd(
                     Err(err) => Err(super::i18n::localize_client_error(&err)),
                 };
                 reply.send(UiUpdate::FileDownloaded { path, result });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::UploadFile { session, name, bytes } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = match client.upload_file(&session, &name, bytes).await {
+                    Ok(saved) => Ok(saved.path),
+                    Err(err) => Err(super::i18n::localize_client_error(&err)),
+                };
+                reply.send(UiUpdate::FileUploaded { name, result });
             });
             CmdEffect::Stay
         }

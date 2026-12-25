@@ -168,6 +168,44 @@ impl FetchSse {
         self.json("POST", "/v1/browse", Some(body)).await
     }
 
+    /// Upload a file into the session workspace (`POST /v1/sessions/{id}/upload?name=…`).
+    pub async fn upload_file(
+        &self,
+        session: &SessionId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<kith_protocol::files::UploadFileResult, ClientError> {
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        params.append("name", name);
+        let query: String = params.to_string().into();
+        let path = format!("/v1/sessions/{session}/upload?{query}");
+        let init = RequestInit::new();
+        init.set_method("POST");
+        init.set_credentials(RequestCredentials::Include);
+        let array = Uint8Array::from(bytes.as_slice());
+        init.set_body(&array);
+        let base = self.endpoint.base_url.trim_end_matches('/');
+        let request = Request::new_with_str_and_init(&format!("{base}{path}"), &init).map_err(js_error)?;
+        request.headers().set("Content-Type", "application/octet-stream").map_err(js_error)?;
+        if let Some(token) = self.endpoint.token.as_deref().filter(|token| !token.is_empty()) {
+            request.headers().set("Authorization", &format!("Bearer {token}")).map_err(js_error)?;
+        }
+        let window = web_sys::window().ok_or_else(|| ClientError::Transport("window is unavailable".into()))?;
+        let response = JsFuture::from(window.fetch_with_request(&request)).await.map_err(js_error)?;
+        let response: Response = response.dyn_into().map_err(js_error)?;
+        if !response.ok() {
+            let status = response.status();
+            let body = match response.text() {
+                Ok(text) => JsFuture::from(text).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            return Err(crate::parse_api_error(status, &body));
+        }
+        let text = JsFuture::from(response.text().map_err(js_error)?).await.map_err(js_error)?;
+        let text = text.as_string().ok_or_else(|| ClientError::Transport("invalid response text".into()))?;
+        serde_json::from_str(&text).map_err(|error| ClientError::Transport(error.to_string()))
+    }
+
     /// Register a project directory on the kithd machine (`POST /v1/projects`).
     pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
         self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path }))).await

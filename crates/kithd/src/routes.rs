@@ -415,6 +415,10 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/memory/{id}", patch(update_memory).delete(delete_memory))
         .route("/v1/projects", get(list_projects).post(add_project))
         .route("/v1/browse", post(browse))
+        .route(
+            "/v1/sessions/{id}/upload",
+            post(upload_file).layer(DefaultBodyLimit::max(kith_protocol::files::MAX_UPLOAD_BYTES as usize)),
+        )
         .route("/v1/projects/{id}", patch(update_project).delete(delete_project))
         .route("/v1/projects/{id}/git-status", get(project_git_status))
         .route("/v1/sessions", get(list_sessions).post(create_session))
@@ -553,6 +557,46 @@ async fn version(started: std::time::Instant) -> Json<Value> {
         "os_id": os_id,
         "os": os,
     }))
+}
+
+async fn upload_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<UploadQuery>,
+    body: axum::body::Bytes,
+) -> Result<Json<kith_protocol::files::UploadFileResult>, ApiError> {
+    use kith_protocol::files::UploadFileResult;
+    if body.len() as u64 > kith_protocol::files::MAX_UPLOAD_BYTES {
+        return Err(ApiError::BadRequest("file exceeds the 50 MiB upload limit".into()));
+    }
+    let raw_name = query.name.as_deref().unwrap_or("").trim();
+    let name = raw_name.rsplit(['/', '\\']).next().unwrap_or("");
+    if name.is_empty() || name == "." || name == ".." || name.contains('\0') {
+        return Err(ApiError::BadRequest("upload name must be a plain file name".into()));
+    }
+    let session_id = SessionId::new(id);
+    let cwd = state
+        .sessions
+        .store()
+        .call({
+            let sid = session_id.clone();
+            move |s| Ok(kith_store::session_repo::SessionRepository::new(&s.conn).get(&sid)?.and_then(|row| row.cwd))
+        })
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session has no working directory".into()))?;
+    let bytes = body.to_vec();
+    let name_owned = name.to_owned();
+    let path = tokio::task::spawn_blocking(move || crate::files::write_upload(&cwd, &name_owned, &bytes))
+        .await
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    Ok(Json(UploadFileResult { path }))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default)]
+    name: Option<String>,
 }
 
 async fn browse(

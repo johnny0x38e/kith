@@ -584,28 +584,16 @@ pub(super) fn is_file_tool(name: &str) -> bool {
     matches!(name, "edit" | "write")
 }
 
-pub(super) fn tool_verb_key(name: &str) -> &'static str {
-    match name {
-        "read" => "tool-verb-read",
-        "grep" | "web_search" => "tool-verb-search",
-        "glob" => "tool-verb-list",
-        "shell" => "tool-verb-run",
-        "web_fetch" => "tool-verb-open",
-        "task" => "tool-verb-hand-off",
-        "todo" => "tool-verb-note",
-        "plugin_load" => "tool-verb-load",
-        "ask_user" => "tool-verb-ask",
-        _ => "tool-verb-call",
-    }
-}
-
 pub(super) fn tool_running_key(name: &str) -> &'static str {
     match name {
         "read" => "tool-running-read",
-        "grep" | "web_search" => "tool-running-search",
+        "edit" => "tool-running-edit",
+        "write" => "tool-running-write",
+        "grep" => "tool-running-find",
+        "web_search" => "tool-running-search",
         "glob" => "tool-running-list",
         "shell" => "tool-running-run",
-        "web_fetch" => "tool-running-open",
+        "web_fetch" => "tool-running-fetch",
         "task" => "tool-running-hand-off",
         "todo" => "tool-running-note",
         "plugin_load" => "tool-running-load",
@@ -640,20 +628,6 @@ fn display_object(name: &str, raw: &str) -> String {
         compact
     };
     shown.chars().take(80).collect()
-}
-
-pub(super) fn consult_names(lines: &[&ToolLine]) -> Vec<String> {
-    let mut names = Vec::new();
-    for line in lines {
-        let object = tool_object(&line.name, &line.input, &line.detail);
-        if !object.is_empty() && !names.iter().any(|seen| seen == &object) {
-            names.push(object);
-        }
-        if names.len() == 2 {
-            break;
-        }
-    }
-    names
 }
 
 pub(super) fn shell_exit_code(output: &str) -> Option<i32> {
@@ -1729,10 +1703,11 @@ mod tests {
 
     #[test]
     fn tool_labels_prefer_action_objects_and_parse_result_counts() {
-        assert_eq!(tool_verb_key("read"), "tool-verb-read");
-        assert_eq!(tool_verb_key("grep"), "tool-verb-search");
-        assert_eq!(tool_verb_key("web_search"), "tool-verb-search");
-        assert_eq!(tool_verb_key("web_fetch"), "tool-verb-open");
+        assert_eq!(tool_running_key("read"), "tool-running-read");
+        assert_eq!(tool_running_key("grep"), "tool-running-find");
+        assert_eq!(tool_running_key("glob"), "tool-running-list");
+        assert_eq!(tool_running_key("web_search"), "tool-running-search");
+        assert_eq!(tool_running_key("web_fetch"), "tool-running-fetch");
         assert_eq!(
             tool_object("todo", &serde_json::json!({"action": "write", "items": [{"content": "a"}]}), "fallback"),
             ""

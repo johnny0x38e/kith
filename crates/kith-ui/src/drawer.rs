@@ -434,39 +434,6 @@ impl AppView {
         }
     }
 
-    /// Artifacts tab bottom filter: switch between the current session and the whole project.
-    fn artifacts_filter_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let project = self.drawer_artifacts_project;
-        let label = t(if project { "artifacts-scope-project" } else { "artifacts-scope-session" });
-        let view = cx.entity().downgrade();
-        let trigger = super::settings::dropdown_trigger("drawer-artifacts-scope", label, &theme.kit())
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let session_view = view.clone();
-                let project_view = view.clone();
-                menu.item(PopupMenuItem::new(t("artifacts-scope-session")).checked(!project).on_click(
-                    move |_, _, cx| {
-                        let _ = session_view.update(cx, |this, cx| {
-                            this.drawer_artifacts_project = false;
-                            cx.notify();
-                        });
-                    },
-                ))
-                .item(PopupMenuItem::new(t("artifacts-scope-project")).checked(project).on_click(
-                    move |_, _, cx| {
-                        let _ = project_view.update(cx, |this, cx| {
-                            this.drawer_artifacts_project = true;
-                            if let Some(pid) = this.current_project_id() {
-                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::ListProjectArtifacts(pid));
-                            }
-                            cx.notify();
-                        });
-                    },
-                ))
-            });
-        drawer_footer("drawer-artifacts-footer", trigger, None, &theme)
-    }
-
     pub(super) fn render_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Session switches clear the search state in `reset_transcript` but
         // cannot touch the input entities (no window there); clear the box
@@ -507,8 +474,6 @@ impl AppView {
             Some(self.changes_filter_footer(cx).into_any_element())
         } else if tab == DRAWER_TAB_FILES && self.file_tree.root().is_some() {
             Some(self.files_filter_footer(cx).into_any_element())
-        } else if tab == ARTIFACTS && self.current_project_id().is_some() {
-            Some(self.artifacts_filter_footer(cx).into_any_element())
         } else {
             None
         };
@@ -917,9 +882,7 @@ impl AppView {
             }
         }
         if tab == ARTIFACTS {
-            let use_project = self.drawer_artifacts_project && self.current_project_id().is_some();
-            let items = if use_project { &self.project_artifacts } else { &self.session_artifacts };
-            for (index, artifact) in items.iter().enumerate() {
+            for (index, artifact) in self.session_artifacts.iter().enumerate() {
                 let item = artifact.clone();
                 let time = super::artifacts::format_artifact_time(artifact.created_at);
                 let row = h_flex()
@@ -1561,10 +1524,9 @@ mod tests {
                 assert!(window.try_find(("panel-file", i)).is_none());
             }
             assert!(window.try_find(("panel-artifact", 0usize)).is_some());
-            assert!(window.try_find("drawer-artifacts-scope-session").is_none());
-            assert!(window.try_find("drawer-artifacts-scope-project").is_none());
-            assert!(window.try_find("drawer-artifacts-scope").is_some());
-            assert!(window.try_find("drawer-artifacts-footer").is_some());
+            // The right-hand Artifacts tab lists only the current session; no project scope switch.
+            assert!(window.try_find("drawer-artifacts-footer").is_none());
+            assert!(window.try_find("drawer-artifacts-scope").is_none());
             app.update(cx, |view, cx| view.open_file_tab("report.md", cx));
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(), Some(TabKind::File { rel_path }) if rel_path == "report.md"));
             // Open left-side Artifacts page from sidebar entry.
@@ -1575,6 +1537,116 @@ mod tests {
             window.click("artifacts-close", cx);
             window.render_frame(cx);
             assert!(app.read(cx).artifacts_page.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn artifact_preview_tab_matches_file_preview_layout_on_remote(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let repo = tempfile::tempdir().unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx.clone(), rx), window, cx));
+            view.update(cx, |view, _cx| {
+                view.server.remote = true;
+                view.current = Some(SessionId::new("remote"));
+                view.sessions = vec![session_summary("remote", repo.path())];
+            });
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let artifact = kith_protocol::artifact::Artifact {
+            id: kith_protocol::ids::ArtifactId::new("art_doc"),
+            session_id: SessionId::new("remote"),
+            project_id: Some(ProjectId::new("coding")),
+            kind: kith_protocol::artifact::ArtifactKind::Document,
+            source: kith_protocol::artifact::ArtifactSource::Write,
+            target: "docs/spec.md".into(),
+            title: "spec.md".into(),
+            absolute_path: Some(repo.path().join("docs/spec.md").display().to_string()),
+            tool_call_id: None,
+            entry_id: None,
+            size_bytes: Some(12),
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.session_artifacts = vec![artifact.clone()];
+                view.artifact_previews.insert(
+                    artifact.id.clone(),
+                    crate::artifacts::ArtifactPreviewState::Text("# Spec\n\nhello".into()),
+                );
+                view.open_artifact(&artifact, window, cx);
+            });
+            window.render_frame(cx);
+            // Same header/body layout as the file preview tab: path bar on top, full-bleed content.
+            assert!(window.try_find("artifact-preview-header").is_some());
+            assert!(window.try_find("artifact-preview-path").is_some());
+            assert!(window.try_find("artifact-markdown-preview").is_some());
+            assert!(window.try_find("artifact-preview-mode").is_some());
+            assert!(window.try_find("artifact-text-preview").is_none());
+            assert!(window.try_find(("open-artifact", 0usize)).is_none());
+            // Switching to source shows the highlighted editor instead of the rendered Markdown.
+            window.click("artifact-preview-source", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("artifact-source-preview").is_some());
+            assert!(window.try_find("artifact-markdown-preview").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn artifacts_page_pages_rows_twenty_at_a_time(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let items: Vec<kith_protocol::artifact::Artifact> = (0..45)
+            .map(|i| kith_protocol::artifact::Artifact {
+                id: kith_protocol::ids::ArtifactId::new(format!("art_{i}")),
+                session_id: SessionId::new("s1"),
+                project_id: None,
+                kind: kith_protocol::artifact::ArtifactKind::Document,
+                source: kith_protocol::artifact::ArtifactSource::Write,
+                target: format!("f{i}.md"),
+                title: format!("f{i}.md"),
+                absolute_path: None,
+                tool_call_id: None,
+                entry_id: None,
+                size_bytes: Some(1),
+                created_at: i as i64,
+                updated_at: i as i64,
+            })
+            .collect();
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.all_artifacts = items;
+                view.open_artifacts(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("artifact-row", 0usize)).is_some());
+            assert!(window.try_find(("artifact-row", 19usize)).is_some());
+            assert!(window.try_find(("artifact-row", 20usize)).is_none());
+            assert_eq!(app.read(cx).artifacts_page.as_ref().unwrap().page, 1);
+            app.update(cx, |view, cx| {
+                if let Some(page) = &mut view.artifacts_page {
+                    page.page = 3;
+                }
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("artifact-row", 0usize)).is_some());
+            assert!(window.try_find(("artifact-row", 4usize)).is_some());
+            assert!(window.try_find(("artifact-row", 5usize)).is_none());
         });
     }
 
@@ -1712,12 +1784,27 @@ mod tests {
             cx.run_until_parked();
         }
 
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             let view = app.read(cx);
             let tabs = view.current_tabs().unwrap();
             assert_eq!(tabs.tabs.len(), 2);
             assert_eq!(tabs.active_tab(), Some(&TabKind::File { rel_path: "src/main.rs".into() }));
             assert!(view.composer.read(cx).value().is_empty());
+            // A Markdown preview defaults to rendered; the source toggle
+            // switches back to the editor, and non-Markdown files get no toggle.
+            assert!(window.try_find("file-preview-markdown").is_none());
+            assert!(window.try_find("file-preview-source").is_none());
+            let markdown_tab = tabs.tabs.iter().position(|tab| tab.title() == "README.md").unwrap();
+            app.update(cx, |view, cx| view.select_tab(markdown_tab, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("file-preview-markdown").is_some());
+            assert!(window.try_find("file-preview-rendered").is_some());
+            window.click("file-preview-source", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("file-preview-markdown").is_none());
+            window.click("file-preview-rendered", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("file-preview-markdown").is_some());
         });
 
         // The context-menu action still references a file in the composer.
@@ -1917,7 +2004,7 @@ mod tests {
             .unbounded_send((
                 0,
                 UiUpdate::Event(EventEnvelope {
-                    session_id: sid,
+                    session_id: sid.clone(),
                     seq: 6,
                     ts: 0,
                     event: AgentEvent::ItemCompleted {
@@ -1929,6 +2016,17 @@ mod tests {
                             summary: "wrote lib.rs".into(),
                         },
                     },
+                }),
+            ))
+            .unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 7,
+                    ts: 0,
+                    event: AgentEvent::TurnFinished { reason: kith_protocol::event::StopReason::EndTurn },
                 }),
             ))
             .unwrap();
