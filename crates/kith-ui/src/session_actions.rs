@@ -428,7 +428,9 @@ impl Render for DetailDialog {
             .w_full()
             .gap_3()
             .when_some(self.status.clone(), |body, text| body.child(div().text_ui_small().child(text)))
-            .when_some(self.error.clone(), |body, error| body.child(div().text_color(theme.danger).child(error)));
+            .when_some(self.error.clone(), |body, error| {
+                body.child(error_ui::error_inline_note("checkpoint-error", error.into(), &theme))
+            });
         if self.loading {
             return body.child(div().text_empty().text_color(kit.text_muted).child(t("session-details-loading")));
         }

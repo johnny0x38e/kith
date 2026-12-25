@@ -280,6 +280,7 @@ pub(super) struct ConnectionForm {
     pub(super) revision: u64,
     pub(super) busy: bool,
     pub(super) show_validation: bool,
+    pub(super) failure: Option<String>,
     pending: Option<Task<()>>,
 }
 
@@ -294,6 +295,7 @@ impl ConnectionForm {
             revision: 0,
             busy: false,
             show_validation: false,
+            failure: None,
             pending: None,
         }
     }
@@ -492,6 +494,7 @@ impl AppView {
             return;
         }
         form.show_validation = true;
+        form.failure = None;
         let candidate = match form.candidate(&self.services, cx) {
             Ok(candidate) => candidate,
             Err(error) => {
@@ -516,10 +519,7 @@ impl AppView {
             }
             let key = if probe.id.is_empty() { None } else { Some(probe.id.clone()) };
             if let Err(err) = &result {
-                if let Some(key) = key {
-                    view.service_status.insert(key, ServiceStatus::Failed(err.clone()));
-                }
-                error_ui::push_error(err.clone(), window, cx);
+                page.connection.failure = Some(err.clone());
                 cx.notify();
                 return;
             }
@@ -546,13 +546,13 @@ impl AppView {
                     None => services.push(saved.clone()),
                 },
                 Err(err) => {
-                    error_ui::push_error(err.to_string(), window, cx);
+                    page.connection.failure = Some(err.to_string());
                     cx.notify();
                     return;
                 }
             }
             if let Err(err) = save_services(&kith_home(), &services) {
-                error_ui::push_error(err.to_string(), window, cx);
+                page.connection.failure = Some(err.to_string());
                 cx.notify();
                 return;
             }
@@ -609,7 +609,14 @@ impl AppView {
                 ServiceStatus::Connected
             }
             Err(error) => {
-                error_ui::push_titled_error(format!("{}: {label}", t("server-test-failed")), error.clone(), window, cx);
+                if self.settings.as_ref().is_none_or(|page| page.tab != SettingsTab::Connection) {
+                    error_ui::push_titled_error(
+                        format!("{}: {label}", t("server-test-failed")),
+                        error.clone(),
+                        window,
+                        cx,
+                    );
+                }
                 ServiceStatus::Failed(error)
             }
         };

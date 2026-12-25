@@ -1,21 +1,162 @@
 //! Unified error toast notifications and copyable inline error surfaces.
 //!
-//! Error toasts stay open at the top-center until dismissed and always expose a copy action.
-//! Success and info toasts auto-dismiss after [`TOAST_SUCCESS_DURATION`].
+//! Technical failures stay available for inspection. Short validation hints expire unless selected.
 
 use super::i18n::t;
 use super::tooltip::clipboard_caption_tooltip;
 use crate::theme::{KithTextStyle as _, tokens};
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{SelectableText, TestSupportExt as _, TextSelection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct KithToast;
+
+/// Only display and copy the sanitized value. Never interpret diagnostics as markup.
+pub(super) fn diagnostic(raw: &str) -> SharedString {
+    static SECRETS: LazyLock<Result<regex::Regex, regex::Error>> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?ix)(?:https?://)[^/\s@]+@|(?:authorization|(?:set-)?cookie)\s*:\s*[^\r\n]+|(?:bearer|basic)\s+[\w.+/=-]+|(?:api[_-]?key|password|secret|token|signature|credential)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^&\s,;]+)|\bsk-[\w-]{8,}"#,
+        )
+    });
+    let Ok(pattern) = &*SECRETS else { return "[redacted]".into() };
+    pattern.replace_all(raw, "[redacted]").into_owned().into()
+}
+
+pub(super) fn selectable(id: &'static str, text: impl Into<SharedString>) -> AnyElement {
+    use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+
+    let text = text.into();
+    div()
+        .id(id)
+        .min_w_0()
+        .whitespace_normal()
+        .child(SelectableText::new("run", text.clone()))
+        .context_menu(move |menu, window, cx| {
+            let selected = TextSelection::selected_text(window, cx);
+            let value =
+                if !selected.is_empty() && text.contains(selected.as_str()) { selected } else { text.to_string() };
+            menu.item(PopupMenuItem::new(t("menu-copy")).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            }))
+        })
+        .into_any_element()
+}
+
+pub(super) fn field_message(id: &str, message: SharedString, theme: &Theme) -> AnyElement {
+    h_flex()
+        .id(SharedString::from(format!("{id}-error")))
+        .test_support()
+        .items_start()
+        .gap(px(tokens::SPACE_1))
+        .text_caption()
+        .text_color(theme.danger)
+        .child(Icon::new(IconName::CircleX).size(px(14.)).flex_none())
+        .child(div().min_w_0().flex_1().whitespace_normal().child(selectable("reason", message)))
+        .into_any_element()
+}
+
+#[derive(Default)]
+pub(super) struct FieldErrors {
+    issues: std::collections::HashMap<EntityId, (SharedString, Subscription)>,
+}
+
+impl FieldErrors {
+    pub(super) fn report<T: Focusable + EventEmitter<InputEvent> + 'static>(
+        &mut self,
+        field: &Entity<T>,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<super::app::AppView>,
+    ) {
+        let id = field.entity_id();
+        let on_edit = cx.subscribe(field, move |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(page) = &mut view.settings
+            {
+                page.errors.issues.remove(&id);
+                cx.notify();
+            }
+        });
+        self.issues.insert(id, (message, on_edit));
+        field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn note<T: 'static>(&self, field: &Entity<T>, theme: &Theme) -> Option<AnyElement> {
+        let (message, _) = self.issues.get(&field.entity_id())?;
+        Some(field_message(&format!("field-{:?}", field.entity_id()), message.clone(), theme))
+    }
+
+    pub(super) fn input(&self, field: &Entity<InputState>, input: Input, theme: &Theme) -> AnyElement {
+        let Some((message, _)) = self.issues.get(&field.entity_id()) else { return input.into_any_element() };
+        let id = format!("field-{:?}", field.entity_id());
+        v_flex()
+            .min_w_0()
+            .gap(px(tokens::SPACE_1))
+            .child(InputGroup::new(SharedString::from(id.clone())).invalid(true).input(input))
+            .child(field_message(&id, message.clone(), theme))
+            .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct DiagnosticBody(SharedString);
+
+impl RenderOnce for DiagnosticBody {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text = self.0;
+        let long = text.contains('\n') || text.chars().count() > 160;
+        if !long {
+            return div().whitespace_normal().child(selectable("message", text)).into_any_element();
+        }
+        let key = error_toast_key(None, &text);
+        let state = window.use_keyed_state(("diagnostic", key), cx, |_, _| false);
+        let expanded = *state.read(cx);
+        let summary = text.lines().find(|s| !s.trim().is_empty()).unwrap_or_default();
+        let mut preview: String = summary.chars().take(120).collect();
+        if preview.len() < summary.len() {
+            preview.push('…');
+        }
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_1))
+            .child(selectable("summary", preview))
+            .child(
+                Button::new(("details", key))
+                    .ghost()
+                    .xsmall()
+                    .label(t(if expanded { "error-hide-details" } else { "error-show-details" }))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        state.update(cx, |open, _| *open = !*open);
+                        window.refresh();
+                    }),
+            )
+            .when(expanded, |col| {
+                col.child(
+                    div()
+                        .id("diagnostic-scroll")
+                        .test_support()
+                        .max_h(px(tokens::ERROR_TOAST_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .text_code(cx.theme())
+                        .whitespace_normal()
+                        .child(selectable("detail", text)),
+                )
+            })
+            .into_any_element()
+    }
+}
 struct KithErrorToast;
 
 static NEXT_TOAST_ID: AtomicUsize = AtomicUsize::new(1);
@@ -71,34 +212,71 @@ pub(super) fn push_success_toast(
     push_auto_toast(Notification::success(message), title, TOAST_SUCCESS_DURATION, window, cx);
 }
 
-/// Show a persistent top-center error toast with visible copy and close buttons.
+/// Show a top-center error toast with visible copy and close buttons.
 ///
 /// Empty or whitespace-only messages are ignored. Identical title/message pairs share a key so
 /// repeated failures replace the existing toast rather than stacking duplicates.
-pub(super) fn push_error_toast(
+fn push_error_toast(
     message: impl Into<SharedString>,
     title: Option<SharedString>,
+    transient: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let message = message.into();
+    let message: SharedString = message.into();
+    let message = diagnostic(&message);
     if message.trim().is_empty() {
         return;
     }
     let title = title.filter(|text| !text.trim().is_empty());
+    let title = title.map(|text| diagnostic(&text));
     let key = error_toast_key(title.as_deref(), message.as_ref());
     let copy_payload = format_copy_payload(title.as_ref(), &message);
-    let border = cx.theme().danger.opacity(0.35);
+    let hover = Rc::new(Cell::new(false));
+    let started = Rc::new(Cell::new(false));
+    let simple = transient && !message.contains('\n') && message.chars().count() <= 100;
+    let border = cx.theme().danger.opacity(0.24);
     let notification = Notification::new()
         .with_type(NotificationType::Error)
         .autohide(false)
         .id1::<KithErrorToast>(key)
         .border_color(border)
-        .content(move |_, _window, cx| {
+        .content(move |_, window, cx| {
+            if simple && !started.replace(true) {
+                let toast = cx.weak_entity();
+                let paused = hover.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        let mut ticks = 0;
+                        loop {
+                            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                            let keep = cx.update(|window, cx| {
+                                let Some(toast) = toast.upgrade() else { return false };
+                                if TextSelection::has_selection(window, cx) {
+                                    return false;
+                                }
+                                if !paused.get() {
+                                    ticks += 1;
+                                }
+                                if ticks >= 24 {
+                                    toast.update(cx, |note, cx| note.dismiss(window, cx));
+                                    return false;
+                                }
+                                true
+                            });
+                            if !matches!(keep, Ok(true)) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+            }
+            let hover = hover.clone();
             let theme = cx.theme().clone();
             v_flex()
                 .id(("kith-error-toast", key))
                 .test_support()
+                .on_hover(move |over, _, _| hover.set(*over))
                 .w_full()
                 .min_w_0()
                 .gap(px(tokens::SPACE_1_5))
@@ -112,7 +290,7 @@ pub(super) fn push_error_toast(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .whitespace_normal()
-                            .child(title),
+                            .child(selectable("title", title)),
                     )
                 })
                 .child(
@@ -120,13 +298,11 @@ pub(super) fn push_error_toast(
                         .id(("error-toast-body", key))
                         .w_full()
                         .min_w_0()
-                        .max_h(px(tokens::ERROR_TOAST_MAX_HEIGHT))
-                        .overflow_y_scroll()
                         .pr(px(tokens::SPACE_5))
                         .text_ui_small()
                         .text_color(theme.foreground)
                         .whitespace_normal()
-                        .child(message.clone()),
+                        .child(DiagnosticBody(message.clone())),
                 )
                 .child(
                     h_flex()
@@ -138,7 +314,6 @@ pub(super) fn push_error_toast(
                         .child(
                             Clipboard::new(("error-toast-copy", key))
                                 .xsmall()
-                                .label(t("menu-copy"))
                                 .accessibility_label(t("error-copy"))
                                 .value(copy_payload.clone()),
                         )
@@ -158,9 +333,13 @@ pub(super) fn push_error_toast(
     window.push_notification(notification, cx);
 }
 
+pub(super) fn push_brief_error(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    push_error_toast(message, None, true, window, cx);
+}
+
 /// Convenience wrapper for an untitled persistent error toast.
 pub(super) fn push_error(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    push_error_toast(message, None, window, cx);
+    push_error_toast(message, None, false, window, cx);
 }
 
 /// Convenience wrapper for a titled persistent error toast.
@@ -170,7 +349,22 @@ pub(super) fn push_titled_error(
     window: &mut Window,
     cx: &mut App,
 ) {
-    push_error_toast(message, Some(title.into()), window, cx);
+    push_error_toast(message, Some(title.into()), false, window, cx);
+}
+
+pub(super) fn request_hint(message: &str) -> Option<&'static str> {
+    let message = message.to_ascii_lowercase();
+    if message.contains("invalid_api_key") || message.contains("http 401") {
+        Some("error-auth-hint")
+    } else if message.contains("context_length_exceeded") {
+        Some("error-context-hint")
+    } else if message.contains("rate_limit_exceeded") || message.contains("http 429") {
+        Some("error-limit-hint")
+    } else if message.contains("request timed out") || message.contains("connection timed out") {
+        Some("error-timeout-hint")
+    } else {
+        None
+    }
 }
 
 /// Copyable card for persistent contextual errors (conversation notices, link failures, remote access).
@@ -182,9 +376,10 @@ pub(super) fn error_card(
     extra_action: Option<AnyElement>,
 ) -> AnyElement {
     let id_str: SharedString = id.into();
-    let title = title.filter(|text| !text.trim().is_empty());
+    let message = diagnostic(&message);
+    let title = title.map(|text| diagnostic(&text)).filter(|text| !text.trim().is_empty());
     let copy_payload = format_copy_payload(title.as_ref(), &message);
-    let bg = theme.danger.opacity(if theme.is_dark() { 0.12 } else { 0.06 });
+    let bg = theme.danger.opacity(if theme.is_dark() { 0.06 } else { 0.03 });
     let copy_btn = clipboard_caption_tooltip(
         Clipboard::new(SharedString::from(format!("{id_str}-copy"))).xsmall().value(copy_payload),
         SharedString::from(format!("{id_str}-copy-tip")),
@@ -201,7 +396,7 @@ pub(super) fn error_card(
         .py(px(tokens::SPACE_2))
         .rounded(px(tokens::CARD_RADIUS))
         .border_1()
-        .border_color(theme.danger.opacity(0.32))
+        .border_color(theme.danger.opacity(0.22))
         .bg(bg)
         .child(
             Icon::new(IconName::CircleX)
@@ -222,19 +417,22 @@ pub(super) fn error_card(
                             .min_w_0()
                             .text_ui_small()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.danger)
+                            .text_color(theme.foreground)
                             .whitespace_normal()
-                            .child(title),
+                            .child(selectable("title", title)),
                     )
+                })
+                .when_some(request_hint(&message), |col, hint| {
+                    col.child(div().text_ui_small().text_color(theme.foreground).child(selectable("hint", t(hint))))
                 })
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
                         .text_ui_small()
-                        .text_color(theme.danger)
+                        .text_color(theme.foreground)
                         .whitespace_normal()
-                        .child(message),
+                        .child(DiagnosticBody(message)),
                 ),
         )
         .child(
@@ -251,7 +449,8 @@ pub(super) fn error_card(
 /// Compact copyable error strip for tight rows (plugins, MCP servers, services, previews, drawer).
 pub(super) fn error_inline_note(id: impl Into<SharedString>, message: SharedString, theme: &Theme) -> AnyElement {
     let id_str: SharedString = id.into();
-    let bg = theme.danger.opacity(if theme.is_dark() { 0.10 } else { 0.05 });
+    let message = diagnostic(&message);
+    let bg = theme.danger.opacity(if theme.is_dark() { 0.06 } else { 0.03 });
     let copy_btn = clipboard_caption_tooltip(
         Clipboard::new(SharedString::from(format!("{id_str}-copy"))).xsmall().value(message.clone()),
         SharedString::from(format!("{id_str}-copy-tip")),
@@ -268,9 +467,10 @@ pub(super) fn error_inline_note(id: impl Into<SharedString>, message: SharedStri
         .py(px(tokens::SPACE_1_5))
         .rounded(px(tokens::CONTROL_RADIUS))
         .border_1()
-        .border_color(theme.danger.opacity(0.28))
+        .border_color(theme.danger.opacity(0.22))
         .bg(bg)
-        .child(div().flex_1().min_w_0().text_caption().text_color(theme.danger).whitespace_normal().child(message))
+        .child(Icon::new(IconName::CircleX).size(px(14.)).text_color(theme.danger).flex_none())
+        .child(div().flex_1().min_w_0().text_caption().text_color(theme.foreground).child(DiagnosticBody(message)))
         .child(div().flex_none().child(copy_btn))
         .into_any_element()
 }
@@ -296,6 +496,19 @@ mod tests {
         _update_tx: futures::channel::mpsc::UnboundedSender<(u64, UiUpdate)>,
         _cmd_rx: futures::channel::mpsc::UnboundedReceiver<UiCmd>,
         visual: &'a mut gpui::VisualTestContext,
+    }
+
+    #[test]
+    fn diagnostic_filters_credentials_and_keeps_request_ids() {
+        let text = super::diagnostic(
+            "HTTP 401\nAuthorization: Bearer sample-key\nCookie: sid=abc\nhttps://u:pw@host?token=value\nrequest_id=123",
+        );
+        for secret in ["sample-key", "sid=abc", "u:pw", "value"] {
+            assert!(!text.contains(secret));
+        }
+        assert!(text.contains("request_id=123"));
+        assert_eq!(super::request_hint(&text), Some("error-auth-hint"));
+        assert_eq!(super::request_hint("unrecognized failure"), None);
     }
 
     fn open_test_app(cx: &mut TestAppContext) -> TestApp<'_> {
@@ -351,7 +564,7 @@ mod tests {
         let test = open_test_app(cx);
         test.visual.update(|window, cx| {
             window.activate_window();
-            push_error("Persistent failure", window, cx);
+            push_titled_error("Request failed", "Persistent failure", window, cx);
             push_success_toast("Saved", None, window, cx);
             window.render_frame(cx);
             assert_eq!(window.notifications(cx).len(), 2);
@@ -394,6 +607,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn collapsed_diagnostic_copies_the_complete_sanitized_error(cx: &mut TestAppContext) {
+        let test = open_test_app(cx);
+        let raw = "HTTP 502\nAuthorization: Bearer sample-key\nrequest_id=123";
+        let safe = super::diagnostic(raw);
+        let key = error_toast_key(None, &safe);
+        test.visual.update(|window, cx| {
+            window.activate_window();
+            push_error(raw, window, cx);
+            window.render_frame(cx);
+            window.click(("error-toast-copy", key), cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(safe.to_string()));
+            window.click(("details", key), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("diagnostic-scroll").is_some());
+        });
+    }
+
+    #[gpui::test]
     fn identical_errors_deduplicate_and_distinct_errors_stack(cx: &mut TestAppContext) {
         let test = open_test_app(cx);
         test.visual.update(|window, cx| {
@@ -410,7 +641,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn agent_error_shows_toast_and_copyable_conversation_card(cx: &mut TestAppContext) {
+    fn agent_error_only_shows_copyable_conversation_card(cx: &mut TestAppContext) {
         let test = open_test_app(cx);
         let app = test.app;
         test.visual.update(|window, cx| {
@@ -430,11 +661,12 @@ mod tests {
                 );
             });
             window.render_frame(cx);
-            assert_eq!(window.notifications(cx).len(), 1);
+            assert!(window.notifications(cx).is_empty());
             assert!(window.try_find("conversation-notice").is_some());
             window.click("conversation-notice-copy", cx);
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
-            assert_eq!(copied.as_deref(), Some("rate limit exceeded"));
+            let expected = format!("{}\nrate limit exceeded", super::t("notification-turn-error"));
+            assert_eq!(copied.as_deref(), Some(expected.as_str()));
         });
     }
 }

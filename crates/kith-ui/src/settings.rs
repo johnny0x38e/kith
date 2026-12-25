@@ -42,6 +42,8 @@ pub(super) enum ProjectDetailTab {
 }
 
 pub(super) struct SettingsPage {
+    pub(super) editor_failure: Option<String>,
+    pub(super) errors: super::error_ui::FieldErrors,
     editor_dialog: Option<(dialogs::SettingsEditor, gpui_kit::component::dialog::DialogId)>,
     pub(super) connection: super::connection::ConnectionForm,
     pub(super) tab: SettingsTab,
@@ -240,6 +242,8 @@ impl AppView {
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             editor_dialog: None,
+            editor_failure: None,
+            errors: Default::default(),
             connection: super::connection::ConnectionForm::new(window, cx),
             tab: SettingsTab::General,
             project_id: None,
@@ -271,11 +275,11 @@ impl AppView {
     }
 
     fn save_web_search_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings else { return };
+        let Some(page) = &mut self.settings else { return };
         let key = page.search_api_key.read(cx).value().trim().to_owned();
         if key.is_empty() {
             if !(self.web_search.key_from_env || self.web_search.has_stored_key) {
-                super::error_ui::push_error(t("settings-api-key-enter"), window, cx);
+                page.errors.report(&page.search_api_key, t("settings-api-key-enter"), window, cx);
             }
             cx.notify();
             return;
@@ -303,7 +307,8 @@ impl AppView {
     }
 
     fn save_proxy_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.settings.as_ref().map(|page| page.proxy_url.clone()) else { return };
+        let Some(page) = self.settings.as_mut() else { return };
+        let input = page.proxy_url.clone();
         let value = input.read(cx).value().trim().to_owned();
         input.update(cx, |state, cx| state.set_value(&value, window, cx));
         let mut config = self.config.clone();
@@ -382,10 +387,10 @@ impl AppView {
     }
 
     fn create_device_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings else { return };
+        let Some(page) = &mut self.settings else { return };
         let label = page.device_label.read(cx).value().trim().to_owned();
         if label.is_empty() {
-            super::error_ui::push_error(t("settings-device-label-required"), window, cx);
+            page.errors.report(&page.device_label, t("settings-device-label-required"), window, cx);
         } else if self.cmd_tx.unbounded_send(UiCmd::CreateDevice { label }).is_err() {
             super::error_ui::push_error(t("settings-link-closed"), window, cx);
         }
@@ -1187,7 +1192,11 @@ impl AppView {
                     .items_center()
                     .py(px(tokens::SETTINGS_ROW_PAD_Y))
                     .gap(px(tokens::SPACE_2))
-                    .child(div().flex_1().min_w_0().child(Input::new(&page.proxy_url)))
+                    .child(div().flex_1().min_w_0().child(page.errors.input(
+                        &page.proxy_url,
+                        Input::new(&page.proxy_url),
+                        theme,
+                    )))
                     .child(
                         action_button(Button::new("save-proxy-url"))
                             .primary()
@@ -1744,9 +1753,24 @@ impl AppView {
                 let saving = this.settings.as_ref().is_some_and(|page| page.memory_saving);
                 let id = id.clone();
                 let project = project.clone();
-                let body = v_flex().id("memory-editor-dialog").test_support().w_full().child(
-                    Textarea::new(&this.memory_edit).rounded(px(tokens::CARD_RADIUS)).max_h(px(220.)).disabled(saving),
-                );
+                let body = v_flex()
+                    .id("memory-editor-dialog")
+                    .test_support()
+                    .w_full()
+                    .child(
+                        Textarea::new(&this.memory_edit)
+                            .rounded(px(tokens::CARD_RADIUS))
+                            .max_h(px(220.))
+                            .disabled(saving),
+                    )
+                    .when_some(this.settings.as_ref(), |body, page| {
+                        body.children(page.errors.note(&this.memory_edit, cx.theme())).when_some(
+                            page.editor_failure.clone(),
+                            |body, error| {
+                                body.child(super::error_ui::error_inline_note("memory-error", error.into(), cx.theme()))
+                            },
+                        )
+                    });
                 let actions = super::session_actions::dialog_actions()
                     .child(dialogs::cancel_button("memory-cancel", t("memory-cancel"), saving))
                     .child(
@@ -1761,7 +1785,12 @@ impl AppView {
                                 }
                                 let content = view.memory_edit.read(cx).value().trim().to_owned();
                                 if content.is_empty() {
-                                    super::error_ui::push_error(t("settings-memory-content-required"), window, cx);
+                                    page.errors.report(
+                                        &view.memory_edit,
+                                        t("settings-memory-content-required"),
+                                        window,
+                                        cx,
+                                    );
                                     return;
                                 }
                                 let cmd =
@@ -1770,6 +1799,7 @@ impl AppView {
                                     super::error_ui::push_error(t("settings-link-closed"), window, cx);
                                     return;
                                 }
+                                page.editor_failure = None;
                                 page.memory_saving = true;
                                 cx.notify();
                             })),
@@ -1837,7 +1867,11 @@ impl AppView {
             h_flex()
                 .gap(px(tokens::SPACE_1))
                 .items_center()
-                .child(Input::new(&page.device_label).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
+                .child(
+                    div()
+                        .child(page.errors.input(&page.device_label, Input::new(&page.device_label), theme))
+                        .w(px(tokens::SETTINGS_CONTROL_WIDTH)),
+                )
                 .child(
                     action_button(Button::new("create-device"))
                         .primary()
@@ -1924,7 +1958,11 @@ impl AppView {
         let mut controls = h_flex()
             .gap(px(tokens::SPACE_1))
             .items_center()
-            .child(Input::new(&page.owner_password).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
+            .child(
+                div()
+                    .child(page.errors.input(&page.owner_password, Input::new(&page.owner_password), theme))
+                    .w(px(tokens::SETTINGS_CONTROL_WIDTH)),
+            )
             .child(
                 action_button(Button::new("save-owner-password"))
                     .primary()
@@ -1944,10 +1982,10 @@ impl AppView {
     }
 
     fn save_owner_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings else { return };
+        let Some(page) = &mut self.settings else { return };
         let password = page.owner_password.read(cx).value().to_string();
         if password.chars().count() < 8 {
-            super::error_ui::push_error(t("settings-password-too-short"), window, cx);
+            page.errors.report(&page.owner_password, t("settings-password-too-short"), window, cx);
             cx.notify();
             return;
         }
@@ -2115,7 +2153,11 @@ impl AppView {
         let mut search_controls = h_flex()
             .gap(px(tokens::SPACE_1))
             .items_center()
-            .child(Input::new(&page.search_api_key).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
+            .child(
+                div()
+                    .child(page.errors.input(&page.search_api_key, Input::new(&page.search_api_key), theme))
+                    .w(px(tokens::SETTINGS_CONTROL_WIDTH)),
+            )
             .child(
                 action_button(Button::new("save-web-search-key"))
                     .primary()
@@ -4200,11 +4242,16 @@ mod tests {
                 matches!(cmd, UiCmd::SaveConfig { config, .. } if config.proxy_url.as_deref() == Some("invalid"))
             }));
             app.update(cx, |view, cx| {
-                view.apply_update(0, UiUpdate::ConfigSaved { result: Err("invalid proxy".into()), dismiss: false }, window, cx);
+                view.apply_update(
+                    0,
+                    UiUpdate::ProxySaveFailed { value: "invalid".into(), message: "invalid proxy".into() },
+                    window,
+                    cx,
+                );
                 view.save_config(false, window, cx);
             });
             let error_toasts = window.notifications(cx).len();
-            assert_eq!(error_toasts, 1);
+            assert_eq!(error_toasts, 0);
             assert!(std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
                 matches!(cmd, UiCmd::SaveConfig { config, .. } if config.proxy_url.as_deref() == Some("http://service:8080"))
             }));
@@ -4538,6 +4585,7 @@ mod tests {
             window.click("save-server", cx);
             window.render_frame(cx);
             assert!(window.try_find("service-url-error").is_some());
+            assert!(window.try_find("service-token-error").is_some());
             assert_eq!(window.notifications(cx).len(), toast_count);
             let form = &app.read(cx).settings.as_ref().unwrap().connection;
             let url = form.url.clone();
@@ -4617,7 +4665,9 @@ mod tests {
             });
             window.click("save-owner-password", cx);
             window.render_frame(cx);
-            assert!(!window.notifications(cx).is_empty());
+            assert!(window.notifications(cx).is_empty());
+            let password = &app.read(cx).settings.as_ref().unwrap().owner_password;
+            assert!(password.focus_handle(cx).is_focused(window));
             assert!(
                 !std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SetOwnerPassword(_)))
             );

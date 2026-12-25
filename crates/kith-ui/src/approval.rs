@@ -33,6 +33,7 @@ pub(super) struct ApprovalForm {
     details_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     submitting: bool,
+    failure: Option<SharedString>,
     pub(super) diff_changes: DiffChangeStyle,
     pub(super) diff_soft_wrap: bool,
 }
@@ -62,6 +63,7 @@ impl ApprovalForm {
             details_scroll: ScrollHandle::new(),
             focus_handle,
             submitting: false,
+            failure: None,
             diff_changes: display.diff_changes,
             diff_soft_wrap: display.diff_soft_wrap,
         };
@@ -79,7 +81,7 @@ impl ApprovalForm {
         self.focus_handle.clone()
     }
 
-    fn submit(&mut self, reply: PermissionReply, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, reply: PermissionReply, _window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
         }
@@ -87,9 +89,7 @@ impl ApprovalForm {
             .tx
             .unbounded_send(UiCmd::Resolve { session: self.session.clone(), id: self.request.id.clone(), reply })
             .is_ok();
-        if !self.submitting {
-            error_ui::push_error(t("approval-disconnected"), window, cx);
-        }
+        self.failure = (!self.submitting).then(|| t("approval-disconnected"));
         cx.notify();
     }
 
@@ -132,9 +132,9 @@ impl ApprovalForm {
         }
     }
 
-    pub fn failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn failed(&mut self, error: String, _window: &mut Window, cx: &mut Context<Self>) {
         self.submitting = false;
-        error_ui::push_error(error, window, cx);
+        self.failure = Some(error.into());
         cx.notify();
     }
 }
@@ -313,6 +313,9 @@ impl Render for ApprovalForm {
                             ),
                     ),
             );
+        }
+        if let Some(error) = self.failure.clone() {
+            body = body.child(error_ui::error_inline_note("approval-error", error, &theme));
         }
         let submitting = self.submitting;
         let action = |id: &'static str, label: SharedString, keys: &'static str, primary: bool| {

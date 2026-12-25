@@ -105,6 +105,14 @@ error-plugin-unavailable = 插件当前不可用。
 error-plugin-error = 插件执行失败。
 error-internal = 服务端内部错误。
 error-copy = 复制错误
+error-show-details = 查看详情
+error-hide-details = 收起详情
+error-compact-failed = 会话压缩失败
+error-auth-hint = 请在模型设置中检查 API Key。
+error-limit-hint = 服务商限制了请求频率，请稍后重试。
+error-context-hint = 请压缩当前会话或新建会话。
+error-timeout-hint = 请检查网络连接后重试。
+error-open-models = 模型设置
 
 ## 桌面和 Web 的界面文案。键必须和 `kith-ui` 的查找一致。
 link-connecting = 正在连接…

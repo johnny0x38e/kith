@@ -171,7 +171,7 @@ impl AppView {
         if self.current_model_supports_images() {
             return true;
         }
-        error_ui::push_error(t("chat-images-unsupported"), window, cx);
+        error_ui::push_brief_error(t("chat-images-unsupported"), window, cx);
         cx.notify();
         false
     }
@@ -186,11 +186,11 @@ impl AppView {
             Ok(images) => {
                 let room = MAX_IMAGES_PER_MESSAGE.saturating_sub(self.attachments.len());
                 if images.len() > room {
-                    error_ui::push_error(t("chat-image-limit"), window, cx);
+                    error_ui::push_brief_error(t("chat-image-limit"), window, cx);
                 }
                 self.attachments.extend(images.into_iter().take(room));
             }
-            Err(key) => error_ui::push_error(t(key), window, cx),
+            Err(key) => error_ui::push_brief_error(t(key), window, cx),
         }
         cx.notify();
     }
@@ -213,7 +213,7 @@ impl AppView {
     pub(super) fn receive_file_refs(&mut self, refs: Vec<FileRef>, window: &mut Window, cx: &mut Context<Self>) {
         let room = MAX_FILE_REFS.saturating_sub(self.file_refs.len());
         if refs.len() > room {
-            error_ui::push_error(t("chat-file-limit"), window, cx);
+            error_ui::push_brief_error(t("chat-file-limit"), window, cx);
         }
         for item in refs.into_iter().take(room) {
             if !self.file_refs.iter().any(|existing| existing.path == item.path) {
@@ -249,7 +249,7 @@ impl AppView {
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn pick_file_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_refs_need_session() {
-            error_ui::push_error(t("chat-file-needs-session"), window, cx);
+            error_ui::push_brief_error(t("chat-file-needs-session"), window, cx);
             cx.notify();
             return;
         }
@@ -290,7 +290,7 @@ impl AppView {
             }
             if !failed.is_empty() {
                 let _ = this.update_in(cx, |_, window, cx| {
-                    error_ui::push_error(t("chat-file-too-large"), window, cx);
+                    error_ui::push_brief_error(t("chat-file-too-large"), window, cx);
                     cx.notify();
                 });
             }
@@ -301,14 +301,14 @@ impl AppView {
     #[cfg(target_family = "wasm")]
     pub(super) fn pick_file_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_refs_need_session() {
-            error_ui::push_error(t("chat-file-needs-session"), window, cx);
+            error_ui::push_brief_error(t("chat-file-needs-session"), window, cx);
             cx.notify();
             return;
         }
         let receiver = match web_file_picker() {
             Ok(receiver) => receiver,
             Err(key) => {
-                error_ui::push_error(t(key), window, cx);
+                error_ui::push_brief_error(t(key), window, cx);
                 cx.notify();
                 return;
             }
@@ -323,7 +323,7 @@ impl AppView {
                 let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
                 if bytes.len() as u64 > kith_protocol::files::MAX_UPLOAD_BYTES {
                     let _ = this.update_in(cx, |_, window, cx| {
-                        error_ui::push_error(t("chat-file-too-large"), window, cx);
+                        error_ui::push_brief_error(t("chat-file-too-large"), window, cx);
                         cx.notify();
                     });
                     continue;
@@ -398,7 +398,7 @@ impl AppView {
         let receiver = match web_picker() {
             Ok(receiver) => receiver,
             Err(key) => {
-                error_ui::push_error(t(key), window, cx);
+                error_ui::push_brief_error(t(key), window, cx);
                 cx.notify();
                 return;
             }

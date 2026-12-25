@@ -42,6 +42,7 @@ pub(super) struct ConnectionForm {
     pub(super) revision: u64,
     pub(super) busy: bool,
     pub(super) show_validation: bool,
+    pub(super) failure: Option<String>,
 }
 
 impl ConnectionForm {
@@ -55,6 +56,7 @@ impl ConnectionForm {
             revision: 0,
             busy: false,
             show_validation: false,
+            failure: None,
         }
     }
 
@@ -179,6 +181,7 @@ impl AppView {
             return;
         }
         form.show_validation = true;
+        form.failure = None;
         let request = match form.candidate(&self.web_services, cx) {
             Ok(request) => request,
             Err(error) => {
@@ -202,7 +205,7 @@ impl AppView {
             && let Some(page) = self.settings.as_mut()
         {
             page.connection.busy = false;
-            error_ui::push_error(t("settings-link-closed"), window, cx);
+            page.connection.failure = Some(t("settings-link-closed").to_string());
         }
         cx.notify();
     }

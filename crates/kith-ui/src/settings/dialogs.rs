@@ -48,6 +48,7 @@ impl AppView {
         if page.editor_dialog.is_some() {
             return;
         }
+        page.editor_failure = None;
         let app = cx.entity();
         let form = cx.new(|cx| SettingsForm {
             app: app.downgrade(),

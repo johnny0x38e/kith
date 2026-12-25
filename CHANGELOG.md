@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Show validation feedback beside fields and keep conversation failures in the chat. Select part of an error or copy the full diagnostic without expanding it.
+
 - Refine the Fork and File Checkpoints dialogs with scrollable bounded lists, hover rows, timestamps/file counts, and compact 30×30 ghost icon buttons (`GitFork`, `RotateCcw`), keeping explicit text buttons for rewind confirmation.
 - Add inline message actions for Fork and Checkpoint Rewind: user messages now include Edit (`Pencil`), Fork (`GitFork`, clones before the prompt and prefills it), and Rewind (`RotateCcw`, opens the dry-run preview directly when the turn has an active checkpoint); assistant replies include Fork (`GitFork`, clones through the reply).
 - Support editing historical user messages in place via the new `POST /v1/sessions/{id}/edit` endpoint: the server rewinds `sessions.leaf_entry_id` to the edited entry's parent while preserving the old branch in SQLite, retains original image attachments, and starts a new turn. When active checkpoints exist at or after the edited message, the inline editor offers an optional “Rewind files & send” preview-then-apply action (with “Send without rewinding” on file conflict).
@@ -150,6 +152,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Input placeholders now use the fainter text color, so hint text sits behind typed content. The sidebar footer no longer adds extra padding below the service card.
 
 ### 简体中文
+
+- 表单校验提示显示在输入框下方，会话失败时只在对话中提示。可以选中部分错误文字复制，也可以在详情折叠时复制整条错误。
 
 - 优化历史分叉与文件检查点弹窗：列表改为限高可滚动视口并补充悬停底色、序号/文件数与本地时间，行操作改用 30×30 幽灵图标按钮（`GitFork`、`RotateCcw`），回退预览与确认步骤仍保留文字按钮。
 - 对话消息下方新增直接操作入口：用户消息下方增加编辑（`Pencil`）、分叉（`GitFork`，复制到该提问前并预填原文），存在活跃文件检查点时显示回退（`RotateCcw`，直接打开干跑预览）；助手回复下方增加分叉（`GitFork`，保留至该回复）。

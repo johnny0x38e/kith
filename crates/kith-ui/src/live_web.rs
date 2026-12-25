@@ -333,6 +333,10 @@ pub(super) enum UiUpdate {
         result: Result<WebSearchSettings, String>,
         cleared: bool,
     },
+    ProxySaveFailed {
+        value: String,
+        message: String,
+    },
     ConfigSaved {
         result: Result<Config, String>,
         dismiss: bool,
@@ -1501,10 +1505,15 @@ async fn apply_cmd(
                     out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss });
                     let _ = publish_providers(client, out).await;
                 }
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) if !dismiss && request.previous.proxy_url != request.config.proxy_url => {
+                    out.send(UiUpdate::ProxySaveFailed {
+                        value: request.config.proxy_url.unwrap_or_default(),
+                        message: super::i18n::localize_client_error(&err),
+                    })
+                }
                 Err(err) => {
-                    let message = super::i18n::localize_client_error(&err);
-                    report_error(out, err);
-                    out.send(UiUpdate::ConfigSaved { result: Err(message), dismiss });
+                    out.send(UiUpdate::ConfigSaved { result: Err(super::i18n::localize_client_error(&err)), dismiss })
                 }
             }
             CmdEffect::Stay

@@ -64,7 +64,7 @@ impl FolderPickerDialog {
         }
     }
 
-    fn browse(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn browse(&mut self, path: String, _window: &mut Window, cx: &mut Context<Self>) {
         let path = if path.is_empty() { "~".to_owned() } else { path };
         self.requested = Some(path.clone());
         self.loading = true;
@@ -72,7 +72,6 @@ impl FolderPickerDialog {
         if self.tx.unbounded_send(UiCmd::Browse(Browse::Folders { path }, None)).is_err() {
             self.loading = false;
             let err = t("settings-link-closed").to_string();
-            super::error_ui::push_error(err.clone(), window, cx);
             self.error = Some(err);
         }
         cx.notify();
@@ -92,7 +91,6 @@ impl FolderPickerDialog {
                 self.error = None;
             }
             Err(err) => {
-                super::error_ui::push_error(err.clone(), window, cx);
                 self.error = Some(err);
             }
         }

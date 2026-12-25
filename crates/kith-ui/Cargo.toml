@@ -12,17 +12,18 @@ default = []
 ui-tests = ["gpui", "gpui-kit/test-support"]
 # Real views. Off by default so `cargo check --workspace` does not pull GPUI.
 gpui = [
-    "dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "dep:base64",
+    "dep:regex", "dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "dep:base64",
     "kith-client/desktop", "gpui-kit/syntect", "gpui-kit/x11",
     "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation",
     "dep:raw-window-handle", "dep:x11rb", "dep:resvg",
 ]
 web = [
-    "dep:gpui-kit", "gpui-kit/syntect", "dep:futures", "dep:serde", "dep:base64", "dep:gloo-timers",
+    "dep:regex", "dep:gpui-kit", "gpui-kit/syntect", "dep:futures", "dep:serde", "dep:base64", "dep:gloo-timers",
     "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys",
 ]
 
 [dependencies]
+regex = { workspace = true, optional = true }
 kith-paths.workspace = true
 kith-protocol.workspace = true
 kith-client.workspace = true

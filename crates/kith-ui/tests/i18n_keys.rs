@@ -59,6 +59,8 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("changes_empty(")
             || s.ends_with("error_card(")
             || s.ends_with("error_inline_note(")
+            || s.ends_with("error_ui::field_message(")
+            || s.ends_with("error_ui::selectable(")
     };
     let mut s = before.trim_end();
     // Tuple id `("id", index)` (including `Some(("id", index))`): strip the tuple paren first
@@ -358,6 +360,21 @@ fn scan_finds_literal_and_helper_keys() {
         assert!(!found.contains(id), "element id was mistaken for a translation key: {id}");
     }
     assert!(found.len() > 50, "scanner found only {} keys", found.len());
+}
+
+#[test]
+fn error_helpers_only_use_the_first_argument_as_an_element_id() {
+    let lits = string_literals(
+        r#"
+        error_ui::field_message("question-answer", t("question-answer-required"), &theme);
+        super::error_ui::selectable("tool-text", t("tool-raw"));
+        "#,
+    );
+    assert_eq!(lits.len(), 4);
+    for [id, message] in lits.as_chunks::<2>().0 {
+        assert!(id.element_id);
+        assert!(message.in_t_call && !message.element_id);
+    }
 }
 
 #[test]

@@ -27,6 +27,8 @@ pub(super) struct QuestionForm {
     prompt_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     submitting: bool,
+    failure: Option<SharedString>,
+    required: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -42,6 +44,10 @@ impl QuestionForm {
         let answer =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4).placeholder(t("question-answer-placeholder")));
         let enter = cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) && this.required {
+                this.required = false;
+                cx.notify();
+            }
             if let InputEvent::PressEnter { secondary: false, .. } = event {
                 this.submit_free_text(window, cx);
             }
@@ -55,6 +61,8 @@ impl QuestionForm {
             prompt_scroll: ScrollHandle::new(),
             focus_handle,
             submitting: false,
+            failure: None,
+            required: false,
             _subscriptions: vec![enter],
         };
         if take_focus {
@@ -75,14 +83,12 @@ impl QuestionForm {
         if self.question.options.is_empty() { self.answer.focus_handle(cx) } else { self.focus_handle.clone() }
     }
 
-    fn send_cmd(&mut self, cmd: UiCmd, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_cmd(&mut self, cmd: UiCmd, _window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
         }
         self.submitting = self.tx.unbounded_send(cmd).is_ok();
-        if !self.submitting {
-            error_ui::push_error(t("question-disconnected"), window, cx);
-        }
+        self.failure = (!self.submitting).then(|| t("question-disconnected"));
         cx.notify();
     }
 
@@ -100,7 +106,9 @@ impl QuestionForm {
         }
         let text = self.answer.read(cx).value().trim().to_owned();
         if text.is_empty() {
-            error_ui::push_error(t("question-answer-required"), window, cx);
+            self.required = true;
+            self.failure = None;
+            self.answer.focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
@@ -135,9 +143,9 @@ impl QuestionForm {
         cx.stop_propagation();
     }
 
-    pub fn failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn failed(&mut self, error: String, _window: &mut Window, cx: &mut Context<Self>) {
         self.submitting = false;
-        error_ui::push_error(error, window, cx);
+        self.failure = Some(error.into());
         cx.notify();
     }
 }
@@ -229,6 +237,9 @@ impl Render for QuestionForm {
 
         if free_text {
             body = body.child(Textarea::new(&self.answer).rounded(px(tokens::CARD_RADIUS)));
+            if self.required {
+                body = body.child(error_ui::field_message("question-answer", t("question-answer-required"), &theme));
+            }
         }
 
         let mut actions = h_flex().gap_2().flex_wrap();
@@ -248,7 +259,10 @@ impl Render for QuestionForm {
                 .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
         );
 
-        body.child(actions)
+        body.when_some(self.failure.clone(), |body, message| {
+            body.child(error_ui::error_inline_note("question-error", message, &theme))
+        })
+        .child(actions)
     }
 }
 
@@ -483,7 +497,8 @@ mod tests {
 
         cx.update(|window, cx| {
             let form = app.read(cx).question.as_ref().unwrap().clone();
-            assert!(!window.notifications(cx).is_empty());
+            assert!(window.notifications(cx).is_empty());
+            assert!(window.try_find("question-answer-error").is_some());
             let input = form.read(cx).answer.clone();
             input.update(cx, |state, cx| state.set_value("  SQLite  ", window, cx));
             window.render_frame(cx);
@@ -510,7 +525,9 @@ mod tests {
         cx.update(|window, cx| {
             let form = app.read(cx).question.as_ref().unwrap().clone();
             assert!(!form.read(cx).submitting);
-            assert!(!window.notifications(cx).is_empty());
+            assert!(window.notifications(cx).is_empty());
+            window.render_frame(cx);
+            assert!(window.try_find("question-error").is_some());
             window.render_frame(cx);
             window.click("question-submit", cx);
             window.render_frame(cx);

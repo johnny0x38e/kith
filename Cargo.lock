@@ -4680,6 +4680,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "open",
  "raw-window-handle",
+ "regex",
  "resvg",
  "serde",
  "serde_json",

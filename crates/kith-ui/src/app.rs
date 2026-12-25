@@ -1950,13 +1950,7 @@ impl AppView {
         }
     }
 
-    fn apply_compact_finished(
-        &mut self,
-        session: SessionId,
-        result: Result<kith_client::CompactResult, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_compact_finished(&mut self, session: SessionId, result: Result<kith_client::CompactResult, String>) {
         self.compacting.remove(&session);
         if let Some(previous) = self.compact_restore.remove(&session)
             && let Some(row) = self.sessions.iter_mut().find(|row| row.id == session)
@@ -1980,10 +1974,7 @@ impl AppView {
                 false,
             ),
             Ok(_) => (t("session-compact-empty").to_string(), false),
-            Err(message) => {
-                error_ui::push_error(message.clone(), window, cx);
-                (message, true)
-            }
+            Err(message) => (message, true),
         });
     }
 
@@ -2618,7 +2609,14 @@ impl AppView {
             }
             UiUpdate::McpSaved { project, result } => {
                 if let Err(error) = &result {
-                    error_ui::push_error(error.clone(), window, cx);
+                    if let Some(page) = &mut self.settings
+                        && page.mcp.project == project
+                        && page.mcp.editing.is_some()
+                    {
+                        page.editor_failure = Some(error.clone());
+                    } else {
+                        error_ui::push_error(error.clone(), window, cx);
+                    }
                 }
                 if let Some(page) = &mut self.settings
                     && page.mcp.project == project
@@ -2659,8 +2657,10 @@ impl AppView {
                         && let Some(editor) = &mut page.rule_editor
                     {
                         editor.saving = false;
+                        page.editor_failure = Some(message);
+                    } else {
+                        error_ui::push_error(message, window, cx);
                     }
-                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::LoginLink(request, result) => {
@@ -2826,10 +2826,15 @@ impl AppView {
                 }
                 Err(message) => {
                     if let Some(page) = &mut self.settings {
-                        page.models.pending_open_provider = None;
                         page.models.clear_status();
+                        if page.models.pending_open_provider.take().is_some() {
+                            page.models.creation_error = Some(message);
+                        } else {
+                            error_ui::push_error(message, window, cx);
+                        }
+                    } else {
+                        error_ui::push_error(message, window, cx);
                     }
-                    error_ui::push_error(message, window, cx);
                 }
             },
             UiUpdate::ProviderDeleted(result) => match result {
@@ -2939,34 +2944,34 @@ impl AppView {
                     if result.is_ok() {
                         self.editing_memory = None;
                         self.close_settings_editor(super::settings::dialogs::SettingsEditor::Memory, window, cx);
+                    } else {
+                        page.editor_failure = result.err();
                     }
-                }
-                if let Err(message) = result {
+                } else if let Err(message) = result {
                     error_ui::push_error(message, window, cx);
                 }
             }
             UiUpdate::ProviderTest(result) => {
-                if let Some(page) = &mut self.settings {
-                    page.models.clear_status();
-                }
-                match result {
+                let failure = match result {
                     Ok(result) if result.ok => {
                         error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
+                        None
                     }
-                    Ok(result) => {
-                        let msg = t_args(
-                            "settings-provider-failed",
-                            &[("message", kith_i18n::FluentValue::from(result.message.as_str()))],
-                        );
-                        error_ui::push_error(msg, window, cx);
+                    Ok(result) => Some(result.message),
+                    Err(message) => Some(message),
+                };
+                let mut message = failure.map(|reason| {
+                    t_args("settings-provider-failed", &[("message", kith_i18n::FluentValue::from(reason.as_str()))])
+                });
+                if let Some(page) = &mut self.settings {
+                    let testing = page.models.message.is_some();
+                    page.models.clear_status();
+                    if testing && page.tab == super::settings_config::SettingsTab::Model {
+                        page.models.test_error = message.take();
                     }
-                    Err(message) => {
-                        let msg = t_args(
-                            "settings-provider-failed",
-                            &[("message", kith_i18n::FluentValue::from(message.as_str()))],
-                        );
-                        error_ui::push_error(msg, window, cx);
-                    }
+                }
+                if let Some(message) = message {
+                    error_ui::push_error(message, window, cx);
                 }
             }
             UiUpdate::Config(config) => {
@@ -2990,6 +2995,16 @@ impl AppView {
                     error_ui::push_error(message, window, cx);
                 }
             },
+            UiUpdate::ProxySaveFailed { value, message } => {
+                if let Some(page) = &mut self.settings
+                    && page.tab == super::settings_config::SettingsTab::Network
+                    && page.proxy_url.read(cx).value().trim() == value
+                {
+                    page.errors.report(&page.proxy_url, error_ui::diagnostic(&message), window, cx);
+                } else {
+                    error_ui::push_error(message, window, cx);
+                }
+            }
             UiUpdate::ConfigSaved { result, dismiss } => match result {
                 Ok(config) => {
                     self.apply_config(config, window, cx);
@@ -3140,9 +3155,6 @@ impl AppView {
                 if self.current.as_ref() != Some(&env.session_id) {
                     return;
                 }
-                if let kith_protocol::event::AgentEvent::Error { message } = &env.event {
-                    error_ui::push_titled_error(t("notification-turn-error"), message.clone(), window, cx);
-                }
                 if let kith_protocol::event::AgentEvent::SessionTitleUpdated { title } = &env.event
                     && let Some(row) = self.sessions.iter_mut().find(|row| row.id == env.session_id)
                 {
@@ -3246,7 +3258,7 @@ impl AppView {
                 if matches!(&result, Ok(outcome) if outcome.compacted) {
                     self.session_cache.retain(|cached| cached.id != session);
                 }
-                self.apply_compact_finished(session.clone(), result, window, cx);
+                self.apply_compact_finished(session.clone(), result);
                 if reload {
                     self.snapshot_ready = false;
                     let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id: session, epoch: self.epoch, after: None });
@@ -3285,7 +3297,7 @@ impl AppView {
                             && page.connection.dialog.is_some()
                         {
                             page.connection.busy = false;
-                            error_ui::push_error(error, window, cx);
+                            page.connection.failure = Some(error);
                         }
                     }
                 }
@@ -3321,7 +3333,7 @@ impl AppView {
                                 error_ui::push_success_toast(t("settings-provider-connected"), None, window, cx);
                             }
                             Err(err) => {
-                                error_ui::push_error(err, window, cx);
+                                page.connection.failure = Some(err);
                             }
                         }
                     }
@@ -3337,12 +3349,18 @@ impl AppView {
                             super::connection::ServiceStatus::Connected
                         }
                         Err(err) => {
-                            error_ui::push_titled_error(
-                                format!("{}: {label}", t("server-test-failed")),
-                                err.clone(),
-                                window,
-                                cx,
-                            );
+                            if self
+                                .settings
+                                .as_ref()
+                                .is_none_or(|page| page.tab != super::settings_config::SettingsTab::Connection)
+                            {
+                                error_ui::push_titled_error(
+                                    format!("{}: {label}", t("server-test-failed")),
+                                    err.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
                             super::connection::ServiceStatus::Failed(err)
                         }
                     };

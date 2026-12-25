@@ -61,7 +61,7 @@ pub(crate) struct McpState {
     pub(crate) project: Option<kith_protocol::ids::ProjectId>,
     document: Option<String>,
     load_failed: bool,
-    editing: Option<Option<String>>,
+    pub(crate) editing: Option<Option<String>>,
     name: Entity<InputState>,
     transport: McpTransport,
     original: Value,
@@ -198,7 +198,7 @@ impl AppView {
             let name = page.mcp.name.read(cx).value().trim().to_owned();
             let original = page.mcp.editing.clone().flatten();
             if name.is_empty() || (original.as_deref() != Some(name.as_str()) && servers.contains_key(&name)) {
-                super::super::error_ui::push_error(t("settings-mcp-name-error"), window, cx);
+                page.errors.report(&page.mcp.name, t("settings-mcp-name-error"), window, cx);
                 cx.notify();
                 return false;
             }
@@ -209,7 +209,8 @@ impl AppView {
                 McpTransport::Http | McpTransport::Sse => page.mcp.url.read(cx).value().to_string(),
             };
             if target.trim().is_empty() {
-                super::super::error_ui::push_error(t("settings-mcp-target-error"), window, cx);
+                let field = if page.mcp.transport == McpTransport::Stdio { &page.mcp.command } else { &page.mcp.url };
+                page.errors.report(field, t("settings-mcp-target-error"), window, cx);
                 cx.notify();
                 return false;
             }
@@ -227,7 +228,7 @@ impl AppView {
                     let env = page.mcp.env.read(cx).value().to_string();
                     if env != text_map(fields.get("env")) {
                         let Some(env) = parse_map(&env) else {
-                            super::super::error_ui::push_error(t("settings-mcp-pairs-error"), window, cx);
+                            page.errors.report(&page.mcp.env, t("settings-mcp-pairs-error"), window, cx);
                             cx.notify();
                             return false;
                         };
@@ -249,7 +250,8 @@ impl AppView {
                     ] {
                         if text != text_map(fields.get(key)) {
                             let Some(map) = parse_map(&text) else {
-                                super::super::error_ui::push_error(t("settings-mcp-pairs-error"), window, cx);
+                                let field = if key == "headers" { &page.mcp.headers } else { &page.mcp.static_headers };
+                                page.errors.report(field, t("settings-mcp-pairs-error"), window, cx);
                                 cx.notify();
                                 return false;
                             };
@@ -269,7 +271,11 @@ impl AppView {
         let project = page.mcp.project.clone();
         if self.cmd_tx.unbounded_send(UiCmd::SaveMcp { project, request }).is_err() {
             page.mcp.saving = false;
-            super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
+            if page.mcp.editing.is_some() {
+                page.editor_failure = Some(t("settings-link-closed").to_string());
+            } else {
+                super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
+            }
         }
         cx.notify();
         page.mcp.saving
@@ -311,29 +317,35 @@ impl AppView {
             .w_full()
             .gap(px(tokens::SPACE_2))
             .child(field_label(t("settings-mcp-name"), true, None, &theme))
-            .child(Input::new(&state.name).disabled(state.saving))
+            .child(page.errors.input(&state.name, Input::new(&state.name).disabled(state.saving), &theme))
             .child(settings_row(&theme, t("settings-mcp-transport"), None, transport_picker));
         if state.transport == McpTransport::Stdio {
             editor = editor
                 .child(field_label(t("settings-mcp-command"), true, None, &theme))
-                .child(Input::new(&state.command).disabled(state.saving))
+                .child(page.errors.input(&state.command, Input::new(&state.command).disabled(state.saving), &theme))
                 .child(field_label(t("settings-mcp-args"), false, Some(t("settings-mcp-args-hint")), &theme))
                 .child(Textarea::new(&state.args).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
                 .child(field_label(t("settings-mcp-env"), false, Some(t("settings-mcp-env-hint")), &theme))
-                .child(Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving));
+                .child(Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .children(page.errors.note(&state.env, &theme));
         } else {
             editor = editor
                 .child(field_label(t("settings-mcp-url"), true, None, &theme))
-                .child(Input::new(&state.url).disabled(state.saving))
+                .child(page.errors.input(&state.url, Input::new(&state.url).disabled(state.saving), &theme))
                 .child(field_label(t("settings-mcp-headers"), false, Some(t("settings-mcp-headers-hint")), &theme))
                 .child(Textarea::new(&state.headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .children(page.errors.note(&state.headers, &theme))
                 .child(field_label(
                     t("settings-mcp-static-headers"),
                     false,
                     Some(t("settings-mcp-static-headers-hint")),
                     &theme,
                 ))
-                .child(Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving));
+                .child(Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .children(page.errors.note(&state.static_headers, &theme));
+        }
+        if let Some(error) = &page.editor_failure {
+            editor = editor.child(crate::error_ui::error_inline_note("mcp-save-error", error.clone().into(), &theme));
         }
         let actions =
             dialog_actions().child(cancel_button("mcp-cancel", t("settings-mcp-cancel"), state.saving)).child(

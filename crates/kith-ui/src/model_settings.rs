@@ -64,7 +64,9 @@ pub(super) struct ModelEditorState {
 pub(super) struct ModelSettingsState {
     pub(super) view: ModelView,
     pub(super) message: Option<String>,
+    pub(super) test_error: Option<SharedString>,
     pub(super) pending_open_provider: Option<String>,
+    pub(super) creation_error: Option<String>,
     pub(super) api_key: Entity<InputState>,
     edit_base_url: Entity<InputState>,
     edit_kind: String,
@@ -87,7 +89,9 @@ impl ModelSettingsState {
         Self {
             view: ModelView::Overview,
             message: None,
+            test_error: None,
             pending_open_provider: None,
+            creation_error: None,
             api_key: cx
                 .new(|cx| InputState::new(window, cx).masked(true).placeholder(t("settings-api-key-placeholder"))),
             edit_base_url: cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com/v1")),
@@ -109,10 +113,12 @@ impl ModelSettingsState {
 
     pub(super) fn set_status(&mut self, text: String) {
         self.message = Some(text);
+        self.test_error = None;
     }
 
     pub(super) fn clear_status(&mut self) {
         self.message = None;
+        self.test_error = None;
     }
 
     pub(super) fn open_provider_detail(
@@ -512,6 +518,7 @@ impl AppView {
     fn open_add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         page.models.reset_new_provider(window, cx);
+        page.models.creation_error = None;
         let focus = page.models.new_id.focus_handle(cx);
         self.open_settings_editor(
             SettingsEditor::Provider,
@@ -559,14 +566,14 @@ impl AppView {
                 &theme,
                 t("settings-provider-id"),
                 Some(t("settings-provider-id-hint")),
-                Input::new(&state.new_id).disabled(saving),
+                page.errors.input(&state.new_id, Input::new(&state.new_id).disabled(saving), &theme),
             ))
             .child(settings_row(&theme, t("settings-provider-kind"), None, kind))
             .child(settings_dialog_field(
                 &theme,
                 t("settings-provider-base-url"),
                 Some(t("settings-provider-base-url-hint")),
-                Input::new(&state.new_base_url).disabled(saving),
+                page.errors.input(&state.new_base_url, Input::new(&state.new_base_url).disabled(saving), &theme),
             ))
             .child(settings_row(
                 &theme,
@@ -588,6 +595,9 @@ impl AppView {
                     None,
                     Input::new(&state.new_api_key).mask_toggle().disabled(saving),
                 ))
+            })
+            .when_some(state.creation_error.clone(), |form, error| {
+                form.child(super::error_ui::error_card("create-provider-error", None, error.into(), &theme, None))
             });
         let actions =
             dialog_actions().child(cancel_button("cancel-add-provider", t("session-checkpoint-cancel"), saving)).child(
@@ -601,7 +611,7 @@ impl AppView {
     }
 
     fn create_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings else { return };
+        let Some(page) = &mut self.settings else { return };
         if page.models.pending_open_provider.is_some() {
             return;
         }
@@ -611,19 +621,22 @@ impl AppView {
         let require_key = page.models.new_require_key;
         let api_key = page.models.new_api_key.read(cx).value().trim().to_owned();
 
-        if !is_valid_provider_id(&id) {
-            super::error_ui::push_error(t("settings-provider-invalid-id"), window, cx);
-            cx.notify();
-            return;
+        page.models.creation_error = None;
+        let id_error = if !is_valid_provider_id(&id) {
+            Some("settings-provider-invalid-id")
+        } else if self.providers.providers.iter().any(|p| p.id == id) {
+            Some("settings-provider-exists")
+        } else {
+            None
+        };
+        if base_url.is_empty() {
+            page.errors.report(&page.models.new_base_url, t("settings-provider-url-required"), window, cx);
         }
-        if self.providers.providers.iter().any(|p| p.id == id) {
-            super::error_ui::push_error(t("settings-provider-exists"), window, cx);
-            cx.notify();
+        if let Some(key) = id_error {
+            page.errors.report(&page.models.new_id, t(key), window, cx);
             return;
         }
         if base_url.is_empty() {
-            super::error_ui::push_error(t("settings-provider-url-required"), window, cx);
-            cx.notify();
             return;
         }
         let request = SaveProviderRequest {
@@ -636,7 +649,7 @@ impl AppView {
             ..Default::default()
         };
         if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err() {
-            super::error_ui::push_error(t("settings-link-closed"), window, cx);
+            page.models.creation_error = Some(t("settings-link-closed").to_string());
         } else if let Some(page) = &mut self.settings {
             page.models.pending_open_provider = Some(id);
             page.models.clear_status();
@@ -708,6 +721,7 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(page) = &self.settings else { return div().into_any_element() };
         let mut rows = Vec::new();
         let pid = option.id.clone();
 
@@ -817,7 +831,10 @@ impl AppView {
                         theme,
                         t("settings-provider-base-url"),
                         None,
-                        Input::new(&state.edit_base_url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+                        div()
+                            .w(px(tokens::SETTINGS_CONTROL_WIDTH))
+                            .child(page.errors.input(&state.edit_base_url, Input::new(&state.edit_base_url), theme))
+                            .into_any_element(),
                     ));
                     rows.push(settings_row(
                         theme,
@@ -854,9 +871,9 @@ impl AppView {
 
                 let show_key = if option.editable { state.edit_require_key } else { option.require_api_key };
                 if show_key {
-                    let key_input = Input::new(&state.api_key)
-                        .mask_toggle()
+                    let key_input = div()
                         .w(px(tokens::SETTINGS_CONTROL_WIDTH))
+                        .child(page.errors.input(&state.api_key, Input::new(&state.api_key).mask_toggle(), theme))
                         .into_any_element();
                     let label = h_flex().items_center().gap(px(tokens::SPACE_2)).child(t("settings-api-key")).child(
                         settings_status_dot(
@@ -961,6 +978,9 @@ impl AppView {
             }
         }
 
+        if let Some(message) = &state.test_error {
+            rows.push(super::error_ui::error_inline_note("provider-test-error", message.clone(), theme));
+        }
         if let Some(msg) = state.message.as_ref() {
             rows.push(
                 div()
@@ -1007,7 +1027,9 @@ impl AppView {
                 let Some(option) = self.providers.providers.iter().find(|p| p.id == provider_id) else { return };
                 let needs_key = req.require_api_key.unwrap_or(option.require_api_key);
                 if !option.editable && needs_key && !option.has_key && req.api_key.is_none() {
-                    super::error_ui::push_error(t("settings-provider-key-required"), window, cx);
+                    if let Some(page) = &mut self.settings {
+                        page.errors.report(&page.models.api_key, t("settings-provider-key-required"), window, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -1016,7 +1038,13 @@ impl AppView {
                 }
             }
             Err(err) => {
-                super::error_ui::push_error(err, window, cx);
+                if let Some(page) = &mut self.settings
+                    && err == t("settings-provider-url-required").as_ref()
+                {
+                    page.errors.report(&page.models.edit_base_url, err.into(), window, cx);
+                } else {
+                    super::error_ui::push_error(err, window, cx);
+                }
             }
         }
         cx.notify();
@@ -1036,7 +1064,13 @@ impl AppView {
                 }
             }
             Err(err) => {
-                super::error_ui::push_error(err, window, cx);
+                if let Some(page) = &mut self.settings
+                    && err == t("settings-provider-url-required").as_ref()
+                {
+                    page.errors.report(&page.models.edit_base_url, err.into(), window, cx);
+                } else {
+                    super::error_ui::push_error(err, window, cx);
+                }
             }
         }
         cx.notify();
@@ -1277,11 +1311,11 @@ impl AppView {
             move |this, cx| {
                 let Some(page) = &this.settings else { return div().into_any_element() };
                 let provider = provider.clone();
-                let body = v_flex()
-                    .id("add-model-dialog")
-                    .test_support()
-                    .w_full()
-                    .child(Input::new(&page.models.new_model_id).aria_label(t("settings-model-add-placeholder")));
+                let body = v_flex().id("add-model-dialog").test_support().w_full().child(page.errors.input(
+                    &page.models.new_model_id,
+                    Input::new(&page.models.new_model_id).aria_label(t("settings-model-add-placeholder")),
+                    cx.theme(),
+                ));
                 let actions = dialog_actions()
                     .child(cancel_button("cancel-add-model", t("session-checkpoint-cancel"), false))
                     .child(
@@ -1289,10 +1323,15 @@ impl AppView {
                             .primary()
                             .label(t("settings-model-add-confirm"))
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                let Some(page) = &view.settings else { return };
+                                let Some(page) = &mut view.settings else { return };
                                 let model_id = page.models.new_model_id.read(cx).value().trim().to_owned();
                                 if !is_valid_model_id(&model_id) {
-                                    super::error_ui::push_error(t("settings-provider-invalid-model"), window, cx);
+                                    page.errors.report(
+                                        &page.models.new_model_id,
+                                        t("settings-provider-invalid-model"),
+                                        window,
+                                        cx,
+                                    );
                                     return;
                                 }
                                 let request = SaveProviderRequest {
@@ -1426,6 +1465,7 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(page) = &self.settings else { return div().into_any_element() };
         let detected = &item.detected_capabilities;
         let mut limits = v_flex().w_full().gap(px(tokens::SPACE_3)).child(
             h_flex()
@@ -1437,7 +1477,7 @@ impl AppView {
                         .min_w_0()
                         .gap(px(tokens::SPACE_1))
                         .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-context")))
-                        .child(Input::new(&editor.context_window)),
+                        .child(page.errors.input(&editor.context_window, Input::new(&editor.context_window), theme)),
                 )
                 .child(
                     v_flex()
@@ -1445,7 +1485,7 @@ impl AppView {
                         .min_w_0()
                         .gap(px(tokens::SPACE_1))
                         .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-output")))
-                        .child(Input::new(&editor.max_output)),
+                        .child(page.errors.input(&editor.max_output, Input::new(&editor.max_output), theme)),
                 ),
         );
 
@@ -1783,11 +1823,15 @@ impl AppView {
                 value.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some)
             }
         };
-        let (Some(context_window), Some(max_output)) =
-            (parse_opt_u32(&ed.context_window), parse_opt_u32(&ed.max_output))
-        else {
-            super::error_ui::push_error(t("model-invalid-limit"), window, cx);
-            cx.notify();
+        let context = parse_opt_u32(&ed.context_window);
+        let output = parse_opt_u32(&ed.max_output);
+        let (Some(context_window), Some(max_output)) = (context, output) else {
+            if output.is_none() {
+                page.errors.report(&ed.max_output, t("model-invalid-limit"), window, cx);
+            }
+            if context.is_none() {
+                page.errors.report(&ed.context_window, t("model-invalid-limit"), window, cx);
+            }
             return;
         };
         let provider = ed.provider.clone();

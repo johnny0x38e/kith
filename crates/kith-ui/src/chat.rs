@@ -98,7 +98,17 @@ impl AppView {
             return None;
         }
         let content = if self.link_is_error() {
-            super::error_ui::error_card("link-notice", None, self.link.clone().into(), cx.theme(), None)
+            let manage = self.can_manage_services().then(|| {
+                Button::new("link-manage")
+                    .ghost()
+                    .small()
+                    .label(t("server-manage"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings_at(super::settings_config::SettingsTab::Connection, None, window, cx);
+                    }))
+                    .into_any_element()
+            });
+            super::error_ui::error_card("link-notice", None, self.link.clone().into(), cx.theme(), manage)
         } else {
             div().text_ui_small().text_color(cx.theme().kit().text_muted).child(self.link.clone()).into_any_element()
         };
@@ -392,6 +402,7 @@ impl AppView {
         if let Some(output) = &line.output {
             let shown =
                 if line.name == "shell" { super::transcript::shell_output_body(output) } else { output.clone() };
+            let shown = if line.error() { super::error_ui::diagnostic(&shown).to_string() } else { shown };
             if !shown.trim().is_empty() {
                 let output_scroll = self.card_scrolls.entry(format!("tool-output:{tool_ix}")).or_default().clone();
                 let copy_output = line.error().then(|| {
@@ -416,7 +427,7 @@ impl AppView {
                             .text_code(&theme)
                             .text_color(tool_outcome_color(line, &theme, theme.kit().text_muted))
                             .whitespace_normal()
-                            .child(shown),
+                            .child(super::error_ui::selectable("tool-text", shown)),
                     ),
                 );
             }
@@ -479,7 +490,7 @@ impl AppView {
             let color = if line.error() { theme.danger } else { theme.kit().text_muted };
             let copy_btn =
                 (line.error() && line.output.as_deref().is_some_and(|out| !out.trim().is_empty())).then(|| {
-                    let copy_text = line.output.clone().unwrap_or_default();
+                    let copy_text = super::error_ui::diagnostic(line.output.as_deref().unwrap_or_default());
                     crate::tooltip::clipboard_caption_tooltip(
                         Clipboard::new(("file-card-error-copy", tool_ix)).xsmall().value(copy_text),
                         ("file-card-error-copy-tip", tool_ix),
@@ -508,7 +519,14 @@ impl AppView {
                         .text_code(&theme)
                         .text_color(color)
                         .whitespace_normal()
-                        .child(output.clone()),
+                        .child(super::error_ui::selectable(
+                            "file-output",
+                            if line.error() {
+                                super::error_ui::diagnostic(output)
+                            } else {
+                                SharedString::from(output.clone())
+                            },
+                        )),
                 );
             }
         } else if line.output.is_none() {
@@ -1753,7 +1771,22 @@ impl AppView {
                 let danger =
                     error && self.transcript.stop_reason != Some(kith_protocol::event::StopReason::Interrupted);
                 if danger {
-                    super::error_ui::error_card("conversation-notice", None, notice, &theme, None)
+                    let title = if self.compact_notice.is_some() {
+                        t("error-compact-failed")
+                    } else {
+                        t("notification-turn-error")
+                    };
+                    let action = (super::error_ui::request_hint(&notice) == Some("error-auth-hint")).then(|| {
+                        Button::new("error-model-settings")
+                            .ghost()
+                            .small()
+                            .label(t("error-open-models"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings_at(super::settings_config::SettingsTab::Model, None, window, cx);
+                            }))
+                            .into_any_element()
+                    });
+                    super::error_ui::error_card("conversation-notice", Some(title), notice, &theme, action)
                 } else {
                     div()
                         .id("conversation-notice")

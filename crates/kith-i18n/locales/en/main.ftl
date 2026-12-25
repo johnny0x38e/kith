@@ -117,6 +117,14 @@ error-plugin-unavailable = The plugin is unavailable.
 error-plugin-error = The plugin failed.
 error-internal = Internal server error.
 error-copy = Copy error
+error-show-details = Show details
+error-hide-details = Hide details
+error-compact-failed = Could not compact the conversation
+error-auth-hint = Check your API key in model settings.
+error-limit-hint = The provider is limiting requests. Try again later.
+error-context-hint = Compact the conversation or start a new one.
+error-timeout-hint = Check the connection and try again.
+error-open-models = Model settings
 
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
 link-connecting = Connecting…

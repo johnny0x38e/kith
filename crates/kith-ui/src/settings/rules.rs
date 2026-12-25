@@ -16,6 +16,7 @@ pub(crate) struct RuleEditor {
     scope_id: Option<String>,
     effect: Effect,
     rows: Vec<RuleRow>,
+    failure: Option<SharedString>,
     pub(crate) saving: bool,
 }
 
@@ -54,6 +55,7 @@ impl AppView {
             scope_id: rule.and_then(|r| r.scope_id.clone()),
             effect: rule.map_or(Effect::Deny, |r| r.effect),
             rows: vec![row],
+            failure: None,
             saving: false,
         });
         self.open_settings_editor(
@@ -109,7 +111,7 @@ impl AppView {
         }
     }
 
-    fn save_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_rule(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         let Some(editor) = &mut page.rule_editor else { return };
         if editor.saving {
@@ -149,12 +151,13 @@ impl AppView {
             })
         });
         if invalid {
-            super::super::error_ui::push_error(t("settings-rule-invalid"), window, cx);
+            editor.failure = Some(t("settings-rule-invalid"));
         } else if duplicate {
-            super::super::error_ui::push_error(t("settings-rule-duplicate"), window, cx);
+            editor.failure = Some(t("settings-rule-duplicate"));
         } else if self.cmd_tx.unbounded_send(UiCmd::SaveRules(editor.id.clone(), inputs)).is_err() {
-            super::super::error_ui::push_error(t("settings-link-closed"), window, cx);
+            editor.failure = Some(t("settings-link-closed"));
         } else {
+            editor.failure = None;
             editor.saving = true;
         }
         cx.notify();
@@ -220,7 +223,14 @@ impl AppView {
                     settings_choice_button("rule-effect", t(effect_key(editor.effect)), effects, kit)
                 },
             ))
-            .child(rows);
+            .child(rows)
+            .when_some(editor.failure.clone(), |form, message| {
+                form.child(crate::error_ui::field_message("rule-validation", message, theme))
+            });
+        let body = body
+            .when_some(self.settings.as_ref().and_then(|page| page.editor_failure.clone()), |form, error| {
+                form.child(crate::error_ui::error_inline_note("rule-save-error", error.into(), theme))
+            });
         let actions = dialog_actions()
             .justify_between()
             .child(
@@ -240,7 +250,7 @@ impl AppView {
                             .disabled(editor.saving)
                             .primary()
                             .label(t("settings-rule-save"))
-                            .on_click(cx.listener(|this, _, window, cx| this.save_rule(window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.save_rule(cx))),
                     ),
             );
         dialog_form(body, actions)
@@ -369,7 +379,7 @@ mod tests {
                 assert_eq!(editor.rows.len(), 1);
                 editor.rows[0].action.update(cx, |s, cx| s.set_value("shell.exec", window, cx));
                 editor.rows[0].resource.update(cx, |s, cx| s.set_value("git push*", window, cx));
-                view.save_rule(window, cx);
+                view.save_rule(cx);
             });
             let (id, inputs) = std::iter::from_fn(|| commands.try_recv().ok())
                 .find_map(|cmd| match cmd {
@@ -410,7 +420,7 @@ mod tests {
                 assert_eq!(editor.id.as_ref(), Some(&rule.id));
                 assert_eq!(editor.rows[0].resource.read(cx).value().as_ref(), "git push*");
                 view.change_rule(cx, |editor| editor.effect = Effect::Ask);
-                view.save_rule(window, cx);
+                view.save_rule(cx);
             });
             assert!(matches!(
                 commands.try_recv(),
@@ -490,7 +500,7 @@ mod tests {
                 editor.rows[2].action.update(cx, |s, cx| s.set_value("net.fetch", window, cx));
                 editor.rows[2].resource.update(cx, |s, cx| s.set_value("example.com", window, cx));
                 view.remove_rule_row(2, cx);
-                view.save_rule(window, cx);
+                view.save_rule(cx);
             });
             let (id, inputs) = std::iter::from_fn(|| commands.try_recv().ok())
                 .find_map(|cmd| match cmd {
