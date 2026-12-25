@@ -236,7 +236,10 @@ impl Render for QuestionForm {
         }
 
         if free_text {
-            body = body.child(Textarea::new(&self.answer).rounded(px(tokens::CARD_RADIUS)));
+            body = body.child(crate::focus::blur_on_outside_press(
+                &self.answer,
+                Textarea::new(&self.answer).rounded(px(tokens::CARD_RADIUS)),
+            ));
             if self.required {
                 body = body.child(error_ui::field_message("question-answer", t("question-answer-required"), &theme));
             }

@@ -7,19 +7,24 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 280 个，done 226，doing 0，todo 34，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 285 个，done 226，doing 5，todo 34，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
 - K-260–K-273 与 `kithd` 本地时间日志已提交；Johnny 确认 CI 通过、macOS / Windows / Linux 原生编译通过，安装和各平台使用没有问题。K-148 随 K-260 与 K-264 完成而关闭。
-- 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.13`，alpha.9–alpha.12 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
+- 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.14`，alpha.9–alpha.13 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 近期执行队列按 K-181 → K-180 推进。
+1. K-276–K-279 待本机验证，K-275 待在 GNOME 和 Windows 上对比图标大小，随后按 K-181 → K-180 推进。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-25
+
+- K-279 将工作区空白点击处理扩展到其他输入框。K-276 恢复原底栏高度和分隔线位置，K-278 将用户与模型之间的间距加到 40px。由 Johnny 在本机验证。
+- K-276–K-278 合并「变更」和「文件」面板的搜索与筛选，恢复桌面布局中的权限模式按钮，按说话人切换调整对话间距。补充底栏布局、权限入口和间距测试，由 Johnny 在本机运行。
+
+- K-275 调整 Linux 启动器、X11 窗口与 Windows 应用图标的透明留白，保留 macOS 和 Web 原有尺寸。由 Johnny 运行检查并在目标平台确认显示效果。
 
 - K-274（`7dd05a4`）统一设置表单、服务连接和对话中的错误提示，支持选中部分文字或复制完整诊断。Johnny 确认 `just ci` 通过。
 

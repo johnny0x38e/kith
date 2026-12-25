@@ -324,16 +324,25 @@ impl AppView {
                 .child(field_label(t("settings-mcp-command"), true, None, &theme))
                 .child(page.errors.input(&state.command, Input::new(&state.command).disabled(state.saving), &theme))
                 .child(field_label(t("settings-mcp-args"), false, Some(t("settings-mcp-args-hint")), &theme))
-                .child(Textarea::new(&state.args).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .child(crate::focus::blur_on_outside_press(
+                    &state.args,
+                    Textarea::new(&state.args).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving),
+                ))
                 .child(field_label(t("settings-mcp-env"), false, Some(t("settings-mcp-env-hint")), &theme))
-                .child(Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .child(crate::focus::blur_on_outside_press(
+                    &state.env,
+                    Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving),
+                ))
                 .children(page.errors.note(&state.env, &theme));
         } else {
             editor = editor
                 .child(field_label(t("settings-mcp-url"), true, None, &theme))
                 .child(page.errors.input(&state.url, Input::new(&state.url).disabled(state.saving), &theme))
                 .child(field_label(t("settings-mcp-headers"), false, Some(t("settings-mcp-headers-hint")), &theme))
-                .child(Textarea::new(&state.headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .child(crate::focus::blur_on_outside_press(
+                    &state.headers,
+                    Textarea::new(&state.headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving),
+                ))
                 .children(page.errors.note(&state.headers, &theme))
                 .child(field_label(
                     t("settings-mcp-static-headers"),
@@ -341,7 +350,10 @@ impl AppView {
                     Some(t("settings-mcp-static-headers-hint")),
                     &theme,
                 ))
-                .child(Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving))
+                .child(crate::focus::blur_on_outside_press(
+                    &state.static_headers,
+                    Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)).disabled(state.saving),
+                ))
                 .children(page.errors.note(&state.static_headers, &theme));
         }
         if let Some(error) = &page.editor_failure {
@@ -754,6 +766,60 @@ mod tests {
                 view.apply_update(0, UiUpdate::McpSaved { project: None, result: Ok(request.document) }, window, cx);
             });
             assert_eq!(server["headers"]["Authorization"], "MCP_TOKEN");
+        });
+    }
+
+    #[gpui::test]
+    fn mcp_dialog_heading_blurs_args_textarea_and_keeps_dialog_open(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use gpui_kit::Focusable as _;
+        use gpui_kit::component::WindowExt as _;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.open_settings_at(SettingsTab::Mcp, None, window, cx);
+                view.apply_update(
+                    0,
+                    UiUpdate::McpDocument {
+                        project: None,
+                        result: Ok(r#"{"mcpServers":{"stdio":{"command":"npx","args":["-y","server"]}}}"#.into()),
+                    },
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            window.click(("mcp-edit", 0usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let args = app.read(cx).settings.as_ref().unwrap().mcp.args.clone();
+            args.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+            assert!(args.focus_handle(cx).is_focused(window));
+            window.click("dialog-heading", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let args = app.read(cx).settings.as_ref().unwrap().mcp.args.clone();
+            assert!(!args.focus_handle(cx).is_focused(window));
+            let focused = window.focused(cx);
+            assert!(focused.is_some() && focused == gpui_kit::base::active_focus_trap(window, cx));
+            assert!(window.has_active_dialog(cx));
         });
     }
 

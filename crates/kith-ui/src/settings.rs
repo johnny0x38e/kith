@@ -355,7 +355,10 @@ impl AppView {
                     &theme,
                     t("settings-web-fetch-domains"),
                     Some(t("settings-web-fetch-domains-hint")),
-                    Textarea::new(&page.web_fetch_domains).rounded(px(tokens::CONTROL_RADIUS)),
+                    crate::focus::blur_on_outside_press(
+                        &page.web_fetch_domains,
+                        Textarea::new(&page.web_fetch_domains).rounded(px(tokens::CONTROL_RADIUS)),
+                    ),
                 );
                 let mut actions = super::session_actions::dialog_actions();
                 if !this.config.web_fetch.allowed_domains.is_empty() {
@@ -1194,7 +1197,7 @@ impl AppView {
                     .gap(px(tokens::SPACE_2))
                     .child(div().flex_1().min_w_0().child(page.errors.input(
                         &page.proxy_url,
-                        Input::new(&page.proxy_url),
+                        Input::new(&page.proxy_url).id("settings-proxy-input"),
                         theme,
                     )))
                     .child(
@@ -1757,12 +1760,13 @@ impl AppView {
                     .id("memory-editor-dialog")
                     .test_support()
                     .w_full()
-                    .child(
+                    .child(crate::focus::blur_on_outside_press(
+                        &this.memory_edit,
                         Textarea::new(&this.memory_edit)
                             .rounded(px(tokens::CARD_RADIUS))
                             .max_h(px(220.))
                             .disabled(saving),
-                    )
+                    ))
                     .when_some(this.settings.as_ref(), |body, page| {
                         body.children(page.errors.note(&this.memory_edit, cx.theme())).when_some(
                             page.editor_failure.clone(),
@@ -2427,7 +2431,12 @@ impl AppView {
             .max_w(px(tokens::SETTINGS_CARD_WIDTH))
             .gap(px(tokens::SPACE_2))
             .items_center()
-            .child(div().flex_1().min_w_0().child(Input::new(&page.archive_search)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(crate::focus::blur_on_outside_press(&page.archive_search, Input::new(&page.archive_search))),
+            )
             .child(dropdown_trigger("archive-project-filter", filter_label, kit).dropdown_menu_with_anchor(
                 Anchor::TopRight,
                 {
@@ -4231,6 +4240,17 @@ mod tests {
             app.update(cx, |view, cx| view.apply_update(0, UiUpdate::Config(loaded.clone()), window, cx));
             assert_eq!(app.read(cx).settings.as_ref().unwrap().proxy_url.read(cx).value().as_ref(), "http://service:8080");
 
+            window.render_frame(cx);
+            let proxy = app.read(cx).settings.as_ref().unwrap().proxy_url.clone();
+            window.click("settings-proxy-input", cx);
+            window.render_frame(cx);
+            assert!(proxy.focus_handle(cx).is_focused(window));
+            window.click_at("settings-content", point(px(4.), px(4.)), cx);
+            window.render_frame(cx);
+            assert!(!proxy.focus_handle(cx).is_focused(window));
+            assert!(app.read(cx).settings_focus.is_focused(window));
+            assert_eq!(proxy.read(cx).value().as_ref(), "http://service:8080");
+
             // A failed save leaves the last accepted configuration available to other settings.
             app.update(cx, |view, cx| {
                 let field = view.settings.as_ref().unwrap().proxy_url.clone();
@@ -4581,6 +4601,12 @@ mod tests {
             window.click("service-add", cx);
             window.render_frame(cx);
             assert!(window.try_find("service-dialog").is_some());
+            let name = app.read(cx).settings.as_ref().unwrap().connection.name.clone();
+            assert!(name.focus_handle(cx).is_focused(window));
+            window.click("dialog-heading", cx);
+            window.render_frame(cx);
+            assert!(!name.focus_handle(cx).is_focused(window));
+            assert!(window.has_active_dialog(cx));
             let toast_count = window.notifications(cx).len();
             window.click("save-server", cx);
             window.render_frame(cx);

@@ -3396,17 +3396,7 @@ impl Render for AppView {
             .rounded_br(radii.bottom_right)
             .bg(root_bg)
             .text_sm()
-            .text_color(theme.foreground)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if this.composer.focus_handle(cx).is_focused(window) {
-                        window.blur(cx);
-                        this.focus_active_prompt(window, cx);
-                        cx.notify();
-                    }
-                }),
-            );
+            .text_color(theme.foreground);
         if let Some(wallpaper) = self.wallpaper_image.clone() {
             let scrim_opacity = f32::from(self.ui_prefs.background_overlay_opacity) / 100.;
             root = root.child(

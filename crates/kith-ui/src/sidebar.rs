@@ -1487,7 +1487,7 @@ impl AppView {
             let submit_view = submit_view.clone();
             titled_dialog(dialog, t("session-rename"), cx)
                 .gap(px(tokens::DIALOG_SECTION_GAP))
-                .child(Input::new(&input))
+                .child(crate::focus::blur_on_outside_press(&input, Input::new(&input)))
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -3319,6 +3319,65 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(SharedString::from(format!("time-bucket-{service_key}-today"))).is_none());
             assert!(window.try_find(SharedString::from(format!("session-time-{service_key}-s-7"))).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn rename_dialog_heading_blurs_input_and_keeps_escape_close(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let session = SessionSummary {
+            id: SessionId::new("s-rename"),
+            project_id: None,
+            title: Some("Original".into()),
+            title_generating: false,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            pending_attention: false,
+            last_event_seq: 0,
+            created_at: 1,
+            updated_at: 1,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.rename_session_dialog(session, window, cx));
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            assert!(window.has_focused_input(cx));
+            window.click("dialog-heading", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_focused_input(cx));
+            let focused = window.focused(cx);
+            assert!(focused.is_some() && focused == gpui_kit::base::active_focus_trap(window, cx));
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
         });
     }
 }

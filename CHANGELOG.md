@@ -13,6 +13,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Combine search and filters in the Changes and Files panels. Restore the permission selector next to the attachment button and increase spacing between user messages and replies.
+- Unify outside-click blur across workspace, side panels, inline editors, settings, dialogs, and readonly code previews so pressing outside any text control blurs it and dismisses the virtual keyboard without clearing input or breaking enclosing keyboard scopes.
+- Add transparent margins to the Linux launcher and X11 window icons and to all Windows application icon sizes.
 - Show validation feedback beside fields and keep conversation failures in the chat. Select part of an error or copy the full diagnostic without expanding it.
 
 - Refine the Fork and File Checkpoints dialogs with scrollable bounded lists, hover rows, timestamps/file counts, and compact 30×30 ghost icon buttons (`GitFork`, `RotateCcw`), keeping explicit text buttons for rewind confirmation.
@@ -153,6 +156,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 将「变更」和「文件」的筛选按钮移到搜索框右侧，恢复输入框下方的权限模式菜单，加大用户消息和模型回复之间的间距。
+- 统一工作区、侧栏与面板、行内编辑器、设置页、弹窗和只读代码预览的失焦行为：点击输入框外部时失焦并收起软键盘，保留已输入内容和外层键盘导航。
+- 为 Linux 启动器、X11 窗口和 Windows 各尺寸应用图标增加透明留白，让图标与相邻应用的视觉大小更接近。
 - 表单校验提示显示在输入框下方，会话失败时只在对话中提示。可以选中部分错误文字复制，也可以在详情折叠时复制整条错误。
 
 - 优化历史分叉与文件检查点弹窗：列表改为限高可滚动视口并补充悬停底色、序号/文件数与本地时间，行操作改用 30×30 幽灵图标按钮（`GitFork`、`RotateCcw`），回退预览与确认步骤仍保留文字按钮。

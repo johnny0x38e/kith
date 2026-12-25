@@ -7,8 +7,9 @@ fn render_icon(name: &str, size: u32) -> Result<resvg::tiny_skia::Pixmap, Box<dy
     let svg = std::fs::read(path)?;
     let tree = usvg::Tree::from_data(&svg, &usvg::Options::default())?;
     let mut canvas = tiny_skia::Pixmap::new(size, size).ok_or("invalid icon size")?;
-    let scale = size as f32 / tree.size().width();
-    let transform = tiny_skia::Transform::from_scale(scale, scale);
+    let inset = size as f32 / 16.0;
+    let scale = (size as f32 - 2.0 * inset) / tree.size().width();
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(inset, inset);
     resvg::render(&tree, transform, &mut canvas.as_mut());
     Ok(canvas)
 }

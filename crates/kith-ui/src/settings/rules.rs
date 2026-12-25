@@ -185,8 +185,14 @@ impl AppView {
                 .min_w_0()
                 .items_center()
                 .gap(px(tokens::SPACE_2))
-                .child(div().flex_1().min_w_0().child(Input::new(&row.action).disabled(editor.saving)))
-                .child(div().flex_1().min_w_0().child(Input::new(&row.resource).disabled(editor.saving)));
+                .child(
+                    crate::focus::attach_outside_blur(div().flex_1().min_w_0(), &row.action)
+                        .child(Input::new(&row.action).disabled(editor.saving)),
+                )
+                .child(
+                    crate::focus::attach_outside_blur(div().flex_1().min_w_0(), &row.resource)
+                        .child(Input::new(&row.resource).disabled(editor.saving)),
+                );
             if multiple {
                 line = line.child(
                     settings_icon_button(("rule-remove-row", index), IconName::Close, t("settings-rule-remove-row"))
@@ -517,6 +523,48 @@ mod tests {
                 inputs.iter().map(|input| (input.action.as_str(), input.resource.as_str())).collect::<Vec<_>>(),
                 vec![("shell.exec", "git push*"), ("fs.write", "*/.env")]
             );
+        });
+    }
+
+    #[gpui::test]
+    fn rule_dialog_heading_blurs_action_input_and_keeps_dialog_open(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+
+        cx.update(gpui_kit::init);
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Permissions, None, window, cx));
+            window.render_frame(cx);
+            window.click("rule-add", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let action = app.read(cx).settings.as_ref().unwrap().rule_editor.as_ref().unwrap().rows[0].action.clone();
+            action.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+            assert!(action.focus_handle(cx).is_focused(window));
+            window.click("dialog-heading", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let action = app.read(cx).settings.as_ref().unwrap().rule_editor.as_ref().unwrap().rows[0].action.clone();
+            assert!(!action.focus_handle(cx).is_focused(window));
+            let focused = window.focused(cx);
+            assert!(focused.is_some() && focused == gpui_kit::base::active_focus_trap(window, cx));
+            assert!(window.has_active_dialog(cx));
         });
     }
 }

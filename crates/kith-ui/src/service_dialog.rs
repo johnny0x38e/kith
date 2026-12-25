@@ -48,12 +48,13 @@ fn service_field(
 ) -> AnyElement {
     let control = v_flex()
         .gap(px(tokens::SPACE_1))
-        .child(
+        .child(crate::focus::blur_on_outside_press(
+            input,
             InputGroup::new(id)
                 .disabled(busy)
                 .invalid(error.is_some())
                 .input(Input::new(input).aria_label(label.clone())),
-        )
+        ))
         .when_some(error, |field, error| field.child(super::error_ui::field_message(id, error.message(), theme)));
     settings_dialog_field(theme, label, Some(hint), control)
 }
@@ -88,7 +89,12 @@ impl Render for ServiceDialog {
             .test_support()
             .w_full()
             .gap(px(tokens::SPACE_3))
-            .child(settings_dialog_field(&theme, t("server-name"), None, Input::new(&form.name).disabled(busy)))
+            .child(settings_dialog_field(
+                &theme,
+                t("server-name"),
+                None,
+                crate::focus::blur_on_outside_press(&form.name, Input::new(&form.name).disabled(busy)),
+            ))
             .child(service_field(
                 "service-url",
                 t("server-url"),

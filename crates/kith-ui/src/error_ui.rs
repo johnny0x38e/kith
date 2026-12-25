@@ -97,12 +97,17 @@ impl FieldErrors {
     }
 
     pub(super) fn input(&self, field: &Entity<InputState>, input: Input, theme: &Theme) -> AnyElement {
-        let Some((message, _)) = self.issues.get(&field.entity_id()) else { return input.into_any_element() };
+        let Some((message, _)) = self.issues.get(&field.entity_id()) else {
+            return crate::focus::blur_on_outside_press(field, input).into_any_element();
+        };
         let id = format!("field-{:?}", field.entity_id());
         v_flex()
             .min_w_0()
             .gap(px(tokens::SPACE_1))
-            .child(InputGroup::new(SharedString::from(id.clone())).invalid(true).input(input))
+            .child(crate::focus::blur_on_outside_press(
+                field,
+                InputGroup::new(SharedString::from(id.clone())).invalid(true).input(input),
+            ))
             .child(field_message(&id, message.clone(), theme))
             .into_any_element()
     }

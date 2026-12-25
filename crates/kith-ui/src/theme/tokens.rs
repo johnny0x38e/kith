@@ -64,8 +64,9 @@ pub const PREVIEW_MIN_WIDTH: f32 = 180.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
 /// Breathing room between the last line of the conversation and the composer.
 pub const CONVERSATION_BOTTOM_PAD: f32 = 60.;
-/// Breathing room between consecutive conversation rows (turns).
+/// Default spacing inside a reply and around non-message rows.
 pub const CONVERSATION_ROW_GAP: f32 = SPACE_4;
+pub const CONVERSATION_SPEAKER_GAP: f32 = 40.;
 /// Subtle top fade shown when conversation content has scrolled above the viewport.
 pub const CONVERSATION_TOP_FADE_HEIGHT: f32 = 18.;
 /// Two-band eased bottom scrim above the composer so scrolling text dissolves cleanly instead of clipping.
@@ -112,8 +113,6 @@ pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
 pub const DRAWER_SUBHEADER_HEIGHT: f32 = 34.;
 pub const DRAWER_FOOTER_HEIGHT: f32 = 54.;
-/// All controls in the drawer footer (dropdown trigger, filter button, search
-/// input) share one height so they align on the same baseline.
 pub const DRAWER_FOOTER_CONTROL_HEIGHT: f32 = SETTINGS_CHOICE_HEIGHT;
 pub const DRAWER_ROOT_LABEL_MAX_WIDTH: f32 = 120.;
 pub const DRAWER_FILE_ROW_HEIGHT: f32 = 26.;

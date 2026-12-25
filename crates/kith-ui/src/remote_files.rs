@@ -149,7 +149,9 @@ impl Render for FolderPickerDialog {
                         }
                     })),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+            .child(
+                crate::focus::attach_outside_blur(div().flex_1().min_w_0(), &self.input).child(Input::new(&self.input)),
+            )
             .child(
                 Button::new("folder-go")
                     .outline()

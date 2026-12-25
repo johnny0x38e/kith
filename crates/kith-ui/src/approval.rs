@@ -5,6 +5,7 @@ use super::settings::action_button;
 use super::shortcuts::{action_label, shortcut_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffMode, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -237,6 +238,7 @@ impl Render for ApprovalForm {
         );
         let mut body = v_flex()
             .id("approval-card")
+            .test_support()
             .w_full()
             .min_w_0()
             .track_focus(&self.focus_handle)
@@ -323,8 +325,12 @@ impl Render for ApprovalForm {
             let button = if primary { button.primary() } else { button };
             button.child(action_label(label, keys))
         };
-        body =
-            body.child(Textarea::new(&self.reason).rounded(px(tokens::CARD_RADIUS))).child(
+        body = body
+            .child(crate::focus::blur_on_outside_press(
+                &self.reason,
+                Textarea::new(&self.reason).rounded(px(tokens::CARD_RADIUS)),
+            ))
+            .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
@@ -597,5 +603,43 @@ mod tests {
             }
             other => panic!("expected Resolve, got {other:?}"),
         }
+    }
+
+    #[gpui::test]
+    fn outside_press_blurs_reason_and_restores_card_shortcuts(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot())))).unwrap();
+        cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let form = app.read(cx).approval.as_ref().unwrap();
+            let reason = form.read(cx).reason.clone();
+            let card_focus = form.read(cx).focus_handle.clone();
+            reason.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+            assert!(reason.focus_handle(cx).is_focused(window));
+            window.click_at("approval-card", gpui::point(gpui::px(4.), gpui::px(4.)), cx);
+            window.render_frame(cx);
+            assert!(!reason.focus_handle(cx).is_focused(window));
+            assert!(card_focus.is_focused(window));
+            window.press("4", cx);
+        });
+        cx.run_until_parked();
+        assert!(matches!(
+            cmd_rx.try_recv().unwrap(),
+            UiCmd::Resolve { id, reply: PermissionReply::Deny { reason: None }, .. }
+                if id == PermissionRequestId::new("r1")
+        ));
     }
 }

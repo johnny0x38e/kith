@@ -187,51 +187,53 @@ impl AppView {
 
         let safe = super::safe_area(window);
         let bottom_inset = if super::keyboard_covers_bottom(window) { px(0.) } else { safe.bottom };
-        v_flex()
-            .id("mobile-composer")
-            .flex_none()
-            .w_full()
-            // The app root blurs the composer on any bubbled mouse down (tap on touch), so keep
-            // taps inside the mobile composer from reaching it, as the desktop composer does.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    // Only presses on the text editor itself focus it. The queued messages, todos
-                    // and subtasks tray and the merged `+` options panel live inside this
-                    // container too; tapping them must not focus the editor or open the keyboard.
-                    let on_editor = this.composer.read(cx).input_bounds().contains(&event.position);
-                    this.composer_press_on_editor = on_editor;
-                    let focus = this.composer.focus_handle(cx);
-                    if on_editor && !focus.is_focused(window) {
-                        // Tapping the editor padding focuses the input as well.
-                        focus.focus(window, cx);
-                    }
-                    if !on_editor && focus.is_focused(window) {
-                        window.blur(cx);
-                        window.dismiss_virtual_keyboard();
-                    }
-                }),
-            )
-            // A touch tap is replayed as mouse down/up inside the browser's pointerup, i.e. still
-            // within the user gesture iOS requires to open the keyboard. gpui-component inputs call
-            // prevent_default on mouse down, which suppresses gpui-pre-web's automatic keyboard
-            // request, and an already focused input produces no focus change, so ask explicitly.
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if this.composer_press_on_editor && this.composer.focus_handle(cx).is_focused(window) {
-                        window.request_virtual_keyboard();
-                    }
-                    this.composer_press_on_editor = false;
-                }),
-            )
-            .pl(px(tokens::SPACE_2) + safe.left)
-            .pr(px(tokens::SPACE_2) + safe.right)
-            .pt(px(tokens::SPACE_1_5))
-            .pb(px(tokens::SPACE_2) + bottom_inset)
-            .children(options_panel)
-            .child(content)
-            .into_any_element()
+        let blur_view = cx.weak_entity();
+        crate::focus::attach_outside_blur_with(v_flex().id("mobile-composer"), &self.composer, move |window, cx| {
+            let _ = blur_view.update(cx, |this, cx| {
+                this.focus_active_prompt(window, cx);
+                cx.notify();
+            });
+        })
+        .flex_none()
+        .w_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                // Only presses on the text editor itself focus it. The queued messages, todos
+                // and subtasks tray and the merged `+` options panel live inside this
+                // container too; tapping them must not focus the editor or open the keyboard.
+                let on_editor = this.composer.read(cx).input_bounds().contains(&event.position);
+                this.composer_press_on_editor = on_editor;
+                let focus = this.composer.focus_handle(cx);
+                if on_editor && !focus.is_focused(window) {
+                    // Tapping the editor padding focuses the input as well.
+                    focus.focus(window, cx);
+                }
+                if !on_editor && focus.is_focused(window) {
+                    window.blur(cx);
+                    window.dismiss_virtual_keyboard();
+                }
+            }),
+        )
+        // A touch tap is replayed as mouse down/up inside the browser's pointerup, i.e. still
+        // within the user gesture iOS requires to open the keyboard. gpui-component inputs call
+        // prevent_default on mouse down, which suppresses gpui-pre-web's automatic keyboard
+        // request, and an already focused input produces no focus change, so ask explicitly.
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                if this.composer_press_on_editor && this.composer.focus_handle(cx).is_focused(window) {
+                    window.request_virtual_keyboard();
+                }
+                this.composer_press_on_editor = false;
+            }),
+        )
+        .pl(px(tokens::SPACE_2) + safe.left)
+        .pr(px(tokens::SPACE_2) + safe.right)
+        .pt(px(tokens::SPACE_1_5))
+        .pb(px(tokens::SPACE_2) + bottom_inset)
+        .children(options_panel)
+        .child(content)
+        .into_any_element()
     }
 }

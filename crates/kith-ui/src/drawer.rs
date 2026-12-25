@@ -6,7 +6,7 @@ use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -206,15 +206,18 @@ fn changes_empty(id: &'static str, icon: impl Into<Icon>, key: &'static str) -> 
     div().id(id).test_support().flex_1().min_h_0().child(empty_state(icon, t(key)))
 }
 
-/// Bottom filter bar of a drawer tab, below the scrollable content. The
-/// optional `right` slot (search box) fills the remaining width; without it
-/// the free space stays empty.
 fn drawer_footer(
     id: &'static str,
+    state: &Entity<InputState>,
+    search: Input,
     filter: impl IntoElement,
-    right: Option<AnyElement>,
     theme: &Theme,
 ) -> ObservedElement<Stateful<Div>> {
+    let suffix = h_flex()
+        .items_center()
+        .gap(px(tokens::SPACE_1))
+        .child(div().w(px(1.)).h(px(16.)).bg(theme.border))
+        .child(filter);
     h_flex()
         .id(id)
         .test_support()
@@ -223,12 +226,24 @@ fn drawer_footer(
         .h(px(tokens::DRAWER_FOOTER_HEIGHT))
         .min_w_0()
         .items_center()
-        .gap(px(tokens::SPACE_2))
         .px(px(tokens::SPACE_3))
         .border_t_1()
         .border_color(theme.border)
-        .child(div().flex_none().min_w_0().child(filter))
-        .children(right)
+        .child(
+            crate::focus::attach_outside_blur(
+                div().flex_1().min_w_0().h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT)),
+                state,
+            )
+            .child(
+                search
+                    .small()
+                    .size_full()
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).size(px(16.)).text_color(theme.kit().text_muted))
+                    .suffix(suffix),
+            ),
+        )
 }
 
 impl AppView {
@@ -238,9 +253,19 @@ impl AppView {
         let last_turn = self.turn_baseline;
         let label = t(if last_turn { "drawer-baseline-last-turn" } else { "drawer-baseline-uncommitted" });
         let view = cx.entity().downgrade();
-        let trigger = super::settings::dropdown_trigger("drawer-baseline-filter", label, &theme.kit())
-            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+        let trigger = Button::new("drawer-baseline-filter")
+            .ghost()
+            .small()
+            .accessibility_label(label.clone())
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1))
+                    .text_caption()
+                    .child(label)
+                    .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL))),
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
                 let uncommitted_view = view.clone();
                 let last_turn_view = view.clone();
                 menu.item(PopupMenuItem::new(t("drawer-baseline-uncommitted")).checked(!last_turn).on_click(
@@ -263,13 +288,10 @@ impl AppView {
                     },
                 ))
             });
-        let search = div()
-            .flex_1()
-            .min_w_0()
-            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
-            .child(Input::new(&self.changes_search).id("changes-search-input").small().size_full())
-            .into_any_element();
-        drawer_footer("drawer-changes-footer", trigger, Some(search), &theme)
+        let search = Input::new(&self.changes_search)
+            .id("changes-search-input")
+            .aria_label(t("drawer-changes-search-placeholder"));
+        drawer_footer("drawer-changes-footer", &self.changes_search, search, trigger, &theme)
     }
 
     /// Files tab bottom filter: icon button opening the visibility menu
@@ -285,30 +307,48 @@ impl AppView {
         let trigger = Button::new("drawer-files-filter")
             .ghost()
             .small()
-            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
-            .icon(IconName::Eye)
+            .icon(Icon::new(gpui_kit::assets::IconName::SlidersHorizontal).size(px(16.)).text_color(if non_default {
+                theme.primary
+            } else {
+                theme.kit().text_muted
+            }))
+            .accessibility_label(t("files-filter"))
             .caption_tooltip(t("files-filter"))
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
                 let hidden_view = view.clone();
                 let ignored_view = view.clone();
-                menu.item(PopupMenuItem::new(t("files-show-hidden")).checked(show_hidden).on_click(move |_, _, cx| {
-                    let _ = hidden_view.update(cx, |this, cx| {
-                        let next = !this.file_tree.show_hidden();
-                        this.file_tree.set_show_hidden(next);
+                let menu = menu
+                    .label(t("files-filter"))
+                    .item(PopupMenuItem::new(t("files-show-hidden")).checked(show_hidden).on_click(move |_, _, cx| {
+                        let _ = hidden_view.update(cx, |this, cx| {
+                            let next = !this.file_tree.show_hidden();
+                            this.file_tree.set_show_hidden(next);
+                            this.refresh_file_search();
+                            cx.notify();
+                        });
+                    }))
+                    .item(PopupMenuItem::new(t("files-show-ignored")).checked(show_ignored).on_click(
+                        move |_, _, cx| {
+                            let _ = ignored_view.update(cx, |this, cx| {
+                                let next = !this.file_tree.include_ignored();
+                                this.file_tree.set_include_ignored(next);
+                                this.refresh_file_search();
+                                cx.notify();
+                            });
+                        },
+                    ));
+                if !non_default {
+                    return menu;
+                }
+                let reset = view.clone();
+                menu.separator().item(PopupMenuItem::new(t("files-reset-filter")).on_click(move |_, _, cx| {
+                    let _ = reset.update(cx, |this, cx| {
+                        this.file_tree.set_show_hidden(false);
+                        this.file_tree.set_include_ignored(true);
                         this.refresh_file_search();
                         cx.notify();
                     });
                 }))
-                .item(PopupMenuItem::new(t("files-show-ignored")).checked(show_ignored).on_click(
-                    move |_, _, cx| {
-                        let _ = ignored_view.update(cx, |this, cx| {
-                            let next = !this.file_tree.include_ignored();
-                            this.file_tree.set_include_ignored(next);
-                            this.refresh_file_search();
-                            cx.notify();
-                        });
-                    },
-                ))
             });
         let trigger = if non_default {
             div()
@@ -319,13 +359,8 @@ impl AppView {
         } else {
             trigger.into_any_element()
         };
-        let search = div()
-            .flex_1()
-            .min_w_0()
-            .h(px(tokens::DRAWER_FOOTER_CONTROL_HEIGHT))
-            .child(Input::new(&self.file_search).id("files-search-input").small().size_full())
-            .into_any_element();
-        drawer_footer("drawer-files-footer", trigger, Some(search), &theme)
+        let search = Input::new(&self.file_search).id("files-search-input").aria_label(t("files-search-placeholder"));
+        drawer_footer("drawer-files-footer", &self.file_search, search, trigger, &theme)
     }
 
     /// Flat server search results for the Files tab. Rows mirror the file
@@ -2212,11 +2247,11 @@ mod tests {
             assert!(changes_footer.top() > expected_header.bottom());
             let filter = window.find("drawer-baseline-filter").bounds();
             let search_box = window.find("changes-search-input").bounds();
-            assert_eq!(filter.size.height, search_box.size.height, "footer controls must share one height");
-            assert!(
-                search_box.right() >= changes_footer.right() - gpui::px(20.) && search_box.left() >= filter.right(),
-                "changes search should span the remaining footer width: {search_box:?} footer {changes_footer:?}",
-            );
+            assert_eq!(search_box.size.height, gpui::px(crate::theme::tokens::DRAWER_FOOTER_CONTROL_HEIGHT));
+            assert!(search_box.contains(&filter.center()));
+            assert!(filter.left() > search_box.center().x);
+            assert_eq!(search_box.right(), changes_footer.right() - gpui::px(crate::theme::tokens::SPACE_3));
+            assert_eq!(search_box.left(), changes_footer.left() + gpui::px(crate::theme::tokens::SPACE_3));
 
             // Clean git state keeps the exact same subheader geometry and refresh button position.
             let clean = GitStatus { branch: "main".into(), changes: vec![] };
@@ -2227,6 +2262,12 @@ mod tests {
             assert_eq!(window.find("drawer-changes-header").bounds(), expected_header);
             assert_eq!(window.find("git-changes-refresh").bounds(), changes_refresh);
             let empty_bounds = window.find("git-changes-clean").bounds();
+            window.click("changes-search-input", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).changes_search.focus_handle(cx).is_focused(window));
+            window.click("git-changes-clean", cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).changes_search.focus_handle(cx).is_focused(window));
 
             let turn = TurnFileResult {
                 turn: 1,
@@ -2276,6 +2317,11 @@ mod tests {
             });
             window.render_frame(cx);
             let files_header = window.find("drawer-files-header").bounds();
+            let files_search = window.find("files-search-input").bounds();
+            assert_eq!(files_search, search_box);
+            let options = window.find("drawer-files-filter").bounds();
+            assert!(files_search.contains(&options.center()));
+            assert!(options.left() > files_search.center().x);
             assert_eq!(files_header.size, expected_header.size);
             assert_eq!(window.find("files-refresh").bounds().size, changes_refresh.size);
             assert!(files_header.contains(&window.find("drawer-files-path").bounds().center()));
@@ -2525,6 +2571,43 @@ mod tests {
             window.render_frame(cx);
             let col_full = window.find("artifact-markdown-preview-column").bounds();
             assert!(f32::from(col_full.size.width) > f32::from(col_700.size.width) + 100.);
+        });
+    }
+
+    #[gpui::test]
+    fn mobile_drawer_overlay_blurs_changes_search_on_outside_press(cx: &mut TestAppContext) {
+        use kith_protocol::files::GitStatus;
+        cx.update(gpui_kit::init);
+        let repo = tempfile::tempdir().unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-mobile-drawer");
+        tx.unbounded_send((0, UiUpdate::Created(sid.clone()))).unwrap();
+        tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s-mobile-drawer", repo.path())]))).unwrap();
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(844.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            let clean = GitStatus { branch: "main".into(), changes: vec![] };
+            app.update(cx, |view, cx| {
+                view.mobile.open_drawer();
+                view.drawer_tab = super::CHANGES;
+                view.apply_update(0, UiUpdate::GitStatus(sid.clone(), Some(clean)), window, cx);
+            });
+            window.render_frame(cx);
+            window.click("changes-search-input", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).changes_search.focus_handle(cx).is_focused(window));
+            window.click("git-changes-clean", cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).changes_search.focus_handle(cx).is_focused(window));
         });
     }
 }

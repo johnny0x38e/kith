@@ -308,6 +308,11 @@ impl RenderOnce for ModelPickerPopover {
                         popover.update(cx, |state, cx| state.dismiss(window, cx));
                     }
                 });
+                let command = if searchable {
+                    crate::focus::blur_on_outside_press(&command_state, command).into_any_element()
+                } else {
+                    command.into_any_element()
+                };
                 let mut panel =
                     gpui_kit::component::v_flex().id("model-picker-panel").test_support().w_full().child(command);
                 if let Some(view) = composer_effort.clone()

@@ -1927,19 +1927,19 @@ impl AppView {
         let (show_top_fade, show_bottom_fade) = chat_fades;
         let viewport = self.chat_scroll.viewport_bounds();
         let viewport_height = f32::from(viewport.size.height);
-        let row_count = self.conversation_layout.rows.len();
         let view = cx.weak_entity();
         let list = list(self.chat_scroll.clone(), move |index, _, cx| {
             view.update(cx, |this, cx| {
                 let Some(row) = this.conversation_layout.rows.get(index).cloned() else {
                     return div().into_any_element();
                 };
+                let next = this.conversation_layout.rows.get(index + 1).map(|next| &next.body);
+                let padding = conversation_bottom_padding(&row.body, next);
                 let content = this.render_conversation_row(&row, viewport_height, hover_only, cx);
                 div()
                     .w_full()
                     .when(index == 0, |row| row.pt(px(tokens::CONVERSATION_TOP_PAD)))
-                    .when(index + 1 == row_count, |row| row.pb(px(tokens::CONVERSATION_BOTTOM_PAD)))
-                    .when(index + 1 < row_count, |row| row.pb(px(tokens::CONVERSATION_ROW_GAP)))
+                    .pb(px(padding))
                     .child(div().w_full().min_w_0().px(px(side)).child(content))
                     .into_any_element()
             })
@@ -2101,6 +2101,7 @@ impl AppView {
         Some(
             Button::new("composer-mode")
                 .ghost()
+                .accessibility_label(format!("{} · {}", t("mode-permission-label"), t(mode_key(current))))
                 .h(px(composer_trigger_height(window)))
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
@@ -2337,9 +2338,7 @@ impl AppView {
                 let input = editor.clone();
                 row = row
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
+                        crate::focus::attach_outside_blur(div().flex_1().min_w_0(), editor)
                             .child(Textarea::new(editor).rounded(px(tokens::CARD_RADIUS)).max_h(px(100.))),
                     )
                     .child(
@@ -2965,6 +2964,7 @@ impl AppView {
                         )
                     }),
             )
+            .children(self.permission_trigger(window, cx))
             .child(div().flex_1().min_w(px(tokens::SPACE_1)))
             .children(self.model_trigger(&model, window, cx))
             .children(self.context_usage_trigger(window, cx))
@@ -2984,21 +2984,30 @@ impl AppView {
         let top_tray = self.render_composer_tray(window, cx);
         let bottom_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
         let nested = top_tray.is_some() || bottom_bar.is_some();
-        let input = v_flex()
-            .id("composer-input-frame")
-            .test_support()
-            .w_full()
-            .gap(px(tokens::SPACE_1))
-            .children(self.render_attachment_strip(&theme, &kit, cx))
-            .child(editor)
-            .child(toolbar)
-            .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
-            .pt(px(tokens::SPACE_3))
-            .pb(px(tokens::SPACE_2))
-            .rounded(px(tokens::COMPOSER_RADIUS))
-            .border_1()
-            .border_color(composer_border)
-            .bg(if nested && dark { theme.background } else { kit.composer_fill });
+        let blur_view = cx.weak_entity();
+        let input = crate::focus::attach_outside_blur_with(
+            v_flex().id("composer-input-frame"),
+            &self.composer,
+            move |window, cx| {
+                let _ = blur_view.update(cx, |this, cx| {
+                    this.focus_active_prompt(window, cx);
+                    cx.notify();
+                });
+            },
+        )
+        .test_support()
+        .w_full()
+        .gap(px(tokens::SPACE_1))
+        .children(self.render_attachment_strip(&theme, &kit, cx))
+        .child(editor)
+        .child(toolbar)
+        .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
+        .pt(px(tokens::SPACE_3))
+        .pb(px(tokens::SPACE_2))
+        .rounded(px(tokens::COMPOSER_RADIUS))
+        .border_1()
+        .border_color(composer_border)
+        .bg(if nested && dark { theme.background } else { kit.composer_fill });
         let content: AnyElement = if nested {
             v_flex()
                 .id("composer-shell")
@@ -3026,7 +3035,6 @@ impl AppView {
             .px(px(side))
             .pt(px(tokens::SPACE_2))
             .pb(px(tokens::COMPOSER_DOCK_SIDE))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(content);
         if !self.conversation_full() {
             frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto();
@@ -3203,10 +3211,10 @@ impl AppView {
                         cx.stop_propagation();
                     }
                 }))
-                .child(
-                    edit_content
-                        .child(div().w_full().min_w_0().child(Textarea::new(&input).bordered(false).appearance(false))),
-                )
+                .child(edit_content.child(crate::focus::blur_on_outside_press(
+                    &input,
+                    Textarea::new(&input).bordered(false).appearance(false),
+                )))
                 .child(
                     h_flex()
                         .w_full()
@@ -3493,6 +3501,23 @@ fn concise_work_fades(offset_y: f32, max_y: f32) -> (bool, bool) {
     }
     let scrolled = -offset_y;
     (scrolled > 1., scrolled < max_y - 1.)
+}
+
+fn conversation_bottom_padding(current: &RowBody, next: Option<&RowBody>) -> f32 {
+    let Some(next) = next else { return tokens::CONVERSATION_BOTTOM_PAD };
+    let ((RowBody::User(_), reply) | (reply, RowBody::User(_))) = (current, next) else {
+        return tokens::CONVERSATION_ROW_GAP;
+    };
+    match reply {
+        RowBody::Reply { .. }
+        | RowBody::Work(_)
+        | RowBody::Files(_)
+        | RowBody::Prompt(_)
+        | RowBody::Turn(_)
+        | RowBody::Draft
+        | RowBody::Activity => tokens::CONVERSATION_SPEAKER_GAP,
+        _ => tokens::CONVERSATION_ROW_GAP,
+    }
 }
 
 fn conversation_fades(scroll: &ListState) -> (bool, bool) {
@@ -3956,6 +3981,21 @@ mod tests {
     use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
     use kith_protocol::message::{ContentBlock, Message, Role};
 
+    #[test]
+    fn conversation_spacing_separates_speakers_without_splitting_a_reply() {
+        use super::{RowBody, conversation_bottom_padding as padding, tokens};
+        let user = RowBody::User(0);
+        let reply = RowBody::Reply { message: 1, block: 0, last: true, result: None };
+        for body in [reply, RowBody::Draft, RowBody::Work(Default::default()), RowBody::Turn(0)] {
+            assert_eq!(padding(&user, Some(&body)), tokens::CONVERSATION_SPEAKER_GAP);
+            assert_eq!(padding(&body, Some(&user)), tokens::CONVERSATION_SPEAKER_GAP);
+            assert_eq!(padding(&body, Some(&RowBody::Activity)), tokens::CONVERSATION_ROW_GAP);
+        }
+        assert_eq!(padding(&user, Some(&RowBody::User(1))), tokens::CONVERSATION_ROW_GAP);
+        assert_eq!(padding(&RowBody::DateDivider(0), Some(&user)), tokens::CONVERSATION_ROW_GAP);
+        assert_eq!(padding(&user, None), tokens::CONVERSATION_BOTTOM_PAD);
+    }
+
     #[gpui::test]
     fn reply_links_do_not_render_duplicate_artifact_chips(cx: &mut TestAppContext) {
         use kith_protocol::artifact::{Artifact, ArtifactKind, ArtifactSource};
@@ -4130,8 +4170,13 @@ mod tests {
             window.click(("queue-edit", 5usize), cx);
             window.render_frame(cx);
             let (_, editor) = app.read(cx).queue_editor.clone().unwrap();
+            assert!(editor.focus_handle(cx).is_focused(window));
             editor.update(cx, |input, cx| input.set_value("changed", window, cx));
             window.render_frame(cx);
+            window.click("conversation-pane", cx);
+            window.render_frame(cx);
+            assert!(!editor.focus_handle(cx).is_focused(window));
+            assert_eq!(editor.read(cx).value().as_ref(), "changed");
             window.click(("queue-save", 5usize), cx);
             assert!(
                 matches!(commands.try_recv(), Ok(UiCmd::Queue(_, 5, QueueAction::Edit { text })) if text == "changed")
@@ -4703,6 +4748,7 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
+            assert!(window.try_find("composer-mode").is_some());
             window.click("attach", cx);
             window.render_frame(cx);
             window.within("popup-menu").click(0usize, cx);
@@ -5253,6 +5299,11 @@ mod tests {
             assert!(window.try_find("composer-shell").is_some());
             assert!(window.try_find("draft-context-bar").is_some());
             assert!(window.try_find("choose-model").is_some());
+            window.click("composer-mode", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(0usize, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).active_permission_mode(), PermissionMode::Ask);
             assert!(window.try_find("draft-git-branch").is_none());
 
             app.update(cx, |view, cx| {

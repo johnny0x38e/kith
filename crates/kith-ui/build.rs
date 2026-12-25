@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match std::env::var("CARGO_CFG_TARGET_OS")?.as_str() {
                 "macos" => render_icon(name, 1024, 100)?.save_png(out.join(format!("{name}-macos.png")))?,
                 "linux" => {
-                    let rgba = render_icon(name, 128, 0)?.take_demultiplied();
+                    let rgba = render_icon(name, 128, 8)?.take_demultiplied();
                     std::fs::write(out.join(format!("{name}.rgba")), rgba)?;
                 }
                 _ => {}

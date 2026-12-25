@@ -203,6 +203,13 @@ package_desktop_linux() {
     echo "==> Smoke test $name (temporary kithd on 127.0.0.1:19495)"
     smoke "$stage/bin" 19495
 
+    # Match the X11 icon's 8 px inset on a 128 px canvas without changing the Web asset.
+    sed 's/viewBox="0 0 350 350"/viewBox="-25 -25 400 400"/' assets/icons/flying.svg >"$stage/kith.svg"
+    grep -q 'viewBox="-25 -25 400 400"' "$stage/kith.svg" || {
+        echo "Unexpected application icon viewBox in assets/icons/flying.svg" >&2
+        exit 1
+    }
+
     sed \
         -e "s|@VERSION@|$version|g" \
         -e "s|@STAGE@|$stage|g" \

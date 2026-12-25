@@ -593,7 +593,10 @@ impl AppView {
                     &theme,
                     t("settings-api-key"),
                     None,
-                    Input::new(&state.new_api_key).mask_toggle().disabled(saving),
+                    crate::focus::blur_on_outside_press(
+                        &state.new_api_key,
+                        Input::new(&state.new_api_key).mask_toggle().disabled(saving),
+                    ),
                 ))
             })
             .when_some(state.creation_error.clone(), |form, error| {
@@ -1129,7 +1132,12 @@ impl AppView {
                     .items_center()
                     .gap(px(tokens::SPACE_2))
                     .py(px(tokens::SPACE_3))
-                    .child(div().flex_1().min_w_0().child(Input::new(&state.search)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(crate::focus::blur_on_outside_press(&state.search, Input::new(&state.search))),
+                    )
                     .child(
                         segment_bar(kit)
                             .child(

@@ -601,20 +601,21 @@ impl AppView {
                                 Some(state)
                             });
                             match editor {
-                                Some(state) => div()
-                                    .id("artifact-source-preview")
-                                    .test_support()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(
-                                        Editor::new(&state)
-                                            .text_size(tokens::code_size(&theme))
-                                            .readonly(true)
-                                            .h_full(),
-                                    )
-                                    .into_any_element(),
+                                Some(state) => {
+                                    crate::focus::attach_outside_blur(div().id("artifact-source-preview"), &state)
+                                        .test_support()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(
+                                            Editor::new(&state)
+                                                .text_size(tokens::code_size(&theme))
+                                                .readonly(true)
+                                                .h_full(),
+                                        )
+                                        .into_any_element()
+                                }
                                 None => unavailable(cx),
                             }
                         } else {
@@ -808,11 +809,7 @@ impl AppView {
                         &theme,
                     )
                 } else {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_hidden()
+                    crate::focus::attach_outside_blur(div().flex_1().min_h_0().min_w_0().overflow_hidden(), &state)
                         .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full())
                         .into_any_element()
                 };

@@ -40,6 +40,8 @@ mod empty;
 mod error_ui;
 mod file_tree;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod focus;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod history;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod i18n;

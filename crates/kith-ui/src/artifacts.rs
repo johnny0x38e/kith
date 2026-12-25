@@ -504,7 +504,10 @@ impl AppView {
                     .min_w_0()
                     .items_center()
                     .gap(px(tokens::SPACE_2))
-                    .child(div().flex_1().min_w_0().child(Input::new(&page.search)))
+                    .child(
+                        crate::focus::attach_outside_blur(div().flex_1().min_w_0(), &page.search)
+                            .child(Input::new(&page.search)),
+                    )
                     .child(project_button),
             )
             .child(filter_bar);
