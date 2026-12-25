@@ -160,7 +160,7 @@
 | K-131 | 清理与回归：旧模型零残留                                                                 | done | K-125, K-126, K-127, K-128, K-129, K-130, K-159 | 全部, docs                                            | 旧身份类型（`Principal`、`WorkspaceKind`、`WorkspaceId`、`UserId`、`ProfileId`、`ProfileKind`）不再出现在代码中；消息角色 `Role::User` / `Role::Assistant`、DeepSeek `user_id` 字段和 Windows 任务计划 XML 的 `<Principal>` 不属于旧模型。清理 architecture 和 data-model 里过期的「现状」说明；`just ci` 通过                                       | P1。`63a5221`                                                                                                     |
 | K-159 | 存储：联合切换单用户迁移                                                                 | done | K-120                                           | kith-store, kithd                                     | 与 K-121–K-124 在同一提交中删除旧 `0001_init.sql`、将 `0001_single_owner.sql` 改名为 `0001_init.sql`，并更新 `lib.rs` 的 `MIGRATIONS`；迁移测试使用实际启用的迁移；移除旧接口和协议类型，检查并改造仍使用旧表的调用方，验证新库启动与相关功能，`just ci` 通过                                                                                        | P0。K-120 草案先行；开发阶段不处理旧库迁移。记忆插件等调用方也要与新 schema 兼容；联合改造：`225346b`             |
 
-## M4 Web 远程访问、编码能力与插件 — 已完成 121 个（共 148 个）
+## M4 Web 远程访问、编码能力与插件 — 已完成 124 个（共 150 个）
 
 - K-157 内部分发安装包（done，`75de8ac`，依赖 K-071）。通过 GitHub Actions 发布两类安装包和安装脚本。真实使用验收见 [Beta 准入条件](../ROADMAP.md#29-预发布与-beta-准入2026-12-14)。
 - K-184 桌面端远程连接与文件浏览（done，`908b9d2`，依赖 K-145、K-170）。测试、保存和切换服务，显示连接状态，断线重连。远程项目选择、文件树、预览和审批 diff 使用服务端文件。
@@ -445,3 +445,9 @@ Johnny 试用后提出的界面问题。排在 K-087、Command Code provider、K
 | K-223 | M4     | PowerShell 命令风险分析            | done | K-063               | kith-tools                                             | 分别用 PowerShell 5.1 和 7 的条件执行、管道与重定向样例核对风险判定，避免漏判写入和高风险命令                                                                                                                                                                                                                                                  | 用 `tree-sitter-powershell` 按 PowerShell 5.1 / 7 解析别名、条件、管道与重定向；写入类 cmdlet 的静态目标参与受保护路径检查 |
 
 | K-090 | M4 | Subagent 返回检查与 `resume` | done | K-028, K-088 | kith-core, kith-store | 委派和返回时各过一次检查；`resume` 可续跑子会话；Auto 分类器委派可拒绝、返回仅警告，Task 支持经 `child_session_id` 续跑 | L10、architecture §5；`5cef146` |
+
+### 错误提示与表单校验（2026-12-25）
+
+| ID    | 里程碑 | 任务                   | 状态 | 依赖 | crates  | 交付物                                             | 备注           |
+| ----- | ------ | ---------------------- | ---- | ---- | ------- | -------------------------------------------------- | -------------- |
+| K-274 | M4     | 统一错误提示和表单校验 | done | —    | kith-ui | 就地显示错误，支持选中和复制诊断信息，避免重复通知 | P1 · `7dd05a4` |

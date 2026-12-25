@@ -7,7 +7,7 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 279 个，done 225，doing 0，todo 34，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)（共 280 个，done 226，doing 0，todo 34，blocked 7，canceled 12），组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
 - K-260–K-273 与 `kithd` 本地时间日志已提交；Johnny 确认 CI 通过、macOS / Windows / Linux 原生编译通过，安装和各平台使用没有问题。K-148 随 K-260 与 K-264 完成而关闭。
 - 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.13`，alpha.9–alpha.12 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
@@ -20,6 +20,8 @@
 ---
 
 ## 2026-12-25
+
+- K-274（`7dd05a4`）统一设置表单、服务连接和对话中的错误提示，支持选中部分文字或复制完整诊断。Johnny 确认 `just ci` 通过。
 
 - 优化历史分叉与文件检查点弹窗（限高可滚动、序号/文件数与时间、`GitFork` / `RotateCcw` 30×30 图标按钮）；对话消息下方增加分叉与检查点直达回退按钮；新增 `POST /v1/sessions/{id}/edit` 与 `Store::rewind_session_before`，支持就地编辑历史用户消息、原地切换 `leaf_entry_id` 重开分支（旧分支保留、保留原图、可选「回退文件并发送」）。同步更新 `docs/reference.md`、`docs/design.md` 和中英 `CHANGELOG.md`，按 `AGENTS.local.md` 等待 Johnny 选择验证方式。
 
