@@ -264,6 +264,9 @@ pub struct EntrySummary {
     /// Full message text for restoring a forked prompt. Empty for non-message entries.
     #[serde(default)]
     pub text: String,
+    /// Unix timestamp in milliseconds when the entry was created.
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// Response from `POST /v1/sessions/{id}/compact`.
@@ -293,6 +296,9 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub generation: Option<String>,
     pub messages: Vec<Message>,
+    /// Unix millisecond timestamps aligned with `messages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_timestamps: Vec<i64>,
     #[serde(default)]
     pub truncated: bool,
     #[serde(default)]

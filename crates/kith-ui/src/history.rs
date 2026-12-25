@@ -137,21 +137,27 @@ impl AppView {
         if let Some((ordinal, y)) = history.hovered
             && let Some(tick_entry) = ticks.get(ordinal)
         {
-            let (question, answer) = match tick_entry {
-                HistoryTick::Unloaded(entry) => (entry.question.clone(), entry.answer.clone()),
+            let (question, answer, timestamp) = match tick_entry {
+                HistoryTick::Unloaded(entry) => {
+                    (entry.question.clone(), entry.answer.clone(), (entry.created_at > 0).then_some(entry.created_at))
+                }
                 HistoryTick::Loaded { local_index, .. } => (
                     summary_excerpt(&self.transcript.messages[*local_index].text(), 240),
                     summary_excerpt(
                         &reply_preview(&self.transcript.messages[*local_index + 1..], &self.transcript.draft),
                         360,
                     ),
+                    self.transcript.message_timestamp(*local_index),
                 ),
             };
+            let time_label = timestamp.map(super::time_fmt::format_history_time).filter(|s| !s.is_empty());
             let line = px((tokens::UI_LINE_HEIGHT * kit.ui_scale).ceil());
+            let time_line = px((tokens::UI_CAPTION_LINE_HEIGHT * kit.ui_scale).ceil());
             let padding = px(10.);
             let gap = px(6.);
+            let time_overhead = if time_label.is_some() { time_line + px(2.) } else { px(0.) };
             let inset = (padding + px(1.)) * 2.;
-            let available = bounds.size.height - inset;
+            let available = (bounds.size.height - inset - time_overhead).max(px(0.));
             let show_answer = !answer.is_empty() && available >= line * 2. + gap;
             let space = if show_answer { available - gap } else { available };
             let lines = (f32::from(space) / f32::from(line)).floor() as usize;
@@ -160,7 +166,10 @@ impl AppView {
             }
             let question_lines = (lines - usize::from(show_answer)).min(2);
             let answer_lines = if show_answer { (lines - question_lines).min(3) } else { 0 };
-            let height = inset + line * (question_lines + answer_lines) as f32 + if show_answer { gap } else { px(0.) };
+            let height = inset
+                + time_overhead
+                + line * (question_lines + answer_lines) as f32
+                + if show_answer { gap } else { px(0.) };
             let top = (y - height * 0.5).min(bounds.size.height - height).max(px(0.));
             let mut card = v_flex()
                 .id("history-preview")
@@ -177,17 +186,30 @@ impl AppView {
                 .p(padding)
                 .gap(gap)
                 .text_ui()
-                .line_height(line)
-                .child(
+                .line_height(line);
+            if let Some(time_label) = time_label {
+                card = card.child(
                     div()
-                        .id("history-question")
+                        .id("history-time")
                         .test_support()
                         .flex_none()
-                        .line_clamp(question_lines)
-                        .text_ellipsis()
-                        .text_color(theme.foreground)
-                        .child(question),
+                        .text_caption()
+                        .line_height(time_line)
+                        .text_color(kit.text_faint)
+                        .font_features(super::time_fmt::tabular_numerals())
+                        .child(time_label),
                 );
+            }
+            card = card.child(
+                div()
+                    .id("history-question")
+                    .test_support()
+                    .flex_none()
+                    .line_clamp(question_lines)
+                    .text_ellipsis()
+                    .text_color(theme.foreground)
+                    .child(question),
+            );
             if show_answer {
                 card = card.child(
                     div()

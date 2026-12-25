@@ -224,6 +224,41 @@ async fn rejects_cross_session_parent_entries() {
     assert!(err.contains("entry not found"), "{err}");
 }
 
+#[test]
+fn load_branch_timed_returns_stored_entry_timestamps_in_order() {
+    let store = Store::open_in_memory().unwrap();
+    let project_id = ProjectId::new("p-timed");
+    ProjectRepository::new(&store.conn).create(&project_id, "/tmp/timed", "timed", 100).unwrap();
+    let sid = SessionId::new("s-timed");
+    SessionRepository::new(&store.conn)
+        .create(NewSessionRecord {
+            id: &sid,
+            project_id: Some(&project_id),
+            parent_session_id: None,
+            subagent: None,
+            cwd: Some("/tmp/timed"),
+            model: None,
+            permission_mode: PermissionMode::Ask,
+            config: Default::default(),
+            created_at: 100,
+        })
+        .unwrap();
+
+    let e1 = msg_entry("e1", None, Role::User, "first");
+    let e2 = msg_entry("e2", Some("e1"), Role::Assistant, "second");
+    store.append_entry(&sid, &e1, 1_000).unwrap();
+    store.append_entry(&sid, &e2, 2_500).unwrap();
+
+    let raw = store.load_branch_entries_timed(&sid, &EntryId::new("e2")).unwrap();
+    assert_eq!(raw.len(), 2);
+    assert_eq!(raw[0].1, 1_000);
+    assert_eq!(raw[1].1, 2_500);
+
+    let (messages, timestamps) = store.load_branch_timed(&sid, &EntryId::new("e2")).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(timestamps, vec![1_000, 2_500]);
+}
+
 #[tokio::test]
 async fn cloned_handles_serialize_concurrent_appends() {
     let (handle, sid) = setup();

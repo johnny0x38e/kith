@@ -17,22 +17,16 @@ use kith_i18n::FluentValue;
 use kith_protocol::event::PromptRecord;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
 
 /// Key in `thinking_open` for the block still being written.
 pub(super) const LIVE_THINKING: usize = usize::MAX;
-
-/// Inter's default figures are proportional. Tabular numerals give every digit the same advance
-/// width so process headings keep their geometry while the elapsed seconds tick.
-static TABULAR_NUMERALS: LazyLock<FontFeatures> =
-    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
 
 pub(super) fn process_elapsed(id: impl Into<ElementId>, secs: u64, theme: &gpui_kit::component::Theme) -> AnyElement {
     div()
         .id(id)
         .test_support()
         .flex_none()
-        .font_features(TABULAR_NUMERALS.clone())
+        .font_features(super::time_fmt::tabular_numerals())
         .text_ui_small()
         .text_color(theme.kit().text_muted)
         .child(t_args("run-elapsed", &[("secs", FluentValue::from(format!("{secs:02}")))]))
@@ -942,6 +936,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1285,8 +1280,8 @@ mod tests {
         session.truncated = true;
         session.history_cursor = Some(cursor.clone());
         session.history_outline = vec![
-            HistoryPrompt { message_index: 0, question: "first".into(), answer: "reply 1".into() },
-            HistoryPrompt { message_index: 2, question: "second".into(), answer: "reply 2".into() },
+            HistoryPrompt { message_index: 0, question: "first".into(), answer: "reply 1".into(), created_at: 0 },
+            HistoryPrompt { message_index: 2, question: "second".into(), answer: "reply 2".into(), created_at: 0 },
         ];
         let long_reply = (0..40).map(|i| format!("reply 3 line {i}")).collect::<Vec<_>>().join("\n\n");
         session.messages =
@@ -1326,6 +1321,7 @@ mod tests {
                             Message::user_text("second"),
                             Message::assistant(vec![ContentBlock::Text { text: "reply 2".into() }]),
                         ],
+                        message_timestamps: vec![],
                         truncated: true,
                         history_cursor: Some(next_cursor),
                     }),
@@ -1697,8 +1693,13 @@ mod tests {
             Message::assistant(vec![ContentBlock::Text { text: "First reply".into() }]),
             Message::user_text("Next question"),
         ];
-        snap.entries =
-            vec![EntrySummary { id: entry, kind: "assistant".into(), preview: String::new(), text: String::new() }];
+        snap.entries = vec![EntrySummary {
+            id: entry,
+            kind: "assistant".into(),
+            preview: String::new(),
+            text: String::new(),
+            created_at: 0,
+        }];
         update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snap)))).unwrap();
         cx.run_until_parked();
 

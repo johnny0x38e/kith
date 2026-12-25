@@ -327,8 +327,8 @@ impl AppView {
             picker
         });
         self.folder_picker = Some(dialog_view.downgrade());
-        window.open_dialog(cx, move |dialog, _, _| {
-            let dialog = titled_dialog(dialog, t("sidebar-add-project"));
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let dialog = titled_dialog(dialog, t("sidebar-add-project"), cx);
             form_dialog_content(dialog, dialog_view.clone())
         });
     }
@@ -395,7 +395,7 @@ impl AppView {
                     let key = self.preview_cache_key(root.join(&path));
                     self.file_previews.remove(&key);
                     self.file_preview_markdown.remove(&key);
-                    self.file_preview_source.remove(&key);
+                    self.file_preview_mode.remove(&key);
                     if let Ok(Contents::Text { text: Some(text) }) = result {
                         if is_markdown_path(&path) {
                             let markdown = cx.new(|cx| TextViewState::markdown(&text, cx));

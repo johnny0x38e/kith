@@ -18,7 +18,6 @@ use kith_protocol::artifact::{Artifact, ArtifactKind};
 use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use time::{OffsetDateTime, UtcOffset};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ArtifactPreviewState {
@@ -84,13 +83,7 @@ pub(super) fn artifact_kind_key(kind: ArtifactKind) -> &'static str {
 }
 
 pub(super) fn format_artifact_time(ms: i64) -> String {
-    let nanos = i128::from(ms) * 1_000_000;
-    let Ok(utc) = OffsetDateTime::from_unix_timestamp_nanos(nanos) else {
-        return String::new();
-    };
-    let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
-    let dt = utc.to_offset(offset);
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.year(), dt.month() as u8, dt.day(), dt.hour(), dt.minute())
+    super::time_fmt::format_datetime_hm_at(ms, super::time_fmt::local_offset())
 }
 
 pub(super) fn format_file_size(bytes: u64) -> String {

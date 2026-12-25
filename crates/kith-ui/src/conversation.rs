@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RowKey {
     History,
+    DateDivider(i32, u8, u8),
     User(usize),
     Reply(usize, usize),
     Work(String),
@@ -40,6 +41,7 @@ pub(super) struct WorkRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RowBody {
     History,
+    DateDivider(i64),
     User(usize),
     Reply { message: usize, block: usize, last: bool, result: Option<usize> },
     Work(WorkRow),
@@ -82,6 +84,10 @@ pub(super) struct ConversationInputs {
     thinking: bool,
     notice: bool,
     phase: Option<Phase>,
+    /// Current local calendar day so midnight rollover refreshes date-divider labels.
+    today: Option<(i32, u8, u8)>,
+    /// Count and endpoints of non-zero message timestamps so late timestamp hydration rebuilds dividers.
+    timestamps_sig: (usize, i64, i64),
     /// Tool calls that own an artifact. A block with artifacts gets a result
     /// card even when it changed no files.
     artifact_calls: Vec<ToolCallId>,
@@ -98,6 +104,13 @@ impl ConversationInputs {
         let mut artifact_calls = artifact_calls.to_vec();
         artifact_calls.sort();
         artifact_calls.dedup();
+        let offset = super::time_fmt::local_offset();
+        let today = super::time_fmt::local_day_key(super::time_fmt::now_ms(), offset);
+        let timestamps_sig = (
+            transcript.message_timestamps.iter().filter(|&&ts| ts > 0).count(),
+            transcript.message_timestamps.first().copied().unwrap_or(0),
+            transcript.message_timestamps.last().copied().unwrap_or(0),
+        );
         Self {
             messages: transcript.messages.len(),
             entries: transcript.entries.len(),
@@ -115,6 +128,8 @@ impl ConversationInputs {
             thinking: !transcript.thinking.trim().is_empty(),
             notice,
             phase: phase.cloned(),
+            today,
+            timestamps_sig,
             artifact_calls,
         }
     }
@@ -293,14 +308,24 @@ impl ConversationLayout {
         }
         let tool_indices: HashMap<_, _> =
             transcript.tools.iter().enumerate().map(|(index, line)| (&line.id, index)).collect();
+        let offset = super::time_fmt::local_offset();
+        let mut last_day: Option<(i32, u8, u8)> = None;
         let mut shown = HashSet::new();
         let mut active_result = None;
         let mut extra_thinking = 0;
         for (index, message) in messages.iter().enumerate() {
             let absolute = base + index;
+            let msg_ts = transcript.message_timestamp(index);
+            let msg_day = msg_ts.and_then(|ts| super::time_fmt::local_day_key(ts, offset));
             if is_prompt(message) {
                 builder.boundary();
                 builder.turn(turns, active_result.take());
+                if let (Some(ts), Some(day)) = (msg_ts, msg_day)
+                    && Some(day) != last_day
+                {
+                    builder.push(RowKey::DateDivider(day.0, day.1, day.2), RowBody::DateDivider(ts));
+                    last_day = Some(day);
+                }
                 active_result = turn_by_prompt.get(&index).copied();
                 builder.layout.history.push((index, builder.layout.rows.len()));
                 builder.push(RowKey::User(absolute), RowBody::User(index));
@@ -310,10 +335,20 @@ impl ConversationLayout {
                 .content
                 .iter()
                 .rposition(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()));
+            let mut assistant_emitted = false;
             for (block_index, block) in message.content.iter().enumerate() {
                 if message.role == Role::Assistant {
                     match block {
                         ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
+                            if !assistant_emitted
+                                && let (Some(ts), Some(day)) = (msg_ts, msg_day)
+                                && Some(day) != last_day
+                            {
+                                builder.boundary();
+                                builder.push(RowKey::DateDivider(day.0, day.1, day.2), RowBody::DateDivider(ts));
+                                last_day = Some(day);
+                            }
+                            assistant_emitted = true;
                             let key = if first_thinking {
                                 first_thinking = false;
                                 index
@@ -329,6 +364,14 @@ impl ConversationLayout {
                                 builder.work.following_model = Some(index);
                             }
                             builder.boundary();
+                            if !assistant_emitted
+                                && let (Some(ts), Some(day)) = (msg_ts, msg_day)
+                                && Some(day) != last_day
+                            {
+                                builder.push(RowKey::DateDivider(day.0, day.1, day.2), RowBody::DateDivider(ts));
+                                last_day = Some(day);
+                            }
+                            assistant_emitted = true;
                             let last = last_text == Some(block_index);
                             let result = if last { results_for_actions.get(&index).copied() } else { None };
                             builder.push(
@@ -340,6 +383,15 @@ impl ConversationLayout {
                             if let Some(&tool) = tool_indices.get(id)
                                 && shown.insert(tool)
                             {
+                                if !assistant_emitted
+                                    && let (Some(ts), Some(day)) = (msg_ts, msg_day)
+                                    && Some(day) != last_day
+                                {
+                                    builder.boundary();
+                                    builder.push(RowKey::DateDivider(day.0, day.1, day.2), RowBody::DateDivider(ts));
+                                    last_day = Some(day);
+                                }
+                                assistant_emitted = true;
                                 builder.tool(tool, || format!("work:{absolute}:{block_index}"));
                             }
                         }

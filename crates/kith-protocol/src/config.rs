@@ -107,10 +107,12 @@ pub enum AccentColor {
     Fjord,
     /// Warm limestone and smoked-charcoal surfaces with a deep garnet accent.
     Garnet,
+    /// Pure white and neutral charcoal surfaces inspired by ChatGPT, with a clear blue accent.
+    Cloud,
 }
 
 impl AccentColor {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Ink,
         Self::Vermilion,
         Self::Slate,
@@ -121,6 +123,7 @@ impl AccentColor {
         Self::Snow,
         Self::Fjord,
         Self::Garnet,
+        Self::Cloud,
     ];
 }
 
@@ -568,7 +571,7 @@ mod tests {
     #[test]
     fn accent_color_names_round_trip_and_default_to_ink() {
         assert_eq!(AccentColor::default(), AccentColor::Ink);
-        assert_eq!(AccentColor::ALL.len(), 10);
+        assert_eq!(AccentColor::ALL.len(), 11);
         for (accent, name) in [
             (AccentColor::Ink, "ink"),
             (AccentColor::Vermilion, "vermilion"),
@@ -580,6 +583,7 @@ mod tests {
             (AccentColor::Snow, "snow"),
             (AccentColor::Fjord, "fjord"),
             (AccentColor::Garnet, "garnet"),
+            (AccentColor::Cloud, "cloud"),
         ] {
             assert!(AccentColor::ALL.contains(&accent));
             assert_eq!(serde_json::to_value(accent).unwrap(), serde_json::json!(name));

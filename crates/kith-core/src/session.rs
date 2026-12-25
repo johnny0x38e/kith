@@ -356,43 +356,58 @@ impl MessageQueue for MemoryMessageQueue {
 /// When one or more [`EntryKind::Compaction`] entries appear on the branch, the most recent
 /// compaction replaces all messages prior to its `first_kept` entry with a summary user message.
 pub fn rebuild_branch(path: &[Entry]) -> Result<Vec<Message>, String> {
-    let last_compaction = path.iter().enumerate().rev().find_map(|(idx, e)| match &e.kind {
+    let timed: Vec<(Entry, i64)> = path.iter().map(|entry| (entry.clone(), 0)).collect();
+    rebuild_branch_timed(&timed).map(|(messages, _)| messages)
+}
+
+/// Rebuild the active-branch model messages alongside their entry timestamps (Unix milliseconds).
+///
+/// The returned vectors always have the same length: compaction summaries keep the compaction
+/// entry timestamp, merged consecutive tool-result messages keep the first merged timestamp, and
+/// synthetic interrupted tool-result messages inherit their preceding assistant message timestamp.
+pub fn rebuild_branch_timed(path: &[(Entry, i64)]) -> Result<(Vec<Message>, Vec<i64>), String> {
+    let last_compaction = path.iter().enumerate().rev().find_map(|(idx, (e, _))| match &e.kind {
         EntryKind::Compaction { summary, first_kept } => Some((idx, summary, first_kept)),
         _ => None,
     });
 
     let mut out = Vec::new();
+    let mut timestamps = Vec::new();
     match last_compaction {
         Some((compact_idx, summary, first_kept)) => {
             out.push(Message::user_text(format!("{SUMMARY_PREFIX}{summary}")));
-            if *first_kept != path[compact_idx].id {
+            timestamps.push(path[compact_idx].1);
+            if *first_kept != path[compact_idx].0.id {
                 let kept_start = path[..compact_idx]
                     .iter()
-                    .position(|e| e.id == *first_kept)
+                    .position(|(e, _)| e.id == *first_kept)
                     .ok_or_else(|| format!("compaction first_kept entry `{first_kept}` not found on branch"))?;
-                for entry in &path[kept_start..compact_idx] {
+                for (entry, ts) in &path[kept_start..compact_idx] {
                     if let EntryKind::Message(m) = &entry.kind {
                         out.push(m.clone());
+                        timestamps.push(*ts);
                     }
                 }
             }
-            for entry in &path[compact_idx + 1..] {
+            for (entry, ts) in &path[compact_idx + 1..] {
                 if let EntryKind::Message(m) = &entry.kind {
                     out.push(m.clone());
+                    timestamps.push(*ts);
                 }
             }
         }
         None => {
-            for entry in path {
+            for (entry, ts) in path {
                 if let EntryKind::Message(m) = &entry.kind {
                     out.push(m.clone());
+                    timestamps.push(*ts);
                 }
             }
         }
     }
-    let mut messages = merge_tool_results(out);
-    repair_dangling_tool_uses(&mut messages);
-    Ok(messages)
+    let (mut messages, mut timestamps) = merge_tool_results_timed(out, timestamps);
+    repair_dangling_tool_uses_timed(&mut messages, &mut timestamps);
+    Ok((messages, timestamps))
 }
 
 /// Synthetic tool result content inserted when a turn ended or crashed before a `tool_use`
@@ -405,6 +420,11 @@ pub const INTERRUPTED_TOOL_RESULT: &str = "interrupted";
 /// Missing results are filled with an error `ToolResult` whose content is
 /// [`INTERRUPTED_TOOL_RESULT`]. Returns the number of synthetic results inserted.
 pub fn repair_dangling_tool_uses(messages: &mut Vec<Message>) -> usize {
+    let mut timestamps = vec![0; messages.len()];
+    repair_dangling_tool_uses_timed(messages, &mut timestamps)
+}
+
+fn repair_dangling_tool_uses_timed(messages: &mut Vec<Message>, timestamps: &mut Vec<i64>) -> usize {
     let mut repaired = 0usize;
     let mut i = 0usize;
     while i < messages.len() {
@@ -464,7 +484,9 @@ pub fn repair_dangling_tool_uses(messages: &mut Vec<Message>) -> usize {
                     ContentBlock::tool_result(tool_use_id, INTERRUPTED_TOOL_RESULT, ToolResultStatus::Interrupted)
                 })
                 .collect();
+            let ts = timestamps.get(i).copied().unwrap_or(0);
             messages.insert(i + 1, Message { role: Role::User, content });
+            timestamps.insert((i + 1).min(timestamps.len()), ts);
         }
         i += 2;
     }
@@ -480,17 +502,25 @@ fn is_tool_result_only_user(msg: &Message) -> bool {
 /// Merge consecutive tool-result-only user messages into a single user message ordered to match
 /// the preceding assistant message's `tool_use` blocks (L9).
 pub fn merge_tool_results(messages: Vec<Message>) -> Vec<Message> {
-    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
-    let mut iter = messages.into_iter().peekable();
+    let timestamps = vec![0; messages.len()];
+    merge_tool_results_timed(messages, timestamps).0
+}
 
-    while let Some(msg) = iter.next() {
+fn merge_tool_results_timed(messages: Vec<Message>, timestamps: Vec<i64>) -> (Vec<Message>, Vec<i64>) {
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    let mut out_ts: Vec<i64> = Vec::with_capacity(timestamps.len());
+    let mut ts_iter = timestamps.into_iter();
+    let mut iter = messages.into_iter().map(|msg| (msg, ts_iter.next().unwrap_or(0))).peekable();
+
+    while let Some((msg, msg_ts)) = iter.next() {
         if !is_tool_result_only_user(&msg) {
             out.push(msg);
+            out_ts.push(msg_ts);
             continue;
         }
         let mut blocks = msg.content;
-        while iter.peek().is_some_and(is_tool_result_only_user) {
-            if let Some(next) = iter.next() {
+        while iter.peek().is_some_and(|(next, _)| is_tool_result_only_user(next)) {
+            if let Some((next, _)) = iter.next() {
                 blocks.extend(next.content);
             }
         }
@@ -528,8 +558,9 @@ pub fn merge_tool_results(messages: Vec<Message>) -> Vec<Message> {
             blocks = ordered;
         }
         out.push(Message { role: Role::User, content: blocks });
+        out_ts.push(msg_ts);
     }
-    out
+    (out, out_ts)
 }
 
 /// Rebuild the latest valid todo checklist from committed session messages.
@@ -671,5 +702,69 @@ mod tests {
         assert_eq!(restored.len(), 2);
         assert_eq!(restored[0], TodoItem { id: "1".into(), content: "Read".into(), status: TodoStatus::Completed });
         assert_eq!(restored[1], TodoItem { id: "2".into(), content: "Patch".into(), status: TodoStatus::InProgress });
+    }
+
+    #[test]
+    fn rebuild_branch_timed_preserves_timestamps_across_compaction_merge_and_repair() {
+        let path = vec![
+            (Entry { id: EntryId::new("e1"), parent: None, kind: EntryKind::Message(Message::user_text("old")) }, 10),
+            (
+                Entry {
+                    id: EntryId::new("e2"),
+                    parent: Some(EntryId::new("e1")),
+                    kind: EntryKind::Message(Message::assistant(vec![tool_use("c1"), tool_use("c2")])),
+                },
+                20,
+            ),
+            (
+                Entry {
+                    id: EntryId::new("e3"),
+                    parent: Some(EntryId::new("e2")),
+                    kind: EntryKind::Message(Message { role: Role::User, content: vec![tool_res("c2", "r2", false)] }),
+                },
+                30,
+            ),
+            (
+                Entry {
+                    id: EntryId::new("e4"),
+                    parent: Some(EntryId::new("e3")),
+                    kind: EntryKind::Message(Message { role: Role::User, content: vec![tool_res("c1", "r1", false)] }),
+                },
+                40,
+            ),
+            (
+                Entry {
+                    id: EntryId::new("e5"),
+                    parent: Some(EntryId::new("e4")),
+                    kind: EntryKind::Compaction { summary: "sum".into(), first_kept: EntryId::new("e2") },
+                },
+                50,
+            ),
+            (
+                Entry {
+                    id: EntryId::new("e6"),
+                    parent: Some(EntryId::new("e5")),
+                    kind: EntryKind::Message(Message::assistant(vec![tool_use("d1")])),
+                },
+                60,
+            ),
+            (
+                Entry {
+                    id: EntryId::new("e7"),
+                    parent: Some(EntryId::new("e6")),
+                    kind: EntryKind::Message(Message::user_text("next")),
+                },
+                70,
+            ),
+        ];
+
+        let (messages, timestamps) = rebuild_branch_timed(&path).unwrap();
+        assert_eq!(messages.len(), timestamps.len());
+        // [compaction summary(50), assistant c1/c2(20), merged tool results(30), assistant d1(60), synthetic interrupted(60), user next(70)]
+        assert_eq!(timestamps, vec![50, 20, 30, 60, 60, 70]);
+        assert!(messages[0].text().starts_with(SUMMARY_PREFIX));
+        assert_eq!(messages[2].content.len(), 2);
+        assert_eq!(messages[4].content, vec![interrupted_res("d1")]);
+        assert_eq!(messages[5].text(), "next");
     }
 }

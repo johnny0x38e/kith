@@ -7,7 +7,7 @@
 pub mod tokens;
 
 use gpui_kit::component::highlighter::HighlightThemeStyle;
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet, ThemeToken};
 use gpui_kit::{App, Hsla, SharedString, Window, rgba};
 use kith_protocol::config::{AccentColor, EditorTheme};
 use serde::Deserialize;
@@ -22,9 +22,19 @@ pub(super) const FAINT_OPACITY: f32 = 0.76;
 
 static TEXT_MUTED: Mutex<Option<Hsla>> = Mutex::new(None);
 
+#[derive(Clone, Copy)]
+struct ModalOverlay(Hsla);
+
+impl gpui_kit::Global for ModalOverlay {}
+
 /// Secondary text color from the active theme, before placeholder softening.
 pub(super) fn text_muted(theme: &Theme) -> Hsla {
     TEXT_MUTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or(theme.muted_foreground)
+}
+
+/// Modal backdrop tint redirected from `theme.overlay` so it paints inside the rounded window frame.
+pub(super) fn modal_overlay_color(cx: &App) -> Hsla {
+    cx.try_global::<ModalOverlay>().map_or_else(|| Theme::global(cx).overlay, |saved| saved.0)
 }
 
 const THEME_JSON: &str = include_str!("../assets/theme/kith.json");
@@ -765,6 +775,76 @@ const GARNET_DARK: AccentPalette = AccentPalette {
     success_foreground: "#7fd19d",
 };
 
+/// Cloud: pure white canvas with a soft neutral sidebar and clear blue accent.
+const CLOUD_LIGHT: AccentPalette = AccentPalette {
+    background: "#ffffff",
+    sidebar: "#f9f9f9",
+    muted: "#f9f9f9",
+    muted_foreground: "#5d5d5d",
+    border: "#00000014",
+    input_border: "#0000001c",
+    sidebar_border: "#00000012",
+    accent: "#0000000a",
+    sidebar_accent: "#0000000e",
+    secondary: "#f4f4f4",
+    secondary_hover: "#ececec",
+    secondary_active: "#e3e3e3",
+    primary: "#1170d1",
+    primary_foreground: "#ffffff",
+    primary_hover: "#0e60b5",
+    primary_active: "#0b5099",
+    ring: "#5da0e8",
+    link: "#0f62b8",
+    link_hover: "#0b4e94",
+    link_active: "#083c73",
+    selection: "#1170d12b",
+    drop_target: "#1170d126",
+    switch: "#d4d4d4",
+    switch_thumb: "#ffffff",
+    foreground: "#0d0d0d",
+    list: "#ffffff",
+    caret: "#0d0d0d",
+    scrollbar_thumb: "#0d0d0d29",
+    scrollbar_thumb_hover: "#0d0d0d42",
+    success: "#137538",
+    success_foreground: "#12652f",
+};
+
+/// Cloud: neutral charcoal canvas with a lifted sidebar and clear blue accent.
+const CLOUD_DARK: AccentPalette = AccentPalette {
+    background: "#202020",
+    sidebar: "#282828",
+    muted: "#2a2a2a",
+    muted_foreground: "#a3a3a3",
+    border: "#ffffff14",
+    input_border: "#ffffff1c",
+    sidebar_border: "#ffffff12",
+    accent: "#ffffff0d",
+    sidebar_accent: "#ffffff16",
+    secondary: "#303030",
+    secondary_hover: "#3a3a3a",
+    secondary_active: "#454545",
+    primary: "#2589e8",
+    primary_foreground: "#ffffff",
+    primary_hover: "#3a98f0",
+    primary_active: "#1876d2",
+    ring: "#6ab0f5",
+    link: "#6db4f7",
+    link_hover: "#94c9fa",
+    link_active: "#3a98f0",
+    selection: "#2589e840",
+    drop_target: "#2589e833",
+    switch: "#525252",
+    switch_thumb: "#ffffff",
+    foreground: "#ececec",
+    list: "#202020",
+    caret: "#ececec",
+    scrollbar_thumb: "#ffffff2e",
+    scrollbar_thumb_hover: "#ffffff4a",
+    success: "#6bd586",
+    success_foreground: "#6bd586",
+};
+
 fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette> {
     match (accent, dark) {
         (AccentColor::Ink, false) => Some(&INK_LIGHT),
@@ -787,6 +867,8 @@ fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette
         (AccentColor::Fjord, true) => Some(&FJORD_DARK),
         (AccentColor::Garnet, false) => Some(&GARNET_LIGHT),
         (AccentColor::Garnet, true) => Some(&GARNET_DARK),
+        (AccentColor::Cloud, false) => Some(&CLOUD_LIGHT),
+        (AccentColor::Cloud, true) => Some(&CLOUD_DARK),
     }
 }
 
@@ -813,6 +895,8 @@ pub fn accent_swatch(accent: AccentColor, dark: bool) -> Hsla {
         (AccentColor::Fjord, true) => 0x4bc0c8ff,
         (AccentColor::Garnet, false) => 0x842438ff,
         (AccentColor::Garnet, true) => 0xd96c82ff,
+        (AccentColor::Cloud, false) => 0x1170d1ff,
+        (AccentColor::Cloud, true) => 0x2589e8ff,
     };
     Hsla::from(rgba(packed))
 }
@@ -1014,7 +1098,21 @@ pub(super) fn apply_palette(
     }
     Theme::change(mode, window, cx);
     soften_placeholder_color(cx);
+    redirect_modal_overlay(cx);
     apply_scrollbar_inset(cx);
+}
+
+/// Toggle whether `Root` and `Sidebar` paint their rendered background transparently while
+/// keeping `theme.colors.background` and `theme.colors.sidebar` as opaque representative colors.
+pub fn set_surface_transparency(transparent_root: bool, transparent_sidebar: bool, cx: &mut App) {
+    Theme::update(cx, |theme| {
+        let bg = theme.colors.background;
+        let sb = theme.colors.sidebar;
+        theme.tokens.background =
+            ThemeToken::new(bg, if transparent_root { gpui_kit::transparent_black().into() } else { bg.into() });
+        theme.tokens.sidebar =
+            ThemeToken::new(sb, if transparent_sidebar { gpui_kit::transparent_black().into() } else { sb.into() });
+    });
 }
 
 pub(super) fn apply_sizes(prefs: kith_protocol::config::DisplayPrefs, cx: &mut App) {
@@ -1030,6 +1128,7 @@ pub(super) fn apply_sizes(prefs: kith_protocol::config::DisplayPrefs, cx: &mut A
 pub fn init(cx: &mut App) {
     register_fonts(cx);
     install_theme(cx);
+    gpui_kit::base::Root::register_plugin::<ModalOverlayPlugin>(cx, |_, _| ModalOverlayPlugin);
 }
 
 /// Register the fonts both clients ship. Web renders CJK glyphs uniformly via Canvas fallback.
@@ -1066,8 +1165,64 @@ fn install_theme(cx: &mut App) {
     });
     Theme::change(mode, None, cx);
     soften_placeholder_color(cx);
+    redirect_modal_overlay(cx);
     apply_scrollbar_inset(cx);
     cx.observe_global::<Theme>(apply_scrollbar_inset).detach();
+}
+
+/// `gpui-component` paints dialog backdrops via `anchored()`/`deferred()` outside `WindowBorder`'s
+/// rounded clip. Save `theme.overlay` and clear it on the theme so `ModalOverlayPlugin` paints the
+/// scrim inside `#root` with `window_corner_radii`, while `Dialog` keeps click-to-close, Escape,
+/// focus trap, and occlusion intact.
+fn redirect_modal_overlay(cx: &mut App) {
+    let overlay = Theme::global(cx).overlay;
+    if overlay.a > 0. {
+        cx.set_global(ModalOverlay(overlay));
+        Theme::update(cx, |theme| {
+            theme.overlay = gpui_kit::transparent_black();
+        });
+    }
+}
+
+struct ModalOverlayPlugin;
+
+impl gpui_kit::Render for ModalOverlayPlugin {
+    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        gpui_kit::Empty
+    }
+}
+
+impl gpui_kit::base::RootPlugin for ModalOverlayPlugin {
+    fn has_open_layers(&self, _: &App) -> bool {
+        false
+    }
+
+    fn style(&self, surface: &mut gpui_kit::Stateful<gpui_kit::Div>, _: &mut Window, _: &mut App) {
+        use gpui_kit::{IntoElement as _, ParentElement as _, Styled as _};
+
+        let scrim = gpui_kit::canvas(
+            |bounds, window, cx| {
+                use gpui_kit::component::WindowExt as _;
+                if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                    let overlay = modal_overlay_color(cx);
+                    if overlay.a > 0. {
+                        return Some((bounds, overlay, gpui_kit::component::window_corner_radii(window, cx)));
+                    }
+                }
+                None
+            },
+            |_, state, window, _| {
+                if let Some((bounds, overlay, radii)) = state {
+                    let mut quad = gpui_kit::fill(bounds, overlay);
+                    quad.corner_radii = radii;
+                    window.paint_quad(quad);
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        surface.extend([scrim.into_any_element()]);
+    }
 }
 
 /// gpui-kit paints input placeholders with `muted.foreground`. Keep that token for secondary
@@ -1331,6 +1486,8 @@ mod tests {
                 (AccentColor::Fjord, ThemeMode::Dark, "#121518", "#0c0e10", "#4bc0c8"),
                 (AccentColor::Garnet, ThemeMode::Light, "#f6f4f1", "#ece9e5", "#842438"),
                 (AccentColor::Garnet, ThemeMode::Dark, "#161415", "#0f0d0e", "#d96c82"),
+                (AccentColor::Cloud, ThemeMode::Light, "#ffffff", "#f9f9f9", "#1170d1"),
+                (AccentColor::Cloud, ThemeMode::Dark, "#202020", "#282828", "#2589e8"),
             ];
             for (accent, mode, bg, sidebar, primary) in cases {
                 apply_palette(accent, EditorTheme::Kith, mode, None, cx);
@@ -1381,6 +1538,8 @@ mod tests {
                 (AccentColor::Fjord, ThemeMode::Dark, "#eef1f3", "#68d198"),
                 (AccentColor::Garnet, ThemeMode::Light, "#1a1617", "#245e3f"),
                 (AccentColor::Garnet, ThemeMode::Dark, "#f3efee", "#7fd19d"),
+                (AccentColor::Cloud, ThemeMode::Light, "#0d0d0d", "#12652f"),
+                (AccentColor::Cloud, ThemeMode::Dark, "#ececec", "#6bd586"),
             ];
             assert_eq!(expected.len(), AccentColor::ALL.len() * 2);
             for (accent, mode, fg, add) in expected {
@@ -1497,5 +1656,30 @@ mod tests {
         });
         cx.run_until_parked();
         assert_inset(cx, "after Theme::change");
+    }
+
+    #[gpui::test]
+    fn surface_transparency_clears_painted_tokens_without_changing_colors(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            apply_palette(AccentColor::Cloud, EditorTheme::Kith, ThemeMode::Dark, None, cx);
+            let solid_bg = Theme::global(cx).background;
+            let solid_sidebar = Theme::global(cx).sidebar;
+
+            set_surface_transparency(true, true, cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.background, solid_bg);
+            assert_eq!(theme.sidebar, solid_sidebar);
+            assert_eq!(theme.tokens.background.color, solid_bg);
+            assert_eq!(theme.tokens.background.background, gpui_kit::transparent_black().into());
+            assert_eq!(theme.tokens.sidebar.color, solid_sidebar);
+            assert_eq!(theme.tokens.sidebar.background, gpui_kit::transparent_black().into());
+
+            set_surface_transparency(false, false, cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.tokens.background.background, solid_bg.into());
+            assert_eq!(theme.tokens.sidebar.background, solid_sidebar.into());
+        });
     }
 }

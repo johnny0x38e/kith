@@ -280,6 +280,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],

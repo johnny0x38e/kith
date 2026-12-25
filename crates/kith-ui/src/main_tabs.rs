@@ -7,17 +7,151 @@ use super::i18n::t_args;
 use super::live::UiCmd;
 use super::tabs::{SessionTabs, TabKind, is_markdown_path, preview_language};
 use super::tooltip::CaptionTooltipExt as _;
-use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use super::ui_prefs::MarkdownPreviewMode;
+use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::text::{FrontmatterPlugin, MarkdownExtensions, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::config::{DiffChangeStyle, PreviewLayout};
 use kith_protocol::ids::ToolCallId;
+use std::sync::LazyLock;
+
+static DOC_MARKDOWN_EXTENSIONS: LazyLock<MarkdownExtensions> =
+    LazyLock::new(|| MarkdownExtensions::default().frontmatter().plugin(FrontmatterPlugin::new()).parser_revision(1));
+
+fn document_markdown_style(kit: &KithTokens) -> TextViewStyle {
+    let scale = kit.ui_scale;
+    let mut table = StyleRefinement::default();
+    table.overflow.x = Some(Overflow::Scroll);
+    TextViewStyle::default()
+        .paragraph_gap(rems(1.0))
+        .heading_font_size(move |level, _| match level {
+            1 => px(24. * scale),
+            2 => px(19. * scale),
+            3 => px(16. * scale),
+            4 => px(14.5 * scale),
+            _ => px(tokens::BODY_SIZE * scale),
+        })
+        .code_block(
+            StyleRefinement::default()
+                .rounded(px(tokens::CARD_RADIUS))
+                .pt(px(44.))
+                .text_size(kit.code_size)
+                .line_height(kit.code_size * 1.55),
+        )
+        .table(table)
+        .table_head(StyleRefinement::default().font_weight(FontWeight::SEMIBOLD))
+        .table_cell(StyleRefinement::default().px(px(12.)).py(px(8.)))
+        .inline_code(HighlightStyle { background_color: Some(kit.inline_code_background), ..Default::default() })
+}
+
+fn render_markdown_document(
+    id: &'static str,
+    state: &Entity<TextViewState>,
+    max_width: Option<u16>,
+    theme: &Theme,
+) -> AnyElement {
+    let kit = theme.kit();
+    let column_id: SharedString = format!("{id}-column").into();
+    div()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scroll()
+        .child(
+            div().w_full().min_w_0().px(px(28.)).pt(px(20.)).pb(px(48.)).child(
+                div()
+                    .id(column_id)
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .when_some(max_width, |el, width| el.max_w(px(f32::from(width))).mx_auto())
+                    .child(super::chat::reply_with_code_actions(
+                        TextView::new(state)
+                            .text_body()
+                            .line_height(relative(1.7))
+                            .text_color(theme.foreground)
+                            .style(document_markdown_style(&kit))
+                            .blockquote_style(
+                                StyleRefinement::default()
+                                    .border_l_2()
+                                    .border_color(kit.border_strong)
+                                    .pl(px(14.))
+                                    .text_color(kit.text_muted),
+                            )
+                            .list_style(StyleRefinement::default().text_color(kit.text_muted))
+                            .inline_code_style(
+                                StyleRefinement::default().px(px(4.)).py(px(1.)).rounded(px(tokens::BADGE_RADIUS)),
+                            )
+                            .markdown_extensions(DOC_MARKDOWN_EXTENSIONS.clone()),
+                    )),
+            ),
+        )
+        .into_any_element()
+}
+
+fn preview_mode_toggle(
+    group_id: &'static str,
+    preview_id: &'static str,
+    source_id: &'static str,
+    rendered: bool,
+    theme: &Theme,
+    on_preview: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_source: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let kit = theme.kit();
+    let size = tokens::SETTINGS_CHOICE_HEIGHT - 2. * tokens::SETTINGS_SEGMENT_INSET;
+    let radius = tokens::CONTROL_RADIUS - tokens::SETTINGS_SEGMENT_INSET;
+    super::settings::segment_bar(&kit)
+        .id(group_id)
+        .test_support()
+        .flex_none()
+        .child(
+            Button::new(preview_id)
+                .ghost()
+                .small()
+                .h(px(size))
+                .w(px(size))
+                .p_0()
+                .rounded(px(radius))
+                .when(rendered, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                .toggled(rendered)
+                .icon(Icon::new(IconName::Eye).size(px(tokens::ICON_SIZE_SMALL)).text_color(if rendered {
+                    theme.foreground
+                } else {
+                    kit.text_muted
+                }))
+                .caption_tooltip(t("files-preview-rendered"))
+                .on_click(on_preview),
+        )
+        .child(
+            Button::new(source_id)
+                .ghost()
+                .small()
+                .h(px(size))
+                .w(px(size))
+                .p_0()
+                .rounded(px(radius))
+                .when(!rendered, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                .toggled(!rendered)
+                .icon(
+                    Icon::new(gpui_kit::assets::IconName::FileCode)
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(if !rendered { theme.foreground } else { kit.text_muted }),
+                )
+                .caption_tooltip(t("files-preview-source"))
+                .on_click(on_source),
+        )
+        .into_any_element()
+}
 
 struct TurnDiffNav {
     turn: u32,
@@ -322,7 +456,12 @@ impl AppView {
                 });
                 let local = self.is_local_desktop();
                 let markdown = is_markdown_path(art.as_ref().map_or(rel_path.as_str(), |a| a.target.as_str()));
-                let rendered = markdown && artifact_id.as_ref().is_none_or(|id| !self.artifact_source.contains(id));
+                let rendered = markdown
+                    && artifact_id
+                        .as_ref()
+                        .and_then(|id| self.artifact_preview_mode.get(id).copied())
+                        .unwrap_or(self.ui_prefs.markdown_default_mode)
+                        == MarkdownPreviewMode::Preview;
                 let mut header = h_flex()
                     .id("artifact-preview-header")
                     .test_support()
@@ -331,6 +470,9 @@ impl AppView {
                     .min_w_0()
                     .items_center()
                     .gap(px(tokens::SPACE_2))
+                    .pb(px(tokens::SPACE_2))
+                    .border_b_1()
+                    .border_color(theme.kit().border_muted)
                     .child(
                         div()
                             .id("artifact-preview-path")
@@ -357,34 +499,21 @@ impl AppView {
                     let download_art = a.clone();
                     if can_toggle && let Some(id) = toggle_id.clone() {
                         let to_source = id.clone();
-                        header = header.child(
-                            h_flex()
-                                .id("artifact-preview-mode")
-                                .test_support()
-                                .flex_none()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("artifact-preview-rendered")
-                                        .small()
-                                        .label(t("files-preview-rendered"))
-                                        .selected(rendered)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.artifact_source.remove(&id);
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("artifact-preview-source")
-                                        .small()
-                                        .label(t("files-preview-source"))
-                                        .selected(!rendered)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.artifact_source.insert(to_source.clone());
-                                            cx.notify();
-                                        })),
-                                ),
-                        );
+                        header = header.child(preview_mode_toggle(
+                            "artifact-preview-mode",
+                            "artifact-preview-rendered",
+                            "artifact-preview-source",
+                            rendered,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.artifact_preview_mode.insert(id.clone(), MarkdownPreviewMode::Preview);
+                                cx.notify();
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                this.artifact_preview_mode.insert(to_source.clone(), MarkdownPreviewMode::Source);
+                                cx.notify();
+                            }),
+                        ));
                     }
                     if local {
                         header = header
@@ -451,22 +580,12 @@ impl AppView {
                                 Some(state)
                             });
                             match markdown_state {
-                                Some(state) => div()
-                                    .id("artifact-markdown-preview")
-                                    .test_support()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .min_w_0()
-                                    .overflow_y_scroll()
-                                    .child(
-                                        div().w_full().min_w_0().child(super::chat::reply_with_code_actions(
-                                            TextView::new(&state)
-                                                .text_body()
-                                                .text_color(theme.foreground)
-                                                .style(super::chat::reply_style(&theme.kit())),
-                                        )),
-                                    )
-                                    .into_any_element(),
+                                Some(state) => render_markdown_document(
+                                    "artifact-markdown-preview",
+                                    &state,
+                                    self.ui_prefs.markdown_preview_width,
+                                    &theme,
+                                ),
                                 None => unavailable(cx),
                             }
                         } else if let Some(id) = artifact_id {
@@ -622,7 +741,12 @@ impl AppView {
             TabKind::File { rel_path } => {
                 let markdown = is_markdown_path(rel_path);
                 let key = self.file_tree.root().map(|root| self.preview_cache_key(root.join(rel_path)));
-                let rendered = markdown && key.as_ref().is_some_and(|key| !self.file_preview_source.contains(key));
+                let rendered = markdown
+                    && key
+                        .as_ref()
+                        .and_then(|key| self.file_preview_mode.get(key).copied())
+                        .unwrap_or(self.ui_prefs.markdown_default_mode)
+                        == MarkdownPreviewMode::Preview;
                 let Some(state) = self.file_preview(rel_path, window, cx) else {
                     return unavailable(cx);
                 };
@@ -634,6 +758,9 @@ impl AppView {
                     .min_w_0()
                     .items_center()
                     .gap(px(tokens::SPACE_2))
+                    .pb(px(tokens::SPACE_2))
+                    .border_b_1()
+                    .border_color(theme.kit().border_muted)
                     .child(
                         div()
                             .id("file-preview-path")
@@ -648,38 +775,25 @@ impl AppView {
                 if markdown {
                     let toggle_key = key.clone();
                     let source_key = key.clone();
-                    header = header.child(
-                        h_flex()
-                            .id("file-preview-mode")
-                            .test_support()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Button::new("file-preview-rendered")
-                                    .small()
-                                    .label(t("files-preview-rendered"))
-                                    .selected(rendered)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(key) = &toggle_key {
-                                            this.file_preview_source.remove(key);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("file-preview-source")
-                                    .small()
-                                    .label(t("files-preview-source"))
-                                    .selected(!rendered)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(key) = &source_key {
-                                            this.file_preview_source.insert(key.clone());
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
+                    header = header.child(preview_mode_toggle(
+                        "file-preview-mode",
+                        "file-preview-rendered",
+                        "file-preview-source",
+                        rendered,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(key) = &toggle_key {
+                                this.file_preview_mode.insert(key.clone(), MarkdownPreviewMode::Preview);
+                            }
+                            cx.notify();
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(key) = &source_key {
+                                this.file_preview_mode.insert(key.clone(), MarkdownPreviewMode::Source);
+                            }
+                            cx.notify();
+                        }),
+                    ));
                 }
                 let body = if rendered {
                     let Some(markdown_state) =
@@ -687,22 +801,12 @@ impl AppView {
                     else {
                         return unavailable(cx);
                     };
-                    div()
-                        .id("file-preview-markdown")
-                        .test_support()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .child(
-                            div().w_full().min_w_0().child(super::chat::reply_with_code_actions(
-                                TextView::new(&markdown_state)
-                                    .text_body()
-                                    .text_color(theme.foreground)
-                                    .style(super::chat::reply_style(&theme.kit())),
-                            )),
-                        )
-                        .into_any_element()
+                    render_markdown_document(
+                        "file-preview-markdown",
+                        &markdown_state,
+                        self.ui_prefs.markdown_preview_width,
+                        &theme,
+                    )
                 } else {
                     div()
                         .flex_1()

@@ -102,6 +102,9 @@ pub struct EntrySummary {
     /// Full message text for restoring a forked prompt. Empty for non-message entries.
     #[serde(default)]
     pub text: String,
+    /// Unix timestamp in milliseconds when the entry was created.
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// Outcome of a manual compaction request (`POST /v1/sessions/{id}/compact`).
@@ -131,6 +134,9 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub generation: Option<String>,
     pub messages: Vec<Message>,
+    /// Unix millisecond timestamps aligned with `messages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_timestamps: Vec<i64>,
     #[serde(default)]
     pub truncated: bool,
     #[serde(default)]
@@ -164,8 +170,14 @@ impl SessionSnapshot {
     pub(crate) fn into_tail(mut self) -> Self {
         if let Some(leaf) = self.leaf_entry_id.clone() {
             let before = self.messages.len();
-            let (page, outline) = tail_history_page(std::mem::take(&mut self.messages), leaf, before);
+            let (page, outline) = tail_history_page(
+                std::mem::take(&mut self.messages),
+                std::mem::take(&mut self.message_timestamps),
+                leaf,
+                before,
+            );
             self.messages = page.messages;
+            self.message_timestamps = page.message_timestamps;
             self.truncated = page.truncated;
             self.history_cursor = page.history_cursor;
             self.history_outline = outline;
@@ -184,6 +196,7 @@ fn history_start(messages: &[Message], before: usize, from: Option<usize>) -> us
 
 fn build_history_page(
     mut messages: Vec<Message>,
+    mut timestamps: Vec<i64>,
     leaf: EntryId,
     before: usize,
     start: usize,
@@ -202,27 +215,32 @@ fn build_history_page(
     });
     messages.truncate(before);
     let messages = messages.split_off(start);
-    HistoryPage { messages, truncated: history_cursor.is_some(), history_cursor }
+    timestamps.resize(before, 0);
+    let message_timestamps = timestamps.split_off(start);
+    HistoryPage { messages, message_timestamps, truncated: history_cursor.is_some(), history_cursor }
 }
 
 fn history_page(
     messages: Vec<Message>,
+    timestamps: Vec<i64>,
     leaf: EntryId,
     before: usize,
     from: Option<usize>,
 ) -> kith_protocol::history::HistoryPage {
     let start = history_start(&messages, before, from);
-    build_history_page(messages, leaf, before, start)
+    build_history_page(messages, timestamps, leaf, before, start)
 }
 
 fn tail_history_page(
     messages: Vec<Message>,
+    mut timestamps: Vec<i64>,
     leaf: EntryId,
     before: usize,
 ) -> (kith_protocol::history::HistoryPage, Vec<kith_protocol::history::HistoryPrompt>) {
     let start = history_start(&messages, before, None);
-    let outline = kith_protocol::history::outline(&messages[..start]);
-    (build_history_page(messages, leaf, before, start), outline)
+    timestamps.resize(messages.len(), 0);
+    let outline = kith_protocol::history::outline_with_timestamps(&messages[..start], &timestamps[..start]);
+    (build_history_page(messages, timestamps, leaf, before, start), outline)
 }
 
 /// Errors returned while reading from an [`EventSubscription`].
@@ -1593,6 +1611,7 @@ impl SessionManager {
         let (
             meta,
             messages,
+            message_timestamps,
             entries,
             usage,
             project_usage,
@@ -1629,14 +1648,15 @@ impl SessionManager {
                     _ => None,
                 });
                 let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
-                let (messages, entries) = match &meta.leaf_entry_id {
+                let (messages, message_timestamps, entries) = match &meta.leaf_entry_id {
                     Some(leaf) => {
-                        let raw = s.load_branch_entries(&sid, leaf)?;
-                        let messages = kith_core::session::rebuild_branch(&raw).map_err(StoreError::Invalid)?;
-                        let entries = raw.iter().map(summarize_entry).collect();
-                        (messages, entries)
+                        let raw = s.load_branch_entries_timed(&sid, leaf)?;
+                        let (messages, timestamps) =
+                            kith_core::session::rebuild_branch_timed(&raw).map_err(StoreError::Invalid)?;
+                        let entries = raw.iter().map(|(entry, ts)| summarize_entry(entry, *ts)).collect();
+                        (messages, timestamps, entries)
                     }
-                    None => (Vec::new(), Vec::new()),
+                    None => (Vec::new(), Vec::new(), Vec::new()),
                 };
                 let usage = kith_store::usage_repo::UsageRepository::new(&s.conn).session_summary(&sid, 0)?;
                 let project_usage = meta
@@ -1648,6 +1668,7 @@ impl SessionManager {
                 Ok((
                     meta,
                     messages,
+                    message_timestamps,
                     entries,
                     usage,
                     project_usage,
@@ -1701,6 +1722,7 @@ impl SessionManager {
             last_event_seq: meta.last_event_seq,
             generation: None,
             messages,
+            message_timestamps,
             truncated: false,
             history_cursor: None,
             history_outline: Vec::new(),
@@ -1729,11 +1751,11 @@ impl SessionManager {
             .inner
             .store
             .call(move |store| {
-                let messages = store.load_branch(&session, &leaf)?;
+                let (messages, timestamps) = store.load_branch_timed(&session, &leaf)?;
                 if before == 0 || before > messages.len() || from.is_some_and(|target| target >= before) {
                     return Err(StoreError::Invalid("invalid history cursor".into()));
                 }
-                Ok(history_page(messages, leaf, before, from))
+                Ok(history_page(messages, timestamps, leaf, before, from))
             })
             .await?;
         Ok(page)
@@ -3044,7 +3066,7 @@ impl SessionManager {
     }
 }
 
-fn summarize_entry(entry: &Entry) -> EntrySummary {
+fn summarize_entry(entry: &Entry, created_at: i64) -> EntrySummary {
     let (kind, raw) = match &entry.kind {
         EntryKind::Message(msg) => {
             let role = match msg.role {
@@ -3077,7 +3099,7 @@ fn summarize_entry(entry: &Entry) -> EntrySummary {
         EntryKind::Message(msg) => msg.text(),
         _ => String::new(),
     };
-    EntrySummary { id: entry.id.clone(), kind, preview, text }
+    EntrySummary { id: entry.id.clone(), kind, preview, text, created_at }
 }
 
 fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::config::RunLimits) {
@@ -3436,19 +3458,24 @@ mod tests {
             });
         }
         let leaf = EntryId::new("leaf");
-        let (page, outline) = tail_history_page(messages.clone(), leaf.clone(), messages.len());
+        let timestamps: Vec<i64> = (0..messages.len() as i64).map(|i| 1_000 + i * 100).collect();
+        let (page, outline) = tail_history_page(messages.clone(), timestamps.clone(), leaf.clone(), messages.len());
         assert_eq!(page.messages, messages[3..]);
+        assert_eq!(page.message_timestamps, timestamps[3..]);
         assert_eq!(outline.len(), 1);
         assert_eq!(outline[0].message_index, 0);
         assert_eq!(outline[0].question, "first prompt");
+        assert_eq!(outline[0].created_at, timestamps[0]);
         let cursor = page.history_cursor.unwrap();
         assert_eq!(cursor.before, 3);
         assert_eq!(cursor.skipped_questions, 1);
-        let older = history_page(messages.clone(), leaf.clone(), cursor.before, None);
+        let older = history_page(messages.clone(), timestamps.clone(), leaf.clone(), cursor.before, None);
         assert_eq!(older.messages, messages[..3]);
+        assert_eq!(older.message_timestamps, timestamps[..3]);
         assert!(!older.truncated);
-        let jumped = history_page(messages.clone(), leaf, cursor.before, Some(0));
+        let jumped = history_page(messages.clone(), timestamps.clone(), leaf, cursor.before, Some(0));
         assert_eq!(jumped.messages, messages[..3]);
+        assert_eq!(jumped.message_timestamps, timestamps[..3]);
         assert!(!jumped.truncated);
     }
 

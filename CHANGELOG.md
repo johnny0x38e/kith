@@ -13,6 +13,16 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Keep the Command Palette and all modal dialogs opaque (`theme.background`) when sidebar translucency or a wallpaper is enabled, and only clear `tokens.background` while native sidebar blur is active. Redirect `theme.overlay` to a rounded scrim painted inside `#root` (`WindowBorder`) via `ModalOverlayPlugin`, preventing square corner bleed behind dialogs on Linux client-decorated windows.
+- Allow dismissing other-service "session error" alerts in the desktop sidebar footer directly with the close button, and automatically acknowledge them when opening the errored session. Acknowledged session markers persist locally in `ui.json` across restarts until a newer error event arrives, and are pruned once the session recovers or is removed.
+- Add the Cloud (晴云) appearance palette inspired by ChatGPT (pure white canvas with soft neutral sidebar in light mode, neutral `#202020` canvas with `#282828` sidebar in dark mode, clear blue accent), bringing the coordinated light/dark palettes to eleven with contrast checks.
+- Add sidebar opacity (100% opaque default, 85/75/65/55%) and app background image settings under Appearance & layout → Background. Lowering sidebar opacity without a background image enables native blurred window translucency on desktop (`WindowBackgroundAppearance::Blurred`); choosing a PNG/JPEG/GIF/WebP background image renders it behind the window with a configurable readability veil (85/75/65/55%), stored locally next to `ui.json` on desktop (up to 15 MiB) or in `localStorage` on Web (up to 2 MiB).
+- Unify conversation metadata styling: user message and assistant reply copy/quote icons, `HH:MM` timestamps, separator dots, and turn duration/speed stats all use `text_muted` at 13 px (`text_ui_small`).
+- Improve Markdown file and artifact preview typography with a dedicated document style (scaled H1–H4 headings, 1.7 line height, `1rem` paragraph spacing, horizontally scrollable tables, softer blockquotes/lists, rounded inline code, and YAML frontmatter tables via `FrontmatterPlugin`). Replace the text toggle with compact `Eye` / `FileCode` icon buttons labeled Preview / Source, and add Appearance & layout settings for default Markdown view mode (default Preview) and preview width (default 700 px, presets 600–1000 px or Full).
+- Add timestamps across the conversation and sidebar: user messages and assistant replies now always show local `HH:MM` (with full `YYYY-MM-DD HH:MM:SS` on hover), natural-day date dividers separate days, and history-rail previews include the prompt time. Sidebar session rows show single-line relative times on the right and refresh every minute.
+- Add sidebar sorting and grouping options (next to Add project): group by Project, Date (Today / Yesterday / Last 7 days / Last 30 days / Older), or None; sort by Last updated, Created, or Name in ascending or descending order, saved per device/browser with a dot indicator when non-default. Grouped lists cap each group at 6 visible sessions with a “Show N more” / “Show less” toggle, and switching to a hidden session auto-expands its group.
+- Propagate entry timestamps from SQLite through `SessionSnapshot`, `HistoryPage`, and `EntrySummary` without modifying `Message`, and unify local timezone handling across desktop (captured before threads spawn) and Web (browser timezone offset).
+
 - The R3 approval risk badge is now labelled "High risk" instead of "Externally visible", matching what R3 actually covers (destructive, irreversible, or outward-visible actions).
 
 - The aggregated Artifacts page now paginates rows, 20 per page, with a standard pager at the bottom; changing kind, project, or search resets to page 1.
@@ -137,6 +147,16 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Input placeholders now use the fainter text color, so hint text sits behind typed content. The sidebar footer no longer adds extra padding below the service card.
 
 ### 简体中文
+
+- 开启左侧栏透明或背景图片时，命令面板与所有弹窗始终保持不透明（`theme.background`），仅在原生毛玻璃启用时才清空 `tokens.background`。通过 `ModalOverlayPlugin` 将模态遮罩改画在 `#root`（`WindowBorder`）内并沿用 `window_corner_radii`，修复 Linux 客户端自绘窗口打开命令面板或弹窗时四角露出直角的问题。
+- 支持直接关闭桌面端侧栏底部的其他服务「会话出错」提示，打开对应出错会话时也会自动标记为已读。记录按会话保存在本机 `ui.json`（跨重启有效），直到同一会话出现更新的错误事件才重新提示，会话恢复或移除后自动清理。
+- 新增「晴云」（Cloud）主题配色，浅色为纯白主区与柔和中性侧栏，深色为 `#202020` 主区与 `#282828` 侧栏，搭配蓝色强调色，共 11 套协调浅深配色并通过对比度检查。
+- 「设置 → 外观与布局」新增「背景」卡片：支持左侧栏透明度（默认不透明 100%，可选 85% / 75% / 65% / 55%，未设置背景图时在桌面端启用系统窗口毛玻璃 `WindowBackgroundAppearance::Blurred`）与全局背景图片（PNG/JPEG/GIF/WebP，桌面端原子保存在 `ui.json` 同目录且上限 15 MiB，Web 端保存在 `localStorage` 且上限 2 MiB，支持 85% / 75% / 65% / 55% 可读性遮罩和一键移除）。
+- 统一对话消息底部元信息样式：用户消息和助手回复的复制/引用图标、`HH:MM` 时间戳、分隔点以及回合耗时与输出速度统一使用 13px（`text_ui_small`）与 `text_muted` 颜色。
+- 改进 Markdown 文件与产物预览排版：改用独立的文档样式（拉开 H1–H4 标题层级、1.7 行高、`1rem` 段间距、表格横向滚动、弱化引用与列表、圆角行内代码，并启用 `FrontmatterPlugin` 渲染 YAML 元数据）。页头「已渲染」改名为「预览」，切换控件改为紧凑双图标按钮（`Eye` / `FileCode`），并在「设置 → 外观与布局」新增 Markdown 默认视图（默认预览）和预览宽度（默认 700 px，可选 600–1000 px 或全宽）设置。
+- 对话与侧栏补齐时间展示：用户消息和助手回复下方常显本地 `HH:MM`（悬停查看完整 `YYYY-MM-DD HH:MM:SS`），首条消息前和跨自然日处显示日期分隔线，左侧历史导航悬停预览显示提问时间。侧栏会话行单行右侧显示相对时间并每分钟刷新。
+- 侧栏「添加项目」旁新增「排序与分组」菜单：支持按项目 / 按时间（今天、昨天、最近 7 天、最近 30 天、更早）/ 不分组，按最近活跃 / 创建时间 / 名称排序及升降序，配置保存在当前设备或浏览器，非默认时按钮右上角显示圆点。按项目和按时间分组时每个分组默认显示 6 条会话，超出收起为「再显示 N 项」/「收起」，打开隐藏会话会自动展开所属分组。
+- 从 SQLite 经 `SessionSnapshot`、`HistoryPage`、`EntrySummary` 透传条目时间戳（不改动 `Message`），并统一桌面端（启动前捕获本地时区偏移）与 Web 端（读取浏览器时区偏移）的时间格式化，同时迁移产物和归档时间。
 
 - 审批卡片的 R3 风险徽章文案由「对外可见」改为「高风险」，与 R3 的实际含义一致（破坏性、不可撤销或对外可见的操作）。
 

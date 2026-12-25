@@ -453,6 +453,7 @@ impl AppView {
             content = content.child(link);
         }
         let body = if narrow {
+            let workspace_bg = self.workspace_surface_color(&theme);
             let service_label = self.settings_current_service_label();
             let can_manage_services = self.can_manage_services();
             let tab_choices: Vec<(SettingsTab, Option<&'static str>, SettingsChoice)> = SETTINGS_TABS
@@ -509,10 +510,10 @@ impl AppView {
                 .rounded_bl(radii.bottom_left)
                 .rounded_br(radii.bottom_right)
                 .overflow_hidden()
-                .bg(theme.background)
+                .bg(workspace_bg)
                 .child(super::chrome::column_bar(
                     div().id("settings-top-bar"),
-                    theme.background,
+                    workspace_bg,
                     true,
                     true,
                     window,
@@ -562,16 +563,23 @@ impl AppView {
                             cx.notify();
                         })),
                 );
+            let sidebar_bg = self.sidebar_surface_color(&theme);
+            let workspace_bg = self.workspace_surface_color(&theme);
+            let rail_bar_bg = if self.has_wallpaper() || self.sidebar_blur_active() {
+                gpui_kit::transparent_black()
+            } else {
+                theme.sidebar
+            };
             let mut right = v_flex()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .h_full()
-                .bg(theme.background)
+                .bg(workspace_bg)
                 .rounded_br(radii.bottom_right)
                 .child(super::chrome::column_bar(
                     div().id("settings-content-bar"),
-                    theme.background,
+                    workspace_bg,
                     false,
                     true,
                     window,
@@ -590,11 +598,11 @@ impl AppView {
                         .h_full()
                         .flex_none()
                         .rounded_bl(radii.bottom_left)
-                        .bg(theme.sidebar)
+                        .bg(sidebar_bg)
                         .when(!super::chrome::SEPARATE_BAR, |rail| rail.border_r_1().border_color(theme.border))
                         .child(super::chrome::column_bar(
                             div().id("settings-rail-bar"),
-                            theme.sidebar,
+                            rail_bar_bg,
                             true,
                             false,
                             window,
@@ -1283,7 +1291,75 @@ impl AppView {
                     ),
                 ],
             ),
+            self.background_card(theme, kit, cx),
         ]
+    }
+
+    fn background_card(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> AnyElement {
+        let opacity_label = |value: u8| -> SharedString {
+            if value >= 100 { t("settings-sidebar-opacity-opaque") } else { format!("{value}%").into() }
+        };
+        let sidebar_opacity = self.ui_prefs.sidebar_opacity;
+        let opacity_choices = super::ui_prefs::SIDEBAR_OPACITY_PRESETS
+            .into_iter()
+            .map(|value| {
+                choice(
+                    opacity_label(value),
+                    sidebar_opacity == value,
+                    cx.listener(move |this, _, window, cx| this.set_sidebar_opacity(value, window, cx)),
+                )
+            })
+            .collect();
+        let has_wallpaper = self.has_wallpaper();
+        let wallpaper_actions = h_flex()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .child(
+                Button::new("setting-wallpaper-pick")
+                    .outline()
+                    .small()
+                    .label(t(if has_wallpaper { "settings-wallpaper-change" } else { "settings-wallpaper-pick" }))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_wallpaper(window, cx))),
+            )
+            .when(has_wallpaper, |row| {
+                row.child(
+                    Button::new("setting-wallpaper-clear")
+                        .ghost()
+                        .small()
+                        .label(t("settings-wallpaper-clear"))
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_wallpaper(window, cx))),
+                )
+            })
+            .into_any_element();
+        let mut rows = vec![
+            settings_row(
+                theme,
+                t("settings-sidebar-opacity"),
+                Some(t("settings-sidebar-opacity-hint")),
+                settings_choice_button("setting-sidebar-opacity", opacity_label(sidebar_opacity), opacity_choices, kit),
+            ),
+            settings_row(theme, t("settings-wallpaper"), None, wallpaper_actions),
+        ];
+        if has_wallpaper {
+            let overlay = self.ui_prefs.background_overlay_opacity;
+            let overlay_choices = super::ui_prefs::BACKGROUND_OVERLAY_PRESETS
+                .into_iter()
+                .map(|value| {
+                    choice(
+                        format!("{value}%"),
+                        overlay == value,
+                        cx.listener(move |this, _, window, cx| this.set_background_overlay_opacity(value, window, cx)),
+                    )
+                })
+                .collect();
+            rows.push(settings_row(
+                theme,
+                t("settings-wallpaper-overlay"),
+                None,
+                settings_choice_button("setting-wallpaper-overlay", format!("{overlay}%"), overlay_choices, kit),
+            ));
+        }
+        settings_card(theme, kit, t("settings-background"), rows)
     }
 
     fn save_display_prefs(&mut self, display: DisplayPrefs, window: &mut Window, cx: &mut Context<Self>) {
@@ -1348,6 +1424,49 @@ impl AppView {
             )
         })
         .collect();
+        let markdown_modes = [
+            (super::ui_prefs::MarkdownPreviewMode::Preview, "files-preview-rendered"),
+            (super::ui_prefs::MarkdownPreviewMode::Source, "files-preview-source"),
+        ]
+        .into_iter()
+        .map(|(mode, label)| {
+            choice(
+                t(label),
+                self.ui_prefs.markdown_default_mode == mode,
+                cx.listener(move |this, _, window, cx| {
+                    this.ui_prefs.markdown_default_mode = mode;
+                    this.save_ui_prefs(window, cx);
+                    cx.notify();
+                }),
+            )
+        })
+        .collect();
+        let current_md_width = self.ui_prefs.markdown_preview_width;
+        let current_md_width_label =
+            current_md_width.map_or_else(|| t("settings-markdown-width-full"), |w| format!("{w} px").into());
+        let mut md_width_choices: Vec<SettingsChoice> = super::ui_prefs::MARKDOWN_PREVIEW_WIDTH_PRESETS
+            .into_iter()
+            .map(|width| {
+                choice(
+                    format!("{width} px"),
+                    current_md_width == Some(width),
+                    cx.listener(move |this, _, window, cx| {
+                        this.ui_prefs.markdown_preview_width = Some(width);
+                        this.save_ui_prefs(window, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+        md_width_choices.push(choice(
+            t("settings-markdown-width-full"),
+            current_md_width.is_none(),
+            cx.listener(|this, _, window, cx| {
+                this.ui_prefs.markdown_preview_width = None;
+                this.save_ui_prefs(window, cx);
+                cx.notify();
+            }),
+        ));
         vec![
             settings_card(
                 theme,
@@ -1365,6 +1484,25 @@ impl AppView {
                         t("settings-preview-layout"),
                         Some(t("settings-preview-hint")),
                         settings_segmented_control("setting-preview", kit, layouts),
+                    ),
+                ],
+            ),
+            settings_card(
+                theme,
+                kit,
+                t("settings-markdown-preview"),
+                vec![
+                    settings_row(
+                        theme,
+                        t("settings-markdown-default-mode"),
+                        None,
+                        settings_segmented_control("setting-markdown-mode", kit, markdown_modes),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-markdown-width"),
+                        None,
+                        settings_choice_button("setting-markdown-width", current_md_width_label, md_width_choices, kit),
                     ),
                 ],
             ),
@@ -3332,6 +3470,7 @@ fn accent_key(accent: AccentColor) -> &'static str {
         AccentColor::Snow => "settings-accent-snow",
         AccentColor::Fjord => "settings-accent-fjord",
         AccentColor::Garnet => "settings-accent-garnet",
+        AccentColor::Cloud => "settings-accent-cloud",
     }
 }
 
@@ -3340,29 +3479,7 @@ fn session_label_text(session: &SessionSummary) -> String {
 }
 
 fn format_archive_time(ms: i64) -> String {
-    let Ok(utc) = time::OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000)) else {
-        return String::new();
-    };
-    let local = time::UtcOffset::current_local_offset().map(|offset| utc.to_offset(offset)).unwrap_or(utc);
-    if super::i18n::ui_locale().starts_with("zh") {
-        format!(
-            "{}年{}月{}日，{:02}:{:02}",
-            local.year(),
-            u8::from(local.month()),
-            local.day(),
-            local.hour(),
-            local.minute()
-        )
-    } else {
-        format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}",
-            local.year(),
-            u8::from(local.month()),
-            local.day(),
-            local.hour(),
-            local.minute()
-        )
-    }
+    super::time_fmt::format_archive_time(ms)
 }
 
 pub(super) fn tab_label(tab: SettingsTab) -> SharedString {
@@ -3679,6 +3796,7 @@ mod tests {
                 (AccentColor::Snow, "#171717"),
                 (AccentColor::Fjord, "#0f646e"),
                 (AccentColor::Garnet, "#842438"),
+                (AccentColor::Cloud, "#1170d1"),
                 (AccentColor::Ink, "#1c1b1a"),
             ] {
                 window.click(("accent-choice", accent as usize), cx);
@@ -4535,6 +4653,109 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("save-owner-password").is_none());
             assert!(window.try_find("create-device").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn appearance_tab_exposes_markdown_preview_mode_and_width_controls(cx: &mut TestAppContext) {
+        use crate::ui_prefs::{DEFAULT_MARKDOWN_PREVIEW_WIDTH, MarkdownPreviewMode};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
+            window.render_frame(cx);
+
+            assert_eq!(app.read(cx).ui_prefs.markdown_default_mode, MarkdownPreviewMode::Preview);
+            assert_eq!(app.read(cx).ui_prefs.markdown_preview_width, Some(DEFAULT_MARKDOWN_PREVIEW_WIDTH));
+            assert!(window.try_find("setting-markdown-mode").is_some());
+            assert!(window.try_find("setting-markdown-width").is_some());
+
+            // Second segmented choice switches default view to Source.
+            window.click("setting-markdown-mode-1", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).ui_prefs.markdown_default_mode, MarkdownPreviewMode::Source);
+
+            window.click("setting-markdown-mode-0", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).ui_prefs.markdown_default_mode, MarkdownPreviewMode::Preview);
+        });
+    }
+
+    #[gpui::test]
+    fn appearance_tab_exposes_sidebar_opacity_and_wallpaper_controls(cx: &mut TestAppContext) {
+        use crate::ui_prefs::{DEFAULT_BACKGROUND_OVERLAY_OPACITY, DEFAULT_SIDEBAR_OPACITY};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
+            window.render_frame(cx);
+
+            assert_eq!(app.read(cx).ui_prefs.sidebar_opacity, DEFAULT_SIDEBAR_OPACITY);
+            assert_eq!(app.read(cx).ui_prefs.background_overlay_opacity, DEFAULT_BACKGROUND_OVERLAY_OPACITY);
+            assert!(window.try_find("setting-sidebar-opacity").is_some());
+            assert!(window.try_find("setting-wallpaper-pick").is_some());
+            assert!(window.try_find("setting-wallpaper-clear").is_none());
+            assert!(window.try_find("setting-wallpaper-overlay").is_none());
+            assert!(window.try_find("app-wallpaper-image").is_none());
+            assert!(window.try_find("app-wallpaper-scrim").is_none());
+
+            // Enabling translucent sidebar clears painted sidebar/root tokens while keeping colors solid.
+            app.update(cx, |view, cx| view.set_sidebar_opacity(75, window, cx));
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).ui_prefs.sidebar_opacity, 75);
+            assert!(app.read(cx).sidebar_blur_active());
+            assert_eq!(
+                gpui_kit::component::Theme::global(cx).tokens.sidebar.background,
+                gpui_kit::transparent_black().into()
+            );
+
+            // Setting a wallpaper renders the image and readability scrim and exposes clear/overlay controls.
+            let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+            let image = std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png));
+            app.update(cx, |view, cx| {
+                view.ui_prefs.background_image = Some("wallpaper.png".into());
+                view.wallpaper_image = Some(image);
+                view.sync_window_backdrop(window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("app-wallpaper-image").is_some());
+            assert!(window.try_find("app-wallpaper-scrim").is_some());
+            assert!(window.try_find("setting-wallpaper-clear").is_some());
+            assert!(window.try_find("setting-wallpaper-overlay").is_some());
+
+            // Clearing removes the wallpaper, scrim, and conditional controls.
+            window.click("setting-wallpaper-clear", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).wallpaper_image.is_none());
+            assert!(app.read(cx).ui_prefs.background_image.is_none());
+            assert!(window.try_find("app-wallpaper-image").is_none());
+            assert!(window.try_find("app-wallpaper-scrim").is_none());
+            assert!(window.try_find("setting-wallpaper-clear").is_none());
+            assert!(window.try_find("setting-wallpaper-overlay").is_none());
         });
     }
 }

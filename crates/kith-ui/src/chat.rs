@@ -1159,7 +1159,7 @@ impl AppView {
                         window.defer(cx, |window, _| window.refresh());
                     }
                 });
-            if show_top_fade {
+            if show_top_fade && !self.has_wallpaper() {
                 body =
                     body.child(div().absolute().top_0().left(px(tokens::TOOL_DETAIL_INDENT)).right_0().h(fade_h).bg(
                         linear_gradient(
@@ -1169,7 +1169,7 @@ impl AppView {
                         ),
                     ));
             }
-            if show_bottom_fade {
+            if show_bottom_fade && !self.has_wallpaper() {
                 body = body.child(
                     div().absolute().bottom_0().left(px(tokens::TOOL_DETAIL_INDENT)).right_0().h(fade_h).bg(
                         linear_gradient(
@@ -1185,10 +1185,50 @@ impl AppView {
         group.into_any_element()
     }
 
+    fn render_message_time(id: impl Into<ElementId>, ts: i64, theme: &Theme) -> AnyElement {
+        let hm = super::time_fmt::format_clock_hm(ts);
+        let full: SharedString = super::time_fmt::format_datetime_hms(ts).into();
+        div()
+            .id(id)
+            .test_support()
+            .flex_none()
+            .text_ui_small()
+            .text_color(theme.kit().text_muted)
+            .font_features(super::time_fmt::tabular_numerals())
+            .tooltip(move |window, cx| super::tooltip::caption_tooltip(full.clone(), window, cx))
+            .child(hm)
+            .into_any_element()
+    }
+
+    fn render_date_divider(ts: i64, theme: &Theme) -> AnyElement {
+        let label = super::time_fmt::format_day_label(ts);
+        let day = super::time_fmt::local_day_key(ts, super::time_fmt::local_offset()).unwrap_or((0, 0, 0));
+        let key = format!("date-divider-{:04}-{:02}-{:02}", day.0, day.1, day.2);
+        h_flex()
+            .id(SharedString::from(key))
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_3))
+            .py(px(tokens::SPACE_1))
+            .child(div().flex_1().h(px(1.)).bg(theme.kit().border_muted))
+            .child(
+                div()
+                    .flex_none()
+                    .text_caption()
+                    .text_color(theme.kit().text_faint)
+                    .font_features(super::time_fmt::tabular_numerals())
+                    .child(label),
+            )
+            .child(div().flex_1().h(px(1.)).bg(theme.kit().border_muted))
+            .into_any_element()
+    }
+
     fn render_turn_metadata(
         &mut self,
         result: &kith_protocol::files::TurnFileResult,
         action: Option<(usize, String)>,
+        ts: Option<i64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -1207,6 +1247,14 @@ impl AppView {
             .gap_2();
         if let Some((index, text)) = action {
             metadata = metadata.child(self.message_actions(index, text, cx));
+            if let Some(ts) = ts {
+                metadata = metadata.child(Self::render_message_time(("message-time", index), ts, &theme));
+                metadata = metadata.child(div().text_ui_small().text_color(theme.kit().text_muted).child("·"));
+            }
+        } else if let Some(ts) = ts {
+            metadata =
+                metadata.child(Self::render_message_time(("message-time-turn", result.turn as usize), ts, &theme));
+            metadata = metadata.child(div().text_ui_small().text_color(theme.kit().text_muted).child("·"));
         }
         metadata = metadata.child(
             div()
@@ -1589,6 +1637,7 @@ impl AppView {
         ));
         if last {
             let message_text = message.text();
+            let ts = self.transcript.message_timestamp(index);
             let mut message_row = v_flex()
                 .id(("assistant-reply", index))
                 .test_support()
@@ -1597,10 +1646,21 @@ impl AppView {
                 .gap(px(tokens::SPACE_3))
                 .child(div().id(("assistant-reply-body", index)).test_support().w_full().child(reply));
             if let Some(result) = result.and_then(|index| self.turn_result_at(index)).cloned() {
-                message_row = message_row.child(self.render_turn_metadata(&result, Some((index, message_text)), cx));
+                message_row =
+                    message_row.child(self.render_turn_metadata(&result, Some((index, message_text)), ts, cx));
             } else {
                 let actions = self.message_actions(index, message_text, cx);
-                message_row = message_row.child(div().id(("message-toolbar", index)).test_support().child(actions));
+                message_row = message_row.child(
+                    h_flex()
+                        .id(("message-toolbar", index))
+                        .test_support()
+                        .items_center()
+                        .gap_2()
+                        .child(actions)
+                        .when_some(ts, |row, ts| {
+                            row.child(Self::render_message_time(("message-time", index), ts, &theme))
+                        }),
+                );
             }
             message_row.into_any_element()
         } else {
@@ -1643,6 +1703,7 @@ impl AppView {
                 }
                 row.text_ui_small().text_color(kit.text_muted).into_any_element()
             }
+            RowBody::DateDivider(ts) => Self::render_date_divider(*ts, &theme),
             RowBody::User(index) => {
                 let message = &self.transcript.messages[*index];
                 let text = message.text();
@@ -1897,7 +1958,8 @@ impl AppView {
             }
         });
         let fade_color = theme.background;
-        if show_top_fade {
+        let has_wallpaper = self.has_wallpaper();
+        if show_top_fade && !has_wallpaper {
             root = root.child(
                 div()
                     .id("chat-top-fade")
@@ -1914,7 +1976,7 @@ impl AppView {
                     )),
             );
         }
-        if show_bottom_fade {
+        if show_bottom_fade && !has_wallpaper {
             root = root.child(
                 v_flex()
                     .id("chat-bottom-fade")
@@ -3073,15 +3135,27 @@ impl AppView {
             .group(group.clone())
             .gap(px(tokens::SPACE_2))
             .child(bubble);
-        if !text.is_empty() {
+        let ts = self.transcript.message_timestamp(index);
+        if !text.is_empty() || ts.is_some() {
+            let hover_toolbar = hover_only && ts.is_none();
+            let hover_actions = hover_only && ts.is_some();
             row = row.child(
                 h_flex()
                     .id(("message-toolbar", index))
                     .test_support()
                     .w_full()
+                    .items_center()
                     .justify_end()
-                    .when(hover_only, |row| row.opacity(0.).group_hover(group, |style| style.opacity(1.)))
-                    .child(self.message_actions(index, text.to_owned(), cx)),
+                    .gap(px(tokens::SPACE_2))
+                    .when(hover_toolbar, |row| row.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)))
+                    .when(!text.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .when(hover_actions, |el| el.opacity(0.).group_hover(group, |style| style.opacity(1.)))
+                                .child(self.message_actions(index, text.to_owned(), cx)),
+                        )
+                    })
+                    .when_some(ts, |row, ts| row.child(Self::render_message_time(("message-time", index), ts, &theme))),
             );
         }
         h_flex().w_full().min_w_0().justify_end().child(row).into_any_element()
@@ -3089,20 +3163,21 @@ impl AppView {
 
     fn message_actions(&mut self, index: usize, text: String, cx: &mut Context<Self>) -> impl IntoElement {
         let quote = text.clone();
+        let muted = cx.theme().kit().text_muted;
         h_flex()
             .id(("message-actions", index))
             .test_support()
             .gap_1()
-            .child(crate::tooltip::clipboard_caption_tooltip(
-                Clipboard::new(SharedString::from(format!("copy-message-{index}"))).small().value(text),
-                SharedString::from(format!("copy-message-tip-{index}")),
-                t("chat-copy-message"),
-            ))
+            .child(MutedCopyButton {
+                id: SharedString::from(format!("copy-message-{index}")).into(),
+                value: text.into(),
+                tooltip: t("chat-copy-message"),
+            })
             .child(
                 Button::new(SharedString::from(format!("quote-message-{index}")))
                     .ghost()
                     .small()
-                    .icon(gpui_kit::assets::IconName::TextQuote)
+                    .icon(Icon::new(gpui_kit::assets::IconName::TextQuote).text_color(muted))
                     .caption_tooltip(t("chat-quote-message"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let draft = this.composer.read(cx).value().to_string();
@@ -3110,6 +3185,46 @@ impl AppView {
                         this.prefill_composer(text, window, cx);
                     })),
             )
+    }
+}
+
+/// Ghost copy button whose icon uses `text_muted` to match message metadata rows.
+#[derive(IntoElement)]
+struct MutedCopyButton {
+    id: ElementId,
+    value: SharedString,
+    tooltip: SharedString,
+}
+
+impl RenderOnce for MutedCopyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let copied = *state.read(cx);
+        let muted = cx.theme().kit().text_muted;
+        let icon = if copied { gpui_kit::component::IconName::Check } else { gpui_kit::component::IconName::Copy };
+        let value = self.value;
+        Button::new(self.id).ghost().small().icon(Icon::new(icon).text_color(muted)).caption_tooltip(self.tooltip).when(
+            !copied,
+            |button| {
+                button.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
+                    state.update(cx, |copied, cx| {
+                        *copied = true;
+                        cx.notify();
+                    });
+                    let state = state.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                        state.update(cx, |copied, cx| {
+                            *copied = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                })
+            },
+        )
     }
 }
 
@@ -3698,6 +3813,7 @@ mod tests {
                     kind: "user".into(),
                     preview: "question".into(),
                     text: "question".into(),
+                    created_at: 0,
                 }];
                 view.turn_files = Some(Ok(vec![TurnFileResult {
                     turn: 1,
@@ -3848,6 +3964,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -3939,6 +4056,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 4,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4063,6 +4181,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 0,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4154,6 +4273,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 0,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4286,6 +4406,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 0,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4447,6 +4568,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 0,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4545,6 +4667,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 0,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4709,6 +4832,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -4999,6 +5123,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 0,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -5127,6 +5252,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -5228,6 +5354,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -5397,6 +5524,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -5410,6 +5538,7 @@ mod tests {
                 kind: "user".into(),
                 preview: "hello".into(),
                 text: "hello".into(),
+                created_at: 0,
             }],
             usage: Default::default(),
             project_usage: Default::default(),
@@ -5491,6 +5620,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -5504,6 +5634,7 @@ mod tests {
                 kind: "user".into(),
                 preview: "edit files".into(),
                 text: "edit files".into(),
+                created_at: 0,
             }],
             usage: Default::default(),
             project_usage: Default::default(),
@@ -5705,6 +5836,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -5963,6 +6095,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -6125,6 +6258,7 @@ mod tests {
             history_outline: vec![],
             todo_items: None,
             messages: (0..40).map(|i| Message::user_text(format!("message line {i}"))).collect(),
+            message_timestamps: vec![],
             entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
@@ -6205,6 +6339,7 @@ mod tests {
             history_outline: vec![],
             todo_items: None,
             messages: (20..60).map(|index| Message::user_text(format!("message {index}"))).collect(),
+            message_timestamps: vec![],
             entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
@@ -6241,6 +6376,7 @@ mod tests {
                     cursor,
                     result: Ok(HistoryPage {
                         messages: (0..20).map(|index| Message::user_text(format!("message {index}"))).collect(),
+                        message_timestamps: vec![],
                         truncated: false,
                         history_cursor: None,
                     }),
@@ -6330,6 +6466,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -6378,5 +6515,113 @@ mod tests {
             assert_eq!(app.read(cx).markdown_cache[&(1, 1)].entity_id(), parsed.entity_id());
             assert!(app.read(cx).markdown_cache.len() < 64);
         });
+    }
+
+    #[gpui::test]
+    fn conversation_shows_permanent_timestamps_and_date_dividers_only_when_timed(cx: &mut TestAppContext) {
+        use time::{Date, Month, OffsetDateTime, Time, UtcOffset};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let offset = crate::time_fmt::local_offset();
+        let ts = |year, month, day, hour, min| {
+            let dt = OffsetDateTime::new_in_offset(
+                Date::from_calendar_date(year, month, day).unwrap(),
+                Time::from_hms(hour, min, 0).unwrap(),
+                offset,
+            );
+            (dt.unix_timestamp_nanos() / 1_000_000) as i64
+        };
+        let day1_u = ts(2026, Month::December, 24, 23, 50);
+        let day1_a = ts(2026, Month::December, 24, 23, 55);
+        let day2_u = ts(2026, Month::December, 25, 0, 10);
+        let day2_a = ts(2026, Month::December, 25, 0, 12);
+        let _ = UtcOffset::UTC;
+
+        let sid = SessionId::new("s-timed-ui");
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: Some("Timed chat".into()),
+            title_generating: false,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 4,
+            generation: None,
+            messages: vec![
+                Message::user_text("first day question"),
+                Message::assistant(vec![ContentBlock::Text { text: "first day reply".into() }]),
+                Message::user_text("second day question"),
+                Message::assistant(vec![ContentBlock::Text { text: "second day reply".into() }]),
+            ],
+            message_timestamps: vec![day1_u, day1_a, day2_u, day2_a],
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+            process_timings: Default::default(),
+        };
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: Some("Timed chat".into()),
+            title_generating: false,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            pending_attention: false,
+            last_event_seq: 4,
+            created_at: day1_u,
+            updated_at: day2_a,
+        };
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sessions = vec![summary];
+                view.current = Some(sid.clone());
+                view.apply_update(0, UiUpdate::Snapshot(Box::new(snapshot)), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("date-divider-2026-12-24").is_some());
+            assert!(window.try_find("date-divider-2026-12-25").is_some());
+            for idx in 0..4usize {
+                assert!(window.try_find(("message-time", idx)).is_some(), "missing message-time for {idx}");
+            }
+
+            // Clearing timestamps removes date dividers and per-message clock labels.
+            app.update(cx, |view, cx| {
+                view.transcript.message_timestamps = vec![0, 0, 0, 0];
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("date-divider-2026-12-24").is_none());
+            assert!(window.try_find("date-divider-2026-12-25").is_none());
+            for idx in 0..4usize {
+                assert!(window.try_find(("message-time", idx)).is_none(), "unexpected message-time for {idx}");
+            }
+        });
+        let _ = update_tx;
     }
 }

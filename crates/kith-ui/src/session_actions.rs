@@ -24,7 +24,7 @@ use kith_protocol::ids::{CheckpointId, SessionId};
 use std::collections::HashSet;
 use std::path::Path;
 
-pub(super) fn titled_dialog(dialog: Dialog, title: SharedString) -> Dialog {
+pub(super) fn titled_dialog(dialog: Dialog, title: SharedString, cx: &App) -> Dialog {
     // The dialog body already leaves 8px under the title.
     let header =
         h_flex()
@@ -42,6 +42,7 @@ pub(super) fn titled_dialog(dialog: Dialog, title: SharedString) -> Dialog {
         .px(px(tokens::DIALOG_PADDING_X))
         .py(px(tokens::DIALOG_PADDING_Y))
         .rounded(px(tokens::CARD_RADIUS))
+        .bg(cx.theme().background)
         .close_button(false)
         .title(header)
 }
@@ -266,7 +267,7 @@ impl AppView {
             dialog
         });
         window.open_dialog(cx, move |dialog, _, cx| {
-            titled_dialog(dialog, title.clone())
+            titled_dialog(dialog, title.clone(), cx)
                 .child(div().pb(px(tokens::SPACE_3)).child(dialog_session_banner(name.clone(), cx.theme(), cx.kit())))
                 .child(content.clone())
         });
@@ -571,6 +572,7 @@ mod tests {
             kind: kind.into(),
             preview: preview.into(),
             text: preview.into(),
+            created_at: 0,
         };
         assert!(!super::fork_entry_visible(&entry("user", "[tool result]")));
         assert!(!super::fork_entry_visible(&entry("assistant", "确认了")));

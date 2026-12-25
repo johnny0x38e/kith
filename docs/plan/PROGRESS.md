@@ -21,6 +21,16 @@
 
 ## 2026-12-25
 
+- 修复命令面板与弹窗在开启透明度/背景图时变透以及 Linux 客户端自绘窗口打开弹窗露直角的问题：命令面板、`titled_dialog` 与 `open_alert_dialog` 显式使用不透明 `theme.background`，仅原生侧栏毛玻璃时清空 `tokens.background`；在 `theme.rs` 通过 `redirect_modal_overlay` + `ModalOverlayPlugin` 将模态遮罩改画到 `#root` 内并带 `window_corner_radii`。同步更新 `docs/design.md` 和中英 `CHANGELOG.md`。
+
+- 修复侧栏底部其他服务「会话出错」提示无法关闭的问题：在 `ui_prefs.rs` 新增 `dismissed_session_errors`（记录服务键、会话 ID 与 `last_event_seq` / `updated_at` 戳），提示卡片支持点 `×` 直接忽略，打开对应出错会话时自动标记已读，并跨重启持久化到 `ui.json`；同一会话出现更新的错误事件时重新提示，会话恢复或删除服务后自动清理。同步更新 `docs/design.md`、`docs/architecture.md` 和中英 `CHANGELOG.md`。
+
+- 新增「晴云」（Cloud）主题配色（11 套浅深配色，深色主区保持 `#202020`、侧栏 `#282828`、蓝色强调 `#2589e8`）。新增 `crates/kith-ui/src/wallpaper.rs` 管理本机/浏览器背景图片（魔数校验、原子写入与清理），并在 `ui_prefs` 与 `设置 → 外观与布局 → 背景` 中加入左侧栏透明度（默认 100%，降低时桌面端启用 `WindowBackgroundAppearance::Blurred`）、背景图片选择/移除和可读性遮罩（85% / 75% / 65% / 55%）。通过 `ThemeToken::new` 仅清空 `tokens.background` / `tokens.sidebar` 的渲染背景而保留不透明 `theme.colors.*`，避免破坏对比度和产生顶栏双层接缝；同步更新 `docs/design.md`、`docs/usage.md` 和中英 `CHANGELOG.md`。
+
+- 统一对话元信息颜色与字号（复制/引用图标、`HH:MM`、分隔点与耗时/速度统一 `text_muted` / `text_ui_small`）。改进 Markdown 文件与产物预览排版（独立文档样式、标题层级、1.7 行高、表格横向滚动、YAML frontmatter 渲染），页头「已渲染」改为「预览」并换成双图标分段按钮，`设置 → 外观与布局` 新增 Markdown 默认视图（默认预览）和预览宽度（默认 700 px / 全宽）。同步更新 `docs/design.md`、`docs/usage.md` 和中英 `CHANGELOG.md`。
+
+- 对话消息、侧栏会话时间与侧栏排序分组：SQLite `entries.created_at` 经 `kith-core`（`rebuild_branch_timed`）、`kith-store`（`load_branch_entries_timed` / `load_branch_timed`）、`kith-protocol`（`HistoryPrompt.created_at` / `HistoryPage.message_timestamps`）、`kithd` 与 `kith-client`（`EntrySummary.created_at` / `SessionSnapshot.message_timestamps`）透传，不改 `Message`。新增 `crates/kith-ui/src/time_fmt.rs` 统一本地时区捕获与格式化（桌面启动前捕获、Web 取浏览器时区偏移，迁移产物/归档/等宽数字）。对话区常显 `HH:MM`（悬停完整时间）、加自然日分隔线、历史导航预览加时间。侧栏单行右侧显示相对时间（每分钟刷新，测试不启定时器），「添加项目」旁新增「排序与分组」（按项目/按时间/不分组，最近活跃/创建时间/名称，升降序，非默认带圆点，持久化到 `ui_prefs`），分组超过 6 条折叠为「再显示 N 项」/「收起」。同步更新 `docs/design.md`、`docs/usage.md` 和中英 `CHANGELOG.md`。
+
 - 完成 K-090（`5cef146`）：Auto 模式分类器现在复核 subagent 委派与返回，委派 `Block` 直接拒绝，返回 `Block` 只在 `SubagentResult.warning` 中警告；Ask / Beast 不跑分类器。`task` 支持可选 `resume: child_session_id`，从持久化子会话历史续跑一个 turn，`SessionStore::load_child_session` 由 `kith-store` 实现。测试覆盖委派拒绝、返回警告、resume 续跑和错误路径；`just fmt-check`、`just lint` 与 `just test` 全部通过。K-090 移入归档，新用例见 `agent::tests` 与 `permission::auto::tests`。
 
 - 思考和工具调用的读秒紧跟标题，右侧面板底栏增高 4px，左下角服务卡片改为单行，悬停可查看 `kithd` 版本。`just test-ui`、`just check-desktop` 和 `just fmt-check` 通过。

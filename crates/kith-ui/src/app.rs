@@ -126,6 +126,8 @@ pub struct AppView {
     pub(super) file_refs: Vec<super::attachments::FileRef>,
     /// Decoded images for composer previews and transcripts, keyed by content hash.
     pub(super) image_cache: HashMap<u64, Arc<gpui_kit::Image>>,
+    /// Optional decoded app background wallpaper image.
+    pub(super) wallpaper_image: Option<Arc<gpui_kit::Image>>,
     pub(super) chat_scroll: ListState,
     pub(super) conversation_layout: super::conversation::ConversationLayout,
     pub(super) conversation_inputs: Option<super::conversation::ConversationInputs>,
@@ -150,6 +152,10 @@ pub struct AppView {
     pub(super) collapsed_space: bool,
     /// Whether the Projects section is folded in the sidebar.
     pub(super) collapsed_project_list: bool,
+    /// Time buckets folded in the sidebar when grouping by date.
+    pub(super) collapsed_time_buckets: HashSet<String>,
+    /// Sidebar session groups expanded past the default preview limit.
+    pub(super) expanded_session_groups: HashSet<String>,
     pub(super) config: Config,
     /// Last settings snapshot confirmed by the service. Edits update `config` only; this stays the
     /// `previous` value sent with `PUT /v1/config` so a stale edit is rejected with a conflict.
@@ -226,8 +232,8 @@ pub struct AppView {
     pub(super) file_previews: HashMap<(String, PathBuf), Entity<gpui_kit::component::input::EditorState>>,
     /// Rendered Markdown for previews, keyed like `file_previews`. Only `.md` files get one.
     pub(super) file_preview_markdown: HashMap<(String, PathBuf), Entity<TextViewState>>,
-    /// Preview cache keys the user switched to source view; absent means rendered.
-    pub(super) file_preview_source: HashSet<(String, PathBuf)>,
+    /// Explicit per-tab Markdown view mode overrides; absent entries follow `ui_prefs.markdown_default_mode`.
+    pub(super) file_preview_mode: HashMap<(String, PathBuf), super::ui_prefs::MarkdownPreviewMode>,
     pub(super) queued: Vec<kith_protocol::command::QueuedMessage>,
     pub(super) queue_editor: Option<(i64, Entity<TextareaState>)>,
     pub(super) live: Entity<TextViewState>,
@@ -277,14 +283,16 @@ pub struct AppView {
     /// Text artifact previews shown as syntax-highlighted source.
     pub(super) artifact_editors:
         HashMap<kith_protocol::ids::ArtifactId, Entity<gpui_kit::component::input::EditorState>>,
-    /// Artifact ids the user switched to source view on a Markdown artifact.
-    pub(super) artifact_source: HashSet<kith_protocol::ids::ArtifactId>,
+    /// Explicit per-artifact Markdown view mode overrides; absent entries follow `ui_prefs.markdown_default_mode`.
+    pub(super) artifact_preview_mode: HashMap<kith_protocol::ids::ArtifactId, super::ui_prefs::MarkdownPreviewMode>,
     pub(super) artifacts_page: Option<super::artifacts::ArtifactsPage>,
     pub(super) artifacts_search_sub: Option<Subscription>,
     pub(super) diff_mode: DiffMode,
     pub(super) diff_soft_wrap: bool,
     git_pending: bool,
     run_ticker: Option<Task<()>>,
+    /// Periodic tick that refreshes relative sidebar timestamps and day labels (skipped in tests).
+    _clock_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
     pub(super) thinking_open: HashSet<usize>,
     pub(super) thinking_ticker: Option<Rc<std::cell::RefCell<super::prompt_cards::ThinkingTickerState>>>,
@@ -433,6 +441,7 @@ impl AppView {
                         false,
                     );
                     super::theme::apply_sizes(this.ui_prefs.display, cx);
+                    this.sync_window_backdrop(window, cx);
                 }
             });
         });
@@ -502,6 +511,7 @@ impl AppView {
             attachments: Vec::new(),
             file_refs: Vec::new(),
             image_cache: HashMap::new(),
+            wallpaper_image: None,
             chat_scroll: ListState::new(0, ListAlignment::Top, px(600.)),
             conversation_layout: Default::default(),
             conversation_inputs: None,
@@ -522,6 +532,8 @@ impl AppView {
             collapsed_projects: HashSet::new(),
             collapsed_space: false,
             collapsed_project_list: false,
+            collapsed_time_buckets: HashSet::new(),
+            expanded_session_groups: HashSet::new(),
             config: Config::default(),
             config_base: Config::default(),
             ui_prefs: super::ui_prefs::load(),
@@ -587,7 +599,7 @@ impl AppView {
             tabs: HashMap::new(),
             file_previews: HashMap::new(),
             file_preview_markdown: HashMap::new(),
-            file_preview_source: HashSet::new(),
+            file_preview_mode: HashMap::new(),
             queued: Vec::new(),
             queue_editor: None,
             live,
@@ -618,13 +630,14 @@ impl AppView {
             artifact_previews: HashMap::new(),
             artifact_markdown: HashMap::new(),
             artifact_editors: HashMap::new(),
-            artifact_source: HashSet::new(),
+            artifact_preview_mode: HashMap::new(),
             artifacts_page: None,
             artifacts_search_sub: None,
             diff_mode: DiffMode::Unified,
             diff_soft_wrap: false,
             git_pending: false,
             run_ticker: None,
+            _clock_ticker: None,
             thinking_open: HashSet::new(),
             thinking_ticker: None,
             stream_groups_open: HashSet::new(),
@@ -640,9 +653,22 @@ impl AppView {
             _subscriptions: subscriptions,
         };
         view.conversation_width = view.ui_prefs.conversation_width;
+        view.wallpaper_image = view.ui_prefs.background_image.as_deref().and_then(super::wallpaper::load);
         super::app_icon::apply(view.ui_prefs.app_icon, window);
         super::i18n::apply_saved_locale(view.ui_prefs.locale.as_deref());
         view.paint_saved_theme(window, cx);
+        #[cfg(not(test))]
+        {
+            view._clock_ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                    let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            }));
+        }
         view
     }
 
@@ -783,6 +809,132 @@ impl AppView {
             lock,
         );
         super::theme::apply_sizes(self.ui_prefs.display, cx);
+        self.sync_window_backdrop(window, cx);
+    }
+
+    pub(super) fn has_wallpaper(&self) -> bool {
+        self.wallpaper_image.is_some()
+    }
+
+    pub(super) fn sidebar_blur_active(&self) -> bool {
+        cfg!(feature = "gpui") && self.ui_prefs.sidebar_opacity < 100 && !self.has_wallpaper()
+    }
+
+    pub(super) fn sidebar_surface_color(&self, theme: &gpui_kit::component::Theme) -> Hsla {
+        if self.has_wallpaper() || self.sidebar_blur_active() {
+            theme.sidebar.opacity(f32::from(self.ui_prefs.sidebar_opacity) / 100.)
+        } else {
+            theme.sidebar
+        }
+    }
+
+    pub(super) fn workspace_surface_color(&self, theme: &gpui_kit::component::Theme) -> Hsla {
+        if self.has_wallpaper() { gpui_kit::transparent_black() } else { theme.background }
+    }
+
+    pub(super) fn sync_window_backdrop(&self, window: &Window, cx: &mut App) {
+        let transparent_root = self.sidebar_blur_active();
+        let transparent_sidebar = self.has_wallpaper() || self.sidebar_blur_active();
+        super::theme::set_surface_transparency(transparent_root, transparent_sidebar, cx);
+        #[cfg(feature = "gpui")]
+        {
+            window.set_background_appearance(if self.sidebar_blur_active() {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
+        #[cfg(not(feature = "gpui"))]
+        let _ = window;
+    }
+
+    pub(super) fn set_sidebar_opacity(&mut self, opacity: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if !super::ui_prefs::SIDEBAR_OPACITY_RANGE.contains(&opacity) {
+            return;
+        }
+        self.ui_prefs.sidebar_opacity = opacity;
+        self.sync_window_backdrop(window, cx);
+        self.save_ui_prefs(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_background_overlay_opacity(&mut self, opacity: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if !super::ui_prefs::BACKGROUND_OVERLAY_RANGE.contains(&opacity) {
+            return;
+        }
+        self.ui_prefs.background_overlay_opacity = opacity;
+        self.save_ui_prefs(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn clear_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.ui_prefs.background_image.take();
+        super::wallpaper::clear(previous.as_deref());
+        self.wallpaper_image = None;
+        self.sync_window_backdrop(window, cx);
+        self.save_ui_prefs(window, cx);
+        cx.notify();
+    }
+
+    fn apply_saved_wallpaper(
+        &mut self,
+        result: Result<(String, Arc<gpui_kit::Image>), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((name, image)) => {
+                self.ui_prefs.background_image = Some(name);
+                self.wallpaper_image = Some(image);
+                self.sync_window_backdrop(window, cx);
+                self.save_ui_prefs(window, cx);
+            }
+            Err(err) => {
+                error_ui::push_error(err, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn pick_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t("settings-wallpaper-pick")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
+                    super::wallpaper::save(&bytes)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.apply_saved_wallpaper(result, window, cx));
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn pick_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = match web_wallpaper_picker() {
+            Ok(receiver) => receiver,
+            Err(err) => {
+                error_ui::push_error(err, window, cx);
+                cx.notify();
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(file)) = receiver.await else { return };
+            let result = read_web_wallpaper(file).await;
+            let _ = this.update_in(cx, |this, window, cx| this.apply_saved_wallpaper(result, window, cx));
+        })
+        .detach();
     }
 
     /// Show the composer placeholder only while the input is focused.
@@ -885,6 +1037,8 @@ impl AppView {
             collapsed_projects: self.collapsed_projects.clone(),
             collapsed_space: self.collapsed_space,
             collapsed_project_list: self.collapsed_project_list,
+            collapsed_time_buckets: self.collapsed_time_buckets.clone(),
+            expanded_session_groups: self.expanded_session_groups.clone(),
         }
     }
 
@@ -905,6 +1059,8 @@ impl AppView {
         self.collapsed_projects = view.collapsed_projects;
         self.collapsed_space = view.collapsed_space;
         self.collapsed_project_list = view.collapsed_project_list;
+        self.collapsed_time_buckets = view.collapsed_time_buckets;
+        self.expanded_session_groups = view.expanded_session_groups;
         self.draft_project = view.draft_project;
         self.draft_git_branch = view.draft_git_branch;
         self.draft_permission_mode = view.draft_permission_mode;
@@ -1225,11 +1381,36 @@ impl AppView {
         self.open_session(id, cx);
     }
 
+    #[cfg(feature = "gpui")]
+    pub(super) fn acknowledge_session_error(
+        &mut self,
+        service_key: &str,
+        session: &SessionSummary,
+        window: Option<&mut Window>,
+        cx: &mut App,
+    ) {
+        if self.ui_prefs.dismiss_session_error(
+            service_key,
+            session.id.as_str(),
+            super::ui_prefs::SessionErrorStamp::from_summary(session),
+        ) {
+            if let Some(window) = window {
+                self.save_ui_prefs(window, cx);
+            } else {
+                let _ = super::ui_prefs::save(&self.ui_prefs);
+            }
+        }
+    }
+
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.settings = None;
         self.artifacts_page = None;
         self.artifacts_search_sub = None;
         self.mobile.dismiss_overlay();
+        #[cfg(feature = "gpui")]
+        if let Some(session) = self.sessions.iter().find(|s| s.id == id && s.status == "error").cloned() {
+            self.acknowledge_session_error(&live::service_key(&self.server), &session, None, cx);
+        }
         cx.notify();
         if self.current.as_ref() == Some(&id) {
             return;
@@ -1237,6 +1418,7 @@ impl AppView {
         self.cache_current_session();
         self.epoch = self.epoch.saturating_add(1);
         self.current = Some(id.clone());
+        self.reveal_session_in_sidebar(&id);
         self.reveal_tab();
         self.reset_transcript(cx);
         let after = self.restore_cached_session(&id);
@@ -1852,10 +2034,15 @@ impl AppView {
                 self.notify_service_status_changes(&service, &sessions, window, cx);
             }
         }
+        let mut prefs_changed = false;
         let entry = self.service_views.entry(service.clone()).or_default();
         match update {
             UiUpdate::Sessions(sessions) => {
                 entry.sessions = sessions.into_iter().filter(|session| session.archived_at.is_none()).collect();
+                #[cfg(feature = "gpui")]
+                {
+                    prefs_changed = self.ui_prefs.prune_service_session_errors(&service, &entry.sessions);
+                }
             }
             UiUpdate::Projects(projects) => entry.projects = projects,
             UiUpdate::Link(link) => {
@@ -1879,6 +2066,9 @@ impl AppView {
                 self.regenerating_titles.remove(&session);
             }
             _ => {}
+        }
+        if prefs_changed {
+            self.save_ui_prefs(window, cx);
         }
         cx.notify();
     }
@@ -2683,6 +2873,23 @@ impl AppView {
                     self.notify_status_changes(&rows, window, cx);
                 }
                 self.sessions = rows;
+                #[cfg(feature = "gpui")]
+                {
+                    let service_key = live::service_key(&self.server);
+                    let mut prefs_changed = self.ui_prefs.prune_service_session_errors(&service_key, &self.sessions);
+                    if let Some(current) = self.current.as_ref()
+                        && let Some(session) = self.sessions.iter().find(|s| &s.id == current && s.status == "error")
+                    {
+                        prefs_changed |= self.ui_prefs.dismiss_session_error(
+                            &service_key,
+                            session.id.as_str(),
+                            super::ui_prefs::SessionErrorStamp::from_summary(session),
+                        );
+                    }
+                    if prefs_changed {
+                        self.save_ui_prefs(window, cx);
+                    }
+                }
                 self.server_title_generating = self
                     .sessions
                     .iter()
@@ -3016,6 +3223,11 @@ impl Render for AppView {
         #[cfg(target_family = "wasm")]
         sync_web_page_background(theme.background);
         let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let has_wallpaper = self.has_wallpaper();
+        let transparent_chrome = has_wallpaper || self.sidebar_blur_active();
+        let sidebar_bg = self.sidebar_surface_color(&theme);
+        let workspace_bg = self.workspace_surface_color(&theme);
+        let root_bg = if transparent_chrome { gpui_kit::transparent_black() } else { theme.background };
         let mut root = v_flex()
             .id("app-root")
             .relative()
@@ -3024,7 +3236,7 @@ impl Render for AppView {
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
-            .bg(theme.background)
+            .bg(root_bg)
             .text_sm()
             .text_color(theme.foreground)
             .on_mouse_down(
@@ -3037,9 +3249,39 @@ impl Render for AppView {
                     }
                 }),
             );
+        if let Some(wallpaper) = self.wallpaper_image.clone() {
+            let scrim_opacity = f32::from(self.ui_prefs.background_overlay_opacity) / 100.;
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
+                    .child(
+                        div()
+                            .id("app-wallpaper-image")
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .child(img(wallpaper).size_full().object_fit(ObjectFit::Cover)),
+                    )
+                    .child(
+                        div()
+                            .id("app-wallpaper-scrim")
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .bg(theme.background.opacity(scrim_opacity)),
+                    ),
+            );
+        }
         #[cfg(feature = "gpui")]
         if super::chrome::SEPARATE_BAR {
-            root = root.bg(theme.sidebar).child(self.window_bar(window, cx));
+            let bar_root_bg = if transparent_chrome { gpui_kit::transparent_black() } else { theme.sidebar };
+            root = root.bg(bar_root_bg).child(self.window_bar(window, cx));
         }
         let viewport_width = window.viewport_size().width.as_f32();
         if super::mobile::state::is_compact_viewport(viewport_width) {
@@ -3115,10 +3357,12 @@ impl Render for AppView {
         }
         content = content.rounded_br(radii.bottom_right);
         if super::chrome::SEPARATE_BAR {
-            content = content.bg(theme.background);
+            content = content.bg(workspace_bg);
             if self.sidebar_open {
                 content = content.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
             }
+        } else if self.sidebar_blur_active() {
+            content = content.bg(workspace_bg);
         }
         let sidebar_view = cx.weak_entity();
         let mut main_split = h_resizable("main-split").on_resize(move |state, _, cx| {
@@ -3149,7 +3393,7 @@ impl Render for AppView {
                                 v_flex()
                                     .size_full()
                                     .rounded_bl(radii.bottom_left)
-                                    .bg(theme.sidebar)
+                                    .bg(sidebar_bg)
                                     .when_some(navigation, |el, navigation| el.child(navigation))
                                     .child(div().flex_1().min_h_0().child(self.render_sidebar(window, cx))),
                             ),
@@ -3381,4 +3625,55 @@ fn sync_web_page_background(background: Hsla) {
             let _ = meta.set_attribute("content", &hex);
         }
     }
+}
+
+#[cfg(target_family = "wasm")]
+fn web_wallpaper_picker() -> Result<futures::channel::oneshot::Receiver<Option<web_sys::File>>, String> {
+    use wasm_bindgen::JsCast as _;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::HtmlInputElement;
+
+    let document =
+        web_sys::window().and_then(|window| window.document()).ok_or_else(|| "document unavailable".to_string())?;
+    let input = document
+        .create_element("input")
+        .map_err(|err| format!("{err:?}"))?
+        .dyn_into::<HtmlInputElement>()
+        .map_err(|err| format!("{err:?}"))?;
+    input.set_type("file");
+    input.set_accept("image/png,image/jpeg,image/gif,image/webp");
+    input.set_multiple(false);
+    input.set_attribute("style", "display:none").map_err(|err| format!("{err:?}"))?;
+    document
+        .body()
+        .ok_or_else(|| "body unavailable".to_string())?
+        .append_child(&input)
+        .map_err(|err| format!("{err:?}"))?;
+
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let input_for_handler = input.clone();
+    let tx = std::rc::Rc::new(std::cell::RefCell::new(Some(tx)));
+    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        let file = input_for_handler.files().and_then(|list| list.get(0));
+        if let Some(tx) = tx.borrow_mut().take() {
+            let _ = tx.send(file);
+        }
+    });
+    input
+        .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
+        .map_err(|err| format!("{err:?}"))?;
+    handler.forget();
+    input.click();
+    Ok(rx)
+}
+
+#[cfg(target_family = "wasm")]
+async fn read_web_wallpaper(file: web_sys::File) -> Result<(String, Arc<gpui_kit::Image>), String> {
+    use js_sys::Uint8Array;
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::Blob;
+
+    let buffer = JsFuture::from(Blob::array_buffer(&file)).await.map_err(|err| format!("{err:?}"))?;
+    let bytes = Uint8Array::new(&buffer).to_vec();
+    super::wallpaper::save(&bytes)
 }

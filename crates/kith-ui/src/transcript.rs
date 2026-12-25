@@ -226,6 +226,8 @@ pub(super) fn prompt_anchors(
 #[derive(Debug, Default)]
 pub(super) struct Transcript {
     pub messages: Vec<Message>,
+    /// Unix millisecond timestamps aligned with `messages`.
+    pub message_timestamps: Vec<i64>,
     pub history_cursor: Option<kith_protocol::history::HistoryCursor>,
     pub history_outline: Vec<kith_protocol::history::HistoryPrompt>,
     pub active_prompt: Option<kith_protocol::ids::EntryId>,
@@ -263,8 +265,14 @@ impl Transcript {
             .map(|entry| entry.id.clone())
     }
 
+    pub(super) fn message_timestamp(&self, index: usize) -> Option<i64> {
+        self.message_timestamps.get(index).copied().filter(|&ts| ts > 0)
+    }
+
     pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
         self.messages = snap.messages.clone();
+        self.message_timestamps = snap.message_timestamps.clone();
+        self.message_timestamps.resize(self.messages.len(), 0);
         self.history_cursor.clone_from(&snap.history_cursor);
         self.history_outline.clone_from(&snap.history_outline);
         self.active_prompt = None;
@@ -344,7 +352,7 @@ impl Transcript {
                     self.await_turn_prompt = false;
                 }
                 if !self.entries.iter().any(|existing| &existing.id == entry) {
-                    self.push_message(message);
+                    self.push_message(message, env.ts);
                     let kind = match message.role {
                         Role::User => "user",
                         Role::Assistant => "assistant",
@@ -359,6 +367,7 @@ impl Transcript {
                         kind: kind.to_owned(),
                         preview,
                         text: message.text(),
+                        created_at: env.ts,
                     });
                 }
             }
@@ -459,8 +468,12 @@ impl Transcript {
         older.tools.append(&mut self.tools);
         self.tools = older.tools;
         let mut messages = page.messages;
+        let mut timestamps = page.message_timestamps;
+        timestamps.resize(messages.len(), 0);
         messages.append(&mut self.messages);
+        timestamps.append(&mut self.message_timestamps);
         self.messages = messages;
+        self.message_timestamps = timestamps;
         self.history_cursor = page.history_cursor;
         let new_before = self.history_cursor.as_ref().map_or(0, |cursor| cursor.before);
         self.history_outline.retain(|entry| entry.message_index < new_before);
@@ -516,7 +529,7 @@ impl Transcript {
         }
     }
 
-    fn push_message(&mut self, message: &Message) {
+    fn push_message(&mut self, message: &Message, ts: i64) {
         // A live ToolCall start can arrive before its assistant message. Reuse
         // that row so its result and captured diff stay attached to the call.
         let mut unrecorded = message.clone();
@@ -532,6 +545,7 @@ impl Transcript {
         });
         self.record_tools(&unrecorded);
         self.messages.push(message.clone());
+        self.message_timestamps.push(ts);
         if message.role == Role::Assistant {
             self.draft.clear();
             self.thinking.clear();
@@ -753,14 +767,27 @@ mod tests {
     fn prompt_indices_distinguish_repeated_user_messages() {
         let messages = vec![Message::user_text("same"), assistant("reply"), Message::user_text("same")];
         let entries = vec![
-            EntrySummary { id: EntryId::new("one"), kind: "user".into(), preview: "same".into(), text: "same".into() },
+            EntrySummary {
+                id: EntryId::new("one"),
+                kind: "user".into(),
+                preview: "same".into(),
+                text: "same".into(),
+                created_at: 0,
+            },
             EntrySummary {
                 id: EntryId::new("reply"),
                 kind: "assistant".into(),
                 preview: "reply".into(),
                 text: "reply".into(),
+                created_at: 0,
             },
-            EntrySummary { id: EntryId::new("two"), kind: "user".into(), preview: "same".into(), text: "same".into() },
+            EntrySummary {
+                id: EntryId::new("two"),
+                kind: "user".into(),
+                preview: "same".into(),
+                text: "same".into(),
+                created_at: 0,
+            },
         ];
         let indices = prompt_indices(&messages, &entries);
         assert_eq!(indices.get(&EntryId::new("one")), Some(&0));
@@ -889,7 +916,7 @@ mod tests {
             content: vec![ContentBlock::tool_result(id.clone(), "full error", ToolResultStatus::Error)],
         };
         let mut transcript = Transcript::default();
-        transcript.push_message(&call);
+        transcript.push_message(&call, 0);
         let item_id = ItemId::new("i");
         transcript.apply_event(&env(
             1,
@@ -900,7 +927,7 @@ mod tests {
         ));
         assert_eq!(transcript.tools.len(), 1);
         assert!(transcript.tools[0].output.is_none());
-        transcript.push_message(&result);
+        transcript.push_message(&result, 0);
         transcript.apply_event(&env(
             2,
             AgentEvent::ItemCompleted {
@@ -925,6 +952,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -980,6 +1008,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1130,6 +1159,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 9,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1176,6 +1206,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1247,6 +1278,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 4,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1285,6 +1317,7 @@ mod tests {
             leaf_entry_id: Some(EntryId::new("e1")),
             last_event_seq: 1,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1295,6 +1328,7 @@ mod tests {
                 kind: "user".into(),
                 preview: "hi".into(),
                 text: "hi".into(),
+                created_at: 0,
             }],
             usage: Default::default(),
             project_usage: Default::default(),
@@ -1408,6 +1442,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 9,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1562,7 +1597,7 @@ mod tests {
 
         let mut transcript = Transcript::default();
         for msg in [&ok_call, &ok_res, &err_call, &err_res] {
-            transcript.push_message(msg);
+            transcript.push_message(msg, 0);
         }
         assert_eq!(transcript.todos.len(), 1);
         assert_eq!(transcript.todos[0].content, "Keep me");
@@ -1580,6 +1615,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 4,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -1666,6 +1702,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 4,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],

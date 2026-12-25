@@ -9,6 +9,9 @@ pub struct HistoryPrompt {
     pub question: String,
     #[serde(default)]
     pub answer: String,
+    /// Unix timestamp in milliseconds when the user prompt entry was recorded.
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// A position in the rebuilt history at a fixed branch leaf. New messages do not move this cursor.
@@ -22,6 +25,9 @@ pub struct HistoryCursor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryPage {
     pub messages: Vec<Message>,
+    /// Unix millisecond timestamps aligned with `messages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_timestamps: Vec<i64>,
     pub truncated: bool,
     pub history_cursor: Option<HistoryCursor>,
 }
@@ -91,6 +97,11 @@ fn append_excerpt(output: &mut String, text: &str) {
 
 /// Build lightweight rail summaries for every user prompt in `messages`.
 pub fn outline(messages: &[Message]) -> Vec<HistoryPrompt> {
+    outline_with_timestamps(messages, &[])
+}
+
+/// Build lightweight rail summaries with optional entry timestamps aligned with `messages`.
+pub fn outline_with_timestamps(messages: &[Message], timestamps: &[i64]) -> Vec<HistoryPrompt> {
     messages
         .iter()
         .enumerate()
@@ -99,13 +110,14 @@ pub fn outline(messages: &[Message]) -> Vec<HistoryPrompt> {
             message_index,
             question: summary_excerpt(&message.text(), 240),
             answer: summary_excerpt(&reply_preview(&messages[message_index + 1..], ""), 360),
+            created_at: timestamps.get(message_index).copied().unwrap_or(0),
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_user_prompt, outline, reply_preview, summary_excerpt};
+    use super::{is_user_prompt, outline_with_timestamps, reply_preview, summary_excerpt};
     use crate::ids::ToolCallId;
     use crate::message::{ContentBlock, Message, Role, ToolResultStatus};
 
@@ -145,13 +157,15 @@ mod tests {
             Message::user_text("second question"),
             Message::assistant(vec![ContentBlock::Text { text: "second answer".into() }]),
         ];
-        let items = outline(&messages);
+        let items = outline_with_timestamps(&messages, &[100, 200, 300, 400, 500]);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].message_index, 0);
         assert_eq!(items[0].question, "first question");
         assert_eq!(items[0].answer, "first answer");
+        assert_eq!(items[0].created_at, 100);
         assert_eq!(items[1].message_index, 3);
         assert_eq!(items[1].question, "second question");
         assert_eq!(items[1].answer, "second answer");
+        assert_eq!(items[1].created_at, 400);
     }
 }

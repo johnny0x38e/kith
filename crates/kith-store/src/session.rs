@@ -1,7 +1,7 @@
 //! SQLite persistence for sessions and their append-only entry trees (`entries` table).
 
 use crate::{Store, StoreError};
-use kith_core::session::{Entry, EntryKind, QueuedMessage, rebuild_branch};
+use kith_core::session::{Entry, EntryKind, QueuedMessage};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, SessionId};
@@ -198,31 +198,40 @@ impl Store {
     }
 
     /// Walk the `entries` tree from `leaf` back to root within `session` and return the path in
-    /// root-to-leaf order.
-    pub fn load_branch_entries(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Entry>> {
+    /// root-to-leaf order with each entry's `created_at` Unix millisecond timestamp.
+    pub fn load_branch_entries_timed(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<(Entry, i64)>> {
         let mut st = self.conn.prepare(
-            "WITH RECURSIVE branch(id, parent_id, kind, payload, depth) AS (
-                 SELECT id, parent_id, kind, payload, 0
+            "WITH RECURSIVE branch(id, parent_id, kind, payload, created_at, depth) AS (
+                 SELECT id, parent_id, kind, payload, created_at, 0
                  FROM entries
                  WHERE session_id = ?1 AND id = ?2
                  UNION ALL
-                 SELECT e.id, e.parent_id, e.kind, e.payload, b.depth + 1
+                 SELECT e.id, e.parent_id, e.kind, e.payload, e.created_at, b.depth + 1
                  FROM entries e
                  JOIN branch b ON e.id = b.parent_id
                  WHERE e.session_id = ?1
              )
-             SELECT id, parent_id, kind, payload FROM branch ORDER BY depth DESC",
+             SELECT id, parent_id, kind, payload, created_at FROM branch ORDER BY depth DESC",
         )?;
         let rows = st.query_map(params![session.as_str(), leaf.as_str()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
         })?;
         let mut entries = Vec::new();
         let mut count = 0usize;
         for row in rows {
-            let (id, parent_id, kind, payload) = row?;
+            let (id, parent_id, kind, payload, created_at) = row?;
             count += 1;
             if let Some(decoded) = decode_entry_kind(&kind, &payload)? {
-                entries.push(Entry { id: EntryId::new(id), parent: parent_id.map(EntryId::new), kind: decoded });
+                entries.push((
+                    Entry { id: EntryId::new(id), parent: parent_id.map(EntryId::new), kind: decoded },
+                    created_at,
+                ));
             }
         }
         if count == 0 {
@@ -231,10 +240,22 @@ impl Store {
         Ok(entries)
     }
 
+    /// Walk the `entries` tree from `leaf` back to root within `session` and return the path in
+    /// root-to-leaf order.
+    pub fn load_branch_entries(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Entry>> {
+        Ok(self.load_branch_entries_timed(session, leaf)?.into_iter().map(|(entry, _)| entry).collect())
+    }
+
+    /// Rebuild the active-branch model messages and aligned Unix millisecond timestamps from `leaf`
+    /// to root, honouring compactions.
+    pub fn load_branch_timed(&self, session: &SessionId, leaf: &EntryId) -> Result<(Vec<Message>, Vec<i64>)> {
+        let entries = self.load_branch_entries_timed(session, leaf)?;
+        kith_core::session::rebuild_branch_timed(&entries).map_err(StoreError::Invalid)
+    }
+
     /// Rebuild the active-branch model messages from `leaf` to root, honouring compactions.
     pub fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>> {
-        let entries = self.load_branch_entries(session, leaf)?;
-        rebuild_branch(&entries).map_err(StoreError::Invalid)
+        self.load_branch_timed(session, leaf).map(|(messages, _)| messages)
     }
 
     /// Fork `source_session` at `from_entry` (or its current leaf when `None`), creating a new

@@ -2090,6 +2090,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             generation: None,
+            message_timestamps: vec![],
             truncated: false,
             history_cursor: None,
             history_outline: vec![],
@@ -2456,6 +2457,74 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("turn-changes-none").is_some());
             assert!(window.try_find("turn-changes-loading").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn markdown_preview_honors_default_mode_width_and_per_tab_toggle(cx: &mut TestAppContext) {
+        use crate::ui_prefs::MarkdownPreviewMode;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let sid = SessionId::new("s-md");
+        let artifact = kith_protocol::artifact::Artifact {
+            id: kith_protocol::ids::ArtifactId::new("art_md_prefs"),
+            session_id: sid.clone(),
+            project_id: None,
+            kind: kith_protocol::artifact::ArtifactKind::Document,
+            source: kith_protocol::artifact::ArtifactSource::Write,
+            target: "docs/guide.md".into(),
+            title: "guide.md".into(),
+            absolute_path: None,
+            tool_call_id: None,
+            entry_id: None,
+            size_bytes: Some(24),
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(800.)));
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.server.remote = true;
+                view.current = Some(sid.clone());
+                view.sessions = vec![session_summary("s-md", repo.path())];
+                view.ui_prefs.markdown_default_mode = MarkdownPreviewMode::Source;
+                view.ui_prefs.markdown_preview_width = Some(700);
+                view.session_artifacts = vec![artifact.clone()];
+                view.artifact_previews.insert(
+                    artifact.id.clone(),
+                    crate::artifacts::ArtifactPreviewState::Text("---\ntitle: Guide\n---\n\n# Guide\n\nBody".into()),
+                );
+                view.open_artifact(&artifact, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("artifact-source-preview").is_some());
+            assert!(window.try_find("artifact-markdown-preview").is_none());
+
+            // Per-tab toggle overrides default Source -> Preview.
+            window.click("artifact-preview-rendered", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("artifact-markdown-preview").is_some());
+            let col_700 = window.find("artifact-markdown-preview-column").bounds();
+            assert!((f32::from(col_700.size.width) - 700.).abs() <= 2.);
+
+            // Setting width to None lets the column span the available pane width.
+            app.update(cx, |view, cx| {
+                view.ui_prefs.markdown_preview_width = None;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let col_full = window.find("artifact-markdown-preview-column").bounds();
+            assert!(f32::from(col_full.size.width) > f32::from(col_700.size.width) + 100.);
         });
     }
 }

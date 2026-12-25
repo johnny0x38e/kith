@@ -166,9 +166,9 @@ impl AppView {
             _token_subscription: cx.observe(&token, |_, _, cx| cx.notify()),
         });
         let weak = app.downgrade();
-        let id = window.open_dialog(cx, move |dialog, _, _| {
+        let id = window.open_dialog(cx, move |dialog, _, cx| {
             let weak = weak.clone();
-            let dialog = titled_dialog(dialog, title.clone());
+            let dialog = titled_dialog(dialog, title.clone(), cx);
             form_dialog_content(dialog, dialog_view.clone()).overlay_closable(false).on_cancel(move |_, _, cx| {
                 let _ = weak.update(cx, |view, cx| {
                     if let Some(page) = view.settings.as_mut()

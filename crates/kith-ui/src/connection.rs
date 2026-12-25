@@ -70,6 +70,12 @@ impl SavedService {
     pub(super) fn for_test(id: impl Into<String>, name: impl Into<String>, url: impl Into<String>) -> Self {
         Self { id: id.into(), name: name.into(), url: url.into(), token: String::new() }
     }
+
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = token.into();
+        self
+    }
 }
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
@@ -381,6 +387,11 @@ impl AppView {
             restored.current = Some(id);
         }
         let resume = self.restore_service_view(restored, window, cx);
+        if let Some(id) = resume.as_ref()
+            && let Some(session) = self.sessions.iter().find(|s| &s.id == id && s.status == "error").cloned()
+        {
+            self.acknowledge_session_error(&next, &session, Some(window), cx);
+        }
         let draft_project =
             resume.is_none().then(|| self.draft_project.as_ref().map(|project| project.id.clone())).flatten();
         if let Some(pool) = &self.pool {
@@ -460,6 +471,9 @@ impl AppView {
         self.service_status.remove(&id);
         self.service_views.remove(&id);
         self.dismissed_link_alerts.remove(&id);
+        if self.ui_prefs.dismissed_session_errors.remove(&id).is_some() {
+            self.save_ui_prefs(window, cx);
+        }
         if let Some(pool) = &self.pool {
             pool.control(live::PoolCmd::Disconnect(id.clone()));
         }
@@ -752,6 +766,8 @@ pub(super) struct ServiceView {
     pub collapsed_projects: std::collections::HashSet<kith_protocol::ids::ProjectId>,
     pub collapsed_space: bool,
     pub collapsed_project_list: bool,
+    pub collapsed_time_buckets: std::collections::HashSet<String>,
+    pub expanded_session_groups: std::collections::HashSet<String>,
 }
 
 #[cfg(all(test, feature = "gpui"))]

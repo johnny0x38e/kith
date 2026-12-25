@@ -87,11 +87,16 @@ mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
 mod tabs;
+mod time_fmt;
+#[cfg(feature = "gpui")]
+pub use time_fmt::capture_local_offset;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod tooltip;
 mod transcript;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod ui_prefs;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod wallpaper;
 #[cfg(feature = "gpui")]
 mod window_state;
 

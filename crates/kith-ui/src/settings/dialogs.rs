@@ -5,7 +5,7 @@ use crate::session_actions::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogClose;
-use gpui_kit::component::{Disableable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,9 +55,9 @@ impl AppView {
             _subscription: cx.observe(&app, |_, _, cx| cx.notify()),
         });
         let app = app.downgrade();
-        let id = window.open_dialog(cx, move |dialog, _, _| {
+        let id = window.open_dialog(cx, move |dialog, _, cx| {
             let app = app.clone();
-            let dialog = titled_dialog(dialog, title.clone());
+            let dialog = titled_dialog(dialog, title.clone(), cx);
             form_dialog_content(dialog, form.clone()).overlay_closable(false).on_cancel(move |_, _, cx| {
                 app.update(cx, |view, cx| {
                     if !cancel(view) {
@@ -112,7 +112,7 @@ pub(crate) fn confirm_delete(
 ) {
     let app = cx.entity().downgrade();
     let on_confirm = std::rc::Rc::new(on_confirm);
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let app = app.clone();
         let on_confirm = on_confirm.clone();
         alert
@@ -120,6 +120,7 @@ pub(crate) fn confirm_delete(
             .px(px(tokens::DIALOG_PADDING_X))
             .py(px(tokens::DIALOG_PADDING_Y))
             .rounded(px(tokens::CARD_RADIUS))
+            .bg(cx.theme().background)
             .gap(px(tokens::DIALOG_SECTION_GAP))
             .title(dialog_alert_title(title.clone()))
             .description(dialog_alert_description(description.clone()))

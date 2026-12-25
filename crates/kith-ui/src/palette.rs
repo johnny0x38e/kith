@@ -393,6 +393,8 @@ impl AppView {
                     self.current.as_ref() == Some(&id) && service.as_deref().unwrap_or("") == shown.as_str();
                 let row_title = title.clone();
                 let row_project = project_label.clone();
+                let row_time =
+                    (session.updated_at > 0).then(|| super::time_fmt::format_relative_short(session.updated_at));
                 let item = CommandItem::new()
                     .label(title)
                     .keywords([id.as_str().to_owned(), project_label.to_string()])
@@ -426,13 +428,29 @@ impl AppView {
                                 ),
                             )
                             .child(
-                                div()
+                                h_flex()
                                     .flex_none()
-                                    .max_w(px(160.))
-                                    .truncate()
-                                    .text_caption()
-                                    .text_color(kit.text_faint)
-                                    .child(row_project.clone()),
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_2))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .max_w(px(160.))
+                                            .truncate()
+                                            .text_caption()
+                                            .text_color(kit.text_faint)
+                                            .child(row_project.clone()),
+                                    )
+                                    .when_some(row_time.clone(), |row, rel| {
+                                        row.child(
+                                            div()
+                                                .flex_none()
+                                                .text_caption()
+                                                .text_color(kit.text_faint)
+                                                .font_features(super::time_fmt::tabular_numerals())
+                                                .child(rel),
+                                        )
+                                    }),
                             )
                     });
                 (item, (service, id))
@@ -507,10 +525,11 @@ impl AppView {
             slash_commands,
             slash_group,
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .w(px(tokens::DIALOG_WIDTH))
                 .rounded(px(tokens::CARD_RADIUS))
+                .bg(cx.theme().background)
                 .p_0()
                 .overflow_hidden()
                 .close_button(false)
@@ -591,5 +610,62 @@ mod tests {
         cx.simulate_input(t("palette-toggle-sidebar").as_ref());
         cx.simulate_keystrokes("enter");
         cx.update(|_, cx| assert!(!app.read(cx).sidebar_open));
+    }
+
+    #[gpui::test]
+    fn palette_stays_opaque_with_translucent_sidebar_and_paints_rounded_modal_backdrop(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            super::init(cx);
+            cx.bind_keys([KeyBinding::new(SHORTCUT, OpenPalette, None)]);
+        });
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        let (solid_bg, overlay_color, radii) = cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.set_sidebar_opacity(65, window, cx));
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(theme.tokens.background.background, gpui_kit::transparent_black().into());
+            assert_eq!(theme.overlay.a, 0.);
+            let overlay = crate::theme::modal_overlay_color(cx);
+            assert!(overlay.a > 0.);
+            let radii = gpui_kit::component::window_corner_radii(window, cx);
+            (theme.background, overlay, radii)
+        });
+
+        cx.simulate_keystrokes(SHORTCUT);
+        cx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            assert!(
+                quads.iter().any(|quad| quad.background == gpui_kit::Background::from(solid_bg)),
+                "palette dialog surface must remain opaque when root background is transparent"
+            );
+            let scrim = quads
+                .iter()
+                .find(|quad| quad.background == gpui_kit::Background::from(overlay_color))
+                .expect("rounded modal scrim must paint while palette is open");
+            assert_eq!(scrim.corner_radii, radii.scale(window.scale_factor()));
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            assert!(
+                !window.painted_quads().iter().any(|quad| quad.background == gpui_kit::Background::from(overlay_color)),
+                "modal scrim must clear after closing the palette"
+            );
+        });
     }
 }

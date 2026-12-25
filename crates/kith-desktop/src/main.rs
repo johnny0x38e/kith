@@ -7,6 +7,7 @@ mod bootstrap;
 
 #[cfg(feature = "gpui")]
 fn main() {
+    kith_ui::capture_local_offset();
     let spike = std::env::var("KITH_SPIKE").ok().is_some_and(|v| v != "0" && v != "false");
     if !spike {
         kith_ui::configure_desktop(|| {

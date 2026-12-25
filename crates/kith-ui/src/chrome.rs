@@ -190,8 +190,13 @@ impl AppView {
         if SEPARATE_BAR {
             return None;
         }
+        let bar_bg = if self.has_wallpaper() || self.sidebar_blur_active() {
+            gpui_kit::transparent_black()
+        } else {
+            cx.theme().sidebar
+        };
         let content = h_flex().w_full().h_full().items_center().px_2().child(self.navigation_controls(cx));
-        Some(column_bar(div().id("navigation-bar"), cx.theme().sidebar, true, false, window, content))
+        Some(column_bar(div().id("navigation-bar"), bar_bg, true, false, window, content))
     }
 
     fn drawer_toggle(&self, cx: &mut Context<Self>) -> Button {
@@ -339,7 +344,14 @@ impl AppView {
         if !drawer_open {
             row = row.child(self.drawer_toggle(cx));
         }
-        column_bar(div().id("workspace-bar"), theme.background, !self.sidebar_open, !drawer_open, window, row)
+        column_bar(
+            div().id("workspace-bar"),
+            self.workspace_surface_color(&theme),
+            !self.sidebar_open,
+            !drawer_open,
+            window,
+            row,
+        )
     }
 
     pub(super) fn conversation_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -354,7 +366,14 @@ impl AppView {
             .when(!self.sidebar_open && !SEPARATE_BAR, |row| row.child(self.navigation_controls(cx)))
             .child(self.session_title_static(&theme))
             .child(div().flex_1());
-        column_bar(div().id("conversation-bar"), theme.background, !self.sidebar_open, false, window, row)
+        column_bar(
+            div().id("conversation-bar"),
+            self.workspace_surface_color(&theme),
+            !self.sidebar_open,
+            false,
+            window,
+            row,
+        )
     }
 
     pub(super) fn preview_bar(&self, window: &Window, drawer_open: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -371,7 +390,7 @@ impl AppView {
         if !drawer_open {
             row = row.child(self.drawer_toggle(cx));
         }
-        column_bar(div().id("preview-bar"), theme.background, false, !drawer_open, window, row)
+        column_bar(div().id("preview-bar"), self.workspace_surface_color(&theme), false, !drawer_open, window, row)
     }
 
     fn preview_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -455,7 +474,7 @@ impl AppView {
             .collect();
         column_bar(
             div().id("drawer-bar"),
-            theme.background,
+            self.workspace_surface_color(&theme),
             false,
             true,
             window,
