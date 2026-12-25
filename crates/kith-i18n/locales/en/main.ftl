@@ -9,6 +9,11 @@ chat-send = Send
 chat-copy-code = Copy code
 chat-copy-message = Copy message
 chat-quote-message = Quote
+chat-edit-message = Edit message
+chat-edit-send = Send
+chat-edit-rewind-send = Rewind files & send
+chat-edit-send-without-rewind = Send without rewinding
+chat-fork-from-here = Fork from here
 settings-conversation-detail = Conversation detail
 settings-conversation-concise = Concise
 settings-conversation-detailed = Detailed
@@ -165,6 +170,11 @@ session-checkpoints-empty = No checkpoints
 session-restore-file = Restore
 session-checkpoint-rewind = Rewind
 session-checkpoint-confirm = Confirm rewind
+session-checkpoint-confirm-and-send = Rewind & resend
+session-checkpoint-file-count = { $count ->
+    [one] 1 file
+    *[other] { $count } files
+}
 session-checkpoint-cancel = Cancel
 session-checkpoint-preview = Will revert these files:
 session-checkpoint-conflict = Cannot rewind: files were modified outside Kith and will not be overwritten.

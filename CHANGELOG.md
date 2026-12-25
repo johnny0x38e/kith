@@ -13,6 +13,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Refine the Fork and File Checkpoints dialogs with scrollable bounded lists, hover rows, timestamps/file counts, and compact 30×30 ghost icon buttons (`GitFork`, `RotateCcw`), keeping explicit text buttons for rewind confirmation.
+- Add inline message actions for Fork and Checkpoint Rewind: user messages now include Edit (`Pencil`), Fork (`GitFork`, clones before the prompt and prefills it), and Rewind (`RotateCcw`, opens the dry-run preview directly when the turn has an active checkpoint); assistant replies include Fork (`GitFork`, clones through the reply).
+- Support editing historical user messages in place via the new `POST /v1/sessions/{id}/edit` endpoint: the server rewinds `sessions.leaf_entry_id` to the edited entry's parent while preserving the old branch in SQLite, retains original image attachments, and starts a new turn. When active checkpoints exist at or after the edited message, the inline editor offers an optional “Rewind files & send” preview-then-apply action (with “Send without rewinding” on file conflict).
 - Keep the Command Palette and all modal dialogs opaque (`theme.background`) when sidebar translucency or a wallpaper is enabled, and only clear `tokens.background` while native sidebar blur is active. Redirect `theme.overlay` to a rounded scrim painted inside `#root` (`WindowBorder`) via `ModalOverlayPlugin`, preventing square corner bleed behind dialogs on Linux client-decorated windows.
 - Allow dismissing other-service "session error" alerts in the desktop sidebar footer directly with the close button, and automatically acknowledge them when opening the errored session. Acknowledged session markers persist locally in `ui.json` across restarts until a newer error event arrives, and are pruned once the session recovers or is removed.
 - Add the Cloud (晴云) appearance palette inspired by ChatGPT (pure white canvas with soft neutral sidebar in light mode, neutral `#202020` canvas with `#282828` sidebar in dark mode, clear blue accent), bringing the coordinated light/dark palettes to eleven with contrast checks.
@@ -148,6 +151,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 优化历史分叉与文件检查点弹窗：列表改为限高可滚动视口并补充悬停底色、序号/文件数与本地时间，行操作改用 30×30 幽灵图标按钮（`GitFork`、`RotateCcw`），回退预览与确认步骤仍保留文字按钮。
+- 对话消息下方新增直接操作入口：用户消息下方增加编辑（`Pencil`）、分叉（`GitFork`，复制到该提问前并预填原文），存在活跃文件检查点时显示回退（`RotateCcw`，直接打开干跑预览）；助手回复下方增加分叉（`GitFork`，保留至该回复）。
+- 新增 `POST /v1/sessions/{id}/edit` 支持就地编辑历史用户消息并重开分支：服务端将 `sessions.leaf_entry_id` 回退至目标节点父节点（旧分支保留在 SQLite 中），保留原消息图片附件并立即发起新回合；若该消息及之后存在活跃检查点，编辑框额外提供「回退文件并发送」（先预览再应用，遇冲突仍可「仅重发对话」）。
 - 开启左侧栏透明或背景图片时，命令面板与所有弹窗始终保持不透明（`theme.background`），仅在原生毛玻璃启用时才清空 `tokens.background`。通过 `ModalOverlayPlugin` 将模态遮罩改画在 `#root`（`WindowBorder`）内并沿用 `window_corner_radii`，修复 Linux 客户端自绘窗口打开命令面板或弹窗时四角露出直角的问题。
 - 支持直接关闭桌面端侧栏底部的其他服务「会话出错」提示，打开对应出错会话时也会自动标记为已读。记录按会话保存在本机 `ui.json`（跨重启有效），直到同一会话出现更新的错误事件才重新提示，会话恢复或移除后自动清理。
 - 新增「晴云」（Cloud）主题配色，浅色为纯白主区与柔和中性侧栏，深色为 `#202020` 主区与 `#282828` 侧栏，搭配蓝色强调色，共 11 套协调浅深配色并通过对比度检查。

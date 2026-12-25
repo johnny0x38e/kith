@@ -21,6 +21,8 @@
 
 ## 2026-12-25
 
+- 优化历史分叉与文件检查点弹窗（限高可滚动、序号/文件数与时间、`GitFork` / `RotateCcw` 30×30 图标按钮）；对话消息下方增加分叉与检查点直达回退按钮；新增 `POST /v1/sessions/{id}/edit` 与 `Store::rewind_session_before`，支持就地编辑历史用户消息、原地切换 `leaf_entry_id` 重开分支（旧分支保留、保留原图、可选「回退文件并发送」）。同步更新 `docs/reference.md`、`docs/design.md` 和中英 `CHANGELOG.md`，按 `AGENTS.local.md` 等待 Johnny 选择验证方式。
+
 - 修复命令面板与弹窗在开启透明度/背景图时变透以及 Linux 客户端自绘窗口打开弹窗露直角的问题：命令面板、`titled_dialog` 与 `open_alert_dialog` 显式使用不透明 `theme.background`，仅原生侧栏毛玻璃时清空 `tokens.background`；在 `theme.rs` 通过 `redirect_modal_overlay` + `ModalOverlayPlugin` 将模态遮罩改画到 `#root` 内并带 `window_corner_radii`。同步更新 `docs/design.md` 和中英 `CHANGELOG.md`。
 
 - 修复侧栏底部其他服务「会话出错」提示无法关闭的问题：在 `ui_prefs.rs` 新增 `dismissed_session_errors`（记录服务键、会话 ID 与 `last_event_seq` / `updated_at` 戳），提示卡片支持点 `×` 直接忽略，打开对应出错会话时自动标记已读，并跨重启持久化到 `ui.json`；同一会话出现更新的错误事件时重新提示，会话恢复或删除服务后自动清理。同步更新 `docs/design.md`、`docs/architecture.md` 和中英 `CHANGELOG.md`。

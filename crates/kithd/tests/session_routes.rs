@@ -1684,6 +1684,69 @@ async fn fork_session_from_any_entry_clones_prefix_independently() {
 }
 
 #[tokio::test]
+async fn edit_message_rewinds_branch_in_place_and_starts_new_turn() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text("reply one"),
+        FakeOutcome::text("reply two"),
+        FakeOutcome::text("reply two edited"),
+    ])));
+    let app = env.app();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let session: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    for prompt in ["prompt one", "prompt two"] {
+        let (status, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/v1/sessions/{}/messages", session.id),
+            Some(json!({ "text": prompt })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        env.sessions.wait_idle(&session.id).await;
+    }
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", session.id), None, None).await;
+    let before: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(before.messages.len(), 4);
+    let second_prompt_entry = before.entries[2].id.clone();
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/edit", session.id),
+        Some(json!({ "entry_id": second_prompt_entry, "text": "prompt two edited" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&session.id).await;
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", session.id), None, None).await;
+    let after: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(after.messages.len(), 4);
+    assert_eq!(after.messages[0].text(), "prompt one");
+    assert_eq!(after.messages[1].text(), "reply one");
+    assert_eq!(after.messages[2].text(), "prompt two edited");
+    assert_eq!(after.messages[3].text(), "reply two edited");
+    assert_ne!(after.entries[2].id, second_prompt_entry);
+
+    // Editing a missing entry returns 404.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/edit", session.id),
+        Some(json!({ "entry_id": "missing-entry", "text": "nope" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn checkpoints_capture_multi_turn_edits_block_on_external_conflict_and_restore() {
     use kith_protocol::checkpoint::{CheckpointConflictReason, CheckpointFileAction, RestoreCheckpointResult};
     use kithd::routes::ListCheckpointsResponse;

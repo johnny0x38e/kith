@@ -166,6 +166,7 @@ gpui_kit::assets::icon_assets!(
         Folder,
         FolderTree,
         GitBranch,
+        GitFork,
         House,
         Image,
         Layers,
@@ -178,6 +179,7 @@ gpui_kit::assets::icon_assets!(
         PlugZap,
         Puzzle,
         QrCode,
+        RotateCcw,
         Rows2,
         Server,
         ShieldCheck,
@@ -427,7 +429,9 @@ mod asset_tests {
             "icons/file-pen.svg",
             "icons/file-plus.svg",
             "icons/film.svg",
+            "icons/git-fork.svg",
             "icons/image.svg",
+            "icons/rotate-ccw.svg",
         ] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }

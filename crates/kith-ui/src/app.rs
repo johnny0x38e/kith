@@ -93,6 +93,15 @@ struct CachedConversation {
     has_project: bool,
 }
 
+pub(super) struct MessageEditState {
+    pub(super) index: usize,
+    pub(super) entry_id: kith_protocol::ids::EntryId,
+    pub(super) input: Entity<TextareaState>,
+    pub(super) _sub: Subscription,
+    /// Earliest active checkpoint at or after `entry_id`, if any file was modified.
+    pub(super) checkpoint_id: Option<kith_protocol::ids::CheckpointId>,
+}
+
 pub struct AppView {
     initialized: bool,
     _updates: Task<()>,
@@ -276,6 +285,8 @@ pub struct AppView {
     pub(super) changes_search: Entity<InputState>,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
     pub(super) session_artifacts: Vec<kith_protocol::artifact::Artifact>,
+    pub(super) session_checkpoints: Vec<kith_protocol::checkpoint::CheckpointSummary>,
+    pub(super) editing_message: Option<MessageEditState>,
     pub(super) all_artifacts: Vec<kith_protocol::artifact::Artifact>,
     pub(super) artifact_previews: HashMap<kith_protocol::ids::ArtifactId, super::artifacts::ArtifactPreviewState>,
     /// Rendered Markdown for text artifact previews, keyed by artifact id.
@@ -626,6 +637,8 @@ impl AppView {
             changes_search,
             git_diffs: HashMap::new(),
             session_artifacts: Vec::new(),
+            session_checkpoints: Vec::new(),
+            editing_message: None,
             all_artifacts: Vec::new(),
             artifact_previews: HashMap::new(),
             artifact_markdown: HashMap::new(),
@@ -677,6 +690,119 @@ impl AppView {
         if let Err(message) = super::ui_prefs::save(&self.ui_prefs) {
             error_ui::push_error(message, window, cx);
         }
+    }
+
+    pub(super) fn checkpoint_for_entry(
+        &self,
+        entry_id: &kith_protocol::ids::EntryId,
+    ) -> Option<&kith_protocol::checkpoint::CheckpointSummary> {
+        self.session_checkpoints.iter().find(|cp| cp.entry_id.as_ref() == Some(entry_id))
+    }
+
+    pub(super) fn earliest_checkpoint_from_entry(
+        &self,
+        entry_id: &kith_protocol::ids::EntryId,
+    ) -> Option<kith_protocol::ids::CheckpointId> {
+        let pos = self.transcript.entries.iter().position(|entry| &entry.id == entry_id)?;
+        for entry in &self.transcript.entries[pos..] {
+            if let Some(cp) = self.session_checkpoints.iter().find(|cp| cp.entry_id.as_ref() == Some(&entry.id)) {
+                return Some(cp.id.clone());
+            }
+        }
+        None
+    }
+
+    pub(super) fn refresh_checkpoints(&self) {
+        if let Some(id) = self.current.clone() {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::ListCheckpoints(id));
+        }
+    }
+
+    pub(super) fn fork_from_entry(
+        &mut self,
+        entry_id: kith_protocol::ids::EntryId,
+        before: bool,
+        prompt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.current.clone() else { return };
+        if self.cmd_tx.unbounded_send(UiCmd::ForkSession { id, from_entry: Some(entry_id), before, prompt }).is_err() {
+            error_ui::push_error(t("settings-link-closed"), window, cx);
+        }
+    }
+
+    pub(super) fn begin_edit_message(
+        &mut self,
+        index: usize,
+        entry_id: kith_protocol::ids::EntryId,
+        initial_text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_status.is_running() {
+            return;
+        }
+        let input = cx
+            .new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).default_value(initial_text));
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { secondary: false, shift: false } => this.submit_edit_message(window, cx),
+            _ => {}
+        });
+        let focus = input.focus_handle(cx);
+        let checkpoint_id = self.earliest_checkpoint_from_entry(&entry_id);
+        self.editing_message = Some(MessageEditState { index, entry_id, input, _sub: sub, checkpoint_id });
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_edit_message(&mut self, cx: &mut Context<Self>) {
+        if self.editing_message.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn edit_message_can_submit(&self, index: usize, text: &str) -> bool {
+        if self.run_status.is_running() {
+            return false;
+        }
+        if !text.trim().is_empty() {
+            return true;
+        }
+        self.transcript.messages.get(index).is_some_and(kith_protocol::message::Message::has_images)
+    }
+
+    pub(super) fn submit_edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session_id) = self.current.clone() else { return };
+        let Some(edit) = self.editing_message.as_ref() else { return };
+        let text = edit.input.read(cx).value().to_string();
+        if !self.edit_message_can_submit(edit.index, &text) {
+            return;
+        }
+        let entry_id = edit.entry_id.clone();
+        if self.cmd_tx.unbounded_send(UiCmd::EditMessage { id: session_id, entry_id, text }).is_err() {
+            error_ui::push_error(t("settings-link-closed"), window, cx);
+            return;
+        }
+        self.editing_message = None;
+        cx.notify();
+    }
+
+    pub(super) fn submit_edit_message_with_rewind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing_message.as_ref() else { return };
+        let Some(checkpoint_id) = edit.checkpoint_id.clone() else { return };
+        let text = edit.input.read(cx).value().to_string();
+        if !self.edit_message_can_submit(edit.index, &text) {
+            return;
+        }
+        let entry_id = edit.entry_id.clone();
+        self.open_checkpoint_rewind_dialog(
+            checkpoint_id,
+            Some(super::session_actions::PendingEditAfterRestore { entry_id, text }),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn current_session(&self) -> Option<&SessionSummary> {
@@ -1433,7 +1559,8 @@ impl AppView {
             self.refresh_session_context();
             self.refresh_git();
             self.refresh_turn_files();
-            let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(id));
+            let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(id.clone()));
+            let _ = self.cmd_tx.unbounded_send(UiCmd::ListCheckpoints(id));
         }
         cx.notify();
     }
@@ -1563,6 +1690,8 @@ impl AppView {
         self.current_project_usage = Default::default();
         self.session_context = None;
         self.session_artifacts.clear();
+        self.session_checkpoints.clear();
+        self.editing_message = None;
         self.approval = None;
         self.question = None;
         self.has_project = false;
@@ -2287,6 +2416,13 @@ impl AppView {
                 }
                 return;
             }
+            UiUpdate::Checkpoints(id, items) => {
+                if self.current.as_ref() == Some(&id) {
+                    self.session_checkpoints = items;
+                    cx.notify();
+                }
+                return;
+            }
             UiUpdate::ArtifactContent { id, result, download } => {
                 match result {
                     Ok(content) => {
@@ -2934,7 +3070,10 @@ impl AppView {
                 self.set_file_tree_cwd(snap.cwd.as_deref());
                 self.refresh_git();
                 self.session_artifacts.clear();
+                self.session_checkpoints.clear();
+                self.editing_message = None;
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(snap.id.clone()));
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListCheckpoints(snap.id.clone()));
                 self.refresh_turn_files();
                 self.history = Default::default();
                 self.queued.clear();
@@ -3029,6 +3168,7 @@ impl AppView {
                     self.refresh_git();
                     self.refresh_file_tree_after_activity();
                     let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(env.session_id.clone()));
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::ListCheckpoints(env.session_id.clone()));
                     if self.artifacts_page.is_some() {
                         let _ = self.cmd_tx.unbounded_send(UiCmd::ListAllArtifacts);
                     }

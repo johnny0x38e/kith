@@ -20,7 +20,7 @@ use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
@@ -3135,8 +3135,104 @@ impl AppView {
             .group(group.clone())
             .gap(px(tokens::SPACE_2))
             .child(bubble);
+        if let Some(edit) = self.editing_message.as_ref().filter(|edit| edit.index == index) {
+            let input = edit.input.clone();
+            let draft_text = input.read(cx).value().to_string();
+            let can_submit = self.edit_message_can_submit(index, &draft_text);
+            let has_checkpoint = edit.checkpoint_id.is_some();
+            let running = self.run_status.is_running();
+            let mut edit_content = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_2));
+            {
+                let message = &self.transcript.messages[index];
+                let cache = &mut self.image_cache;
+                for block_index in image_blocks {
+                    if let Some(ContentBlock::Image { media_type, data, .. }) = message.content.get(*block_index) {
+                        let source = super::attachments::cached_source_parts(cache, media_type, data);
+                        edit_content =
+                            edit_content.child(image_preview(source, tokens::USER_IMAGE_MAX_WIDTH, None, &theme, &kit));
+                    }
+                }
+            }
+            let editor = v_flex()
+                .id(("user-edit-box", index))
+                .test_support()
+                .w_full()
+                .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
+                .p(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_2))
+                .rounded(px(tokens::CARD_RADIUS))
+                .border_1()
+                .border_color(theme.ring)
+                .bg(kit.composer_fill)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_edit_message(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    edit_content
+                        .child(div().w_full().min_w_0().child(Textarea::new(&input).bordered(false).appearance(false))),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::SPACE_2))
+                        .child(div().flex_none().when(has_checkpoint, |slot| {
+                            slot.child(
+                                Button::new("edit-message-rewind-send")
+                                    .ghost()
+                                    .small()
+                                    .rounded(px(tokens::CONTROL_RADIUS))
+                                    .icon(
+                                        Icon::new(gpui_kit::assets::IconName::RotateCcw)
+                                            .size(px(tokens::ICON_SIZE_SMALL))
+                                            .text_color(kit.text_muted),
+                                    )
+                                    .label(t("chat-edit-rewind-send"))
+                                    .disabled(!can_submit || running)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_edit_message_with_rewind(window, cx);
+                                    })),
+                            )
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(tokens::SPACE_1_5))
+                                .child(
+                                    Button::new("edit-message-cancel")
+                                        .ghost()
+                                        .small()
+                                        .rounded(px(tokens::CONTROL_RADIUS))
+                                        .label(t("session-checkpoint-cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_edit_message(cx))),
+                                )
+                                .child(
+                                    Button::new("edit-message-submit")
+                                        .primary()
+                                        .small()
+                                        .rounded(px(tokens::CONTROL_RADIUS))
+                                        .label(t("chat-edit-send"))
+                                        .disabled(!can_submit)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit_edit_message(window, cx);
+                                        })),
+                                ),
+                        ),
+                );
+            return h_flex().w_full().min_w_0().justify_end().child(editor).into_any_element();
+        }
+        let user_entry = self.conversation_layout.user_entries.get(&index).cloned();
+        let checkpoint_id =
+            user_entry.as_ref().and_then(|entry| self.checkpoint_for_entry(entry)).map(|cp| cp.id.clone());
         let ts = self.transcript.message_timestamp(index);
-        if !text.is_empty() || ts.is_some() {
+        let has_actions = !text.is_empty() || user_entry.is_some();
+        if has_actions || ts.is_some() {
             let hover_toolbar = hover_only && ts.is_none();
             let hover_actions = hover_only && ts.is_some();
             row = row.child(
@@ -3148,11 +3244,17 @@ impl AppView {
                     .justify_end()
                     .gap(px(tokens::SPACE_2))
                     .when(hover_toolbar, |row| row.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)))
-                    .when(!text.is_empty(), |row| {
+                    .when(has_actions, |row| {
                         row.child(
                             div()
                                 .when(hover_actions, |el| el.opacity(0.).group_hover(group, |style| style.opacity(1.)))
-                                .child(self.message_actions(index, text.to_owned(), cx)),
+                                .child(self.user_message_actions(
+                                    index,
+                                    text.to_owned(),
+                                    user_entry,
+                                    checkpoint_id,
+                                    cx,
+                                )),
                         )
                     })
                     .when_some(ts, |row, ts| row.child(Self::render_message_time(("message-time", index), ts, &theme))),
@@ -3161,9 +3263,89 @@ impl AppView {
         h_flex().w_full().min_w_0().justify_end().child(row).into_any_element()
     }
 
+    fn user_message_actions(
+        &mut self,
+        index: usize,
+        text: String,
+        entry_id: Option<kith_protocol::ids::EntryId>,
+        checkpoint_id: Option<kith_protocol::ids::CheckpointId>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let muted = cx.theme().kit().text_muted;
+        let running = self.run_status.is_running();
+        let has_text = !text.is_empty();
+        let edit_text = text.clone();
+        let fork_text = text.clone();
+        let quote = text.clone();
+        let edit_entry = entry_id.clone();
+        let fork_entry = entry_id;
+        h_flex()
+            .id(("message-actions", index))
+            .test_support()
+            .gap_1()
+            .when(has_text, |row| {
+                row.child(MutedCopyButton {
+                    id: SharedString::from(format!("copy-message-{index}")).into(),
+                    value: text.into(),
+                    tooltip: t("chat-copy-message"),
+                })
+                .child(
+                    Button::new(SharedString::from(format!("quote-message-{index}")))
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(gpui_kit::assets::IconName::TextQuote).text_color(muted))
+                        .caption_tooltip(t("chat-quote-message"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let draft = this.composer.read(cx).value().to_string();
+                            let text = super::transcript::quote_message(&draft, &quote);
+                            this.prefill_composer(text, window, cx);
+                        })),
+                )
+            })
+            .when_some(edit_entry, |row, entry| {
+                row.child(
+                    Button::new(SharedString::from(format!("edit-message-{index}")))
+                        .ghost()
+                        .small()
+                        .disabled(running)
+                        .icon(Icon::new(gpui_kit::assets::IconName::Pencil).text_color(muted))
+                        .caption_tooltip(t("chat-edit-message"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_edit_message(index, entry.clone(), edit_text.clone(), window, cx);
+                        })),
+                )
+            })
+            .when_some(fork_entry, |row, entry| {
+                row.child(
+                    Button::new(SharedString::from(format!("fork-message-{index}")))
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(gpui_kit::assets::IconName::GitFork).text_color(muted))
+                        .caption_tooltip(t("chat-fork-from-here"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.fork_from_entry(entry.clone(), true, Some(fork_text.clone()), window, cx);
+                        })),
+                )
+            })
+            .when_some(checkpoint_id, |row, cp_id| {
+                row.child(
+                    Button::new(SharedString::from(format!("rewind-message-{index}")))
+                        .ghost()
+                        .small()
+                        .disabled(running)
+                        .icon(Icon::new(gpui_kit::assets::IconName::RotateCcw).text_color(muted))
+                        .caption_tooltip(t("session-checkpoint-rewind"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_checkpoint_rewind_dialog(cp_id.clone(), None, window, cx);
+                        })),
+                )
+            })
+    }
+
     fn message_actions(&mut self, index: usize, text: String, cx: &mut Context<Self>) -> impl IntoElement {
         let quote = text.clone();
         let muted = cx.theme().kit().text_muted;
+        let assistant_entry = self.conversation_layout.assistant_entries.get(&index).cloned();
         h_flex()
             .id(("message-actions", index))
             .test_support()
@@ -3185,6 +3367,18 @@ impl AppView {
                         this.prefill_composer(text, window, cx);
                     })),
             )
+            .when_some(assistant_entry, |row, entry| {
+                row.child(
+                    Button::new(SharedString::from(format!("fork-message-{index}")))
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(gpui_kit::assets::IconName::GitFork).text_color(muted))
+                        .caption_tooltip(t("chat-fork-from-here"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.fork_from_entry(entry.clone(), false, None, window, cx);
+                        })),
+                )
+            })
     }
 }
 
@@ -6623,5 +6817,174 @@ mod tests {
             }
         });
         let _ = update_tx;
+    }
+
+    #[gpui::test]
+    fn conversation_message_actions_support_fork_checkpoint_rewind_and_inline_edit(cx: &mut TestAppContext) {
+        use crate::live::{UiCmd, UiUpdate};
+        use crate::session_actions::DetailRequest;
+        use kith_client::{EntrySummary, SessionSnapshot, SessionSummary};
+        use kith_protocol::checkpoint::CheckpointSummary;
+        use kith_protocol::ids::{CheckpointId, EntryId, SessionId};
+        use kith_protocol::message::{ContentBlock, Message};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-actions");
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: Some("Actions".into()),
+            title_generating: false,
+            archived_at: None,
+            cwd: Some("/repo".into()),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            pending_attention: false,
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: Some("Actions".into()),
+            title_generating: false,
+            cwd: Some("/repo".into()),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: Some(EntryId::new("e2")),
+            last_event_seq: 0,
+            generation: None,
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            messages: vec![
+                Message::user_text("first question"),
+                Message::assistant(vec![ContentBlock::Text { text: "first answer".into() }]),
+            ],
+            message_timestamps: vec![1_766_534_400_000, 1_766_534_460_000],
+            entries: vec![
+                EntrySummary {
+                    id: EntryId::new("e1"),
+                    kind: "user".into(),
+                    preview: "first question".into(),
+                    text: "first question".into(),
+                    created_at: 1_766_534_400_000,
+                },
+                EntrySummary {
+                    id: EntryId::new("e2"),
+                    kind: "assistant".into(),
+                    preview: "first answer".into(),
+                    text: "first answer".into(),
+                    created_at: 1_766_534_460_000,
+                },
+            ],
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+            todo_items: None,
+            process_timings: Default::default(),
+            usage: Default::default(),
+            project_usage: Default::default(),
+        };
+        let cp = CheckpointSummary {
+            id: CheckpointId::new("cp-1"),
+            session_id: sid.clone(),
+            turn: 1,
+            entry_id: Some(EntryId::new("e1")),
+            prompt_preview: "first question".into(),
+            files: vec!["/repo/a.rs".into()],
+            created_at: 1_766_534_400_000,
+        };
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sessions = vec![summary];
+                view.current = Some(sid.clone());
+                view.apply_update(0, UiUpdate::Snapshot(Box::new(snapshot)), window, cx);
+                view.apply_update(0, UiUpdate::Checkpoints(sid.clone(), vec![cp]), window, cx);
+            });
+            window.render_frame(cx);
+            while cmd_rx.try_recv().is_ok() {}
+
+            assert!(window.try_find("edit-message-0").is_some());
+            assert!(window.try_find("fork-message-0").is_some());
+            assert!(window.try_find("rewind-message-0").is_some());
+            assert!(window.try_find("fork-message-1").is_some());
+
+            // Forking from user message clones before e1 and prefills the prompt.
+            window.click("fork-message-0", cx);
+            let cmd = cmd_rx.try_recv().expect("fork command from user message");
+            assert!(matches!(
+                cmd,
+                UiCmd::ForkSession {
+                    ref from_entry,
+                    before: true,
+                    ref prompt,
+                    ..
+                } if *from_entry == Some(EntryId::new("e1")) && prompt.as_deref() == Some("first question")
+            ));
+
+            // Forking from assistant reply clones through e2 without prefill.
+            window.click("fork-message-1", cx);
+            let cmd = cmd_rx.try_recv().expect("fork command from assistant reply");
+            assert!(matches!(
+                cmd,
+                UiCmd::ForkSession { ref from_entry, before: false, prompt: None, .. }
+                    if *from_entry == Some(EntryId::new("e2"))
+            ));
+
+            // Clicking edit opens the inline editor with the optional rewind-and-send button.
+            window.click("edit-message-0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("user-edit-box", 0usize)).is_some());
+            assert!(window.try_find("edit-message-rewind-send").is_some());
+            window.click("edit-message-cancel", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("user-edit-box", 0usize)).is_none());
+
+            // Submitting an edited message emits UiCmd::EditMessage and closes the editor.
+            window.click("edit-message-0", cx);
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                if let Some(edit) = &view.editing_message {
+                    edit.input.update(cx, |state, cx| state.set_value("edited question", window, cx));
+                }
+            });
+            window.render_frame(cx);
+            window.click("edit-message-submit", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("user-edit-box", 0usize)).is_none());
+            let cmd = cmd_rx.try_recv().expect("edit message command");
+            assert!(matches!(
+                cmd,
+                UiCmd::EditMessage { ref entry_id, ref text, .. }
+                    if *entry_id == EntryId::new("e1") && text == "edited question"
+            ));
+
+            // Clicking the message's rewind button opens a dry-run restore preview directly.
+            window.click("rewind-message-0", cx);
+            window.render_frame(cx);
+            let cmd = cmd_rx.try_recv().expect("restore dry-run command");
+            assert!(matches!(
+                cmd,
+                UiCmd::SessionDetails { request: DetailRequest::Restore { ref checkpoint, dry_run: true }, .. }
+                    if *checkpoint == CheckpointId::new("cp-1")
+            ));
+        });
     }
 }

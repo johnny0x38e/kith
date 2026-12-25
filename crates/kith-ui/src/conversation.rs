@@ -66,6 +66,7 @@ pub(super) struct ConversationLayout {
     pub history: Vec<(usize, usize)>,
     pub base: usize,
     pub assistant_entries: HashMap<usize, kith_protocol::ids::EntryId>,
+    pub user_entries: HashMap<usize, kith_protocol::ids::EntryId>,
 }
 
 /// Only structural changes require rebuilding the row index. Streaming text and UI hover state
@@ -258,6 +259,7 @@ impl ConversationLayout {
         }
 
         let prompt_indices = prompt_indices(messages, &transcript.entries);
+        builder.layout.user_entries = prompt_indices.iter().map(|(id, &index)| (index, id.clone())).collect();
         let mut turn_by_prompt = HashMap::new();
         let mut unmatched = Vec::new();
         for (index, turn) in turns.iter().enumerate() {

@@ -5,7 +5,7 @@ use kith_core::session::{Entry, EntryKind, QueuedMessage};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, SessionId};
-use kith_protocol::message::{ImageAttachment, Message};
+use kith_protocol::message::{ContentBlock, ImageAttachment, Message, Role};
 use kith_protocol::permission::PermissionMode;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -256,6 +256,62 @@ impl Store {
     /// Rebuild the active-branch model messages from `leaf` to root, honouring compactions.
     pub fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>> {
         self.load_branch_timed(session, leaf).map(|(messages, _)| messages)
+    }
+
+    /// Rewind `session`'s active branch leaf (`sessions.leaf_entry_id`) to the parent of
+    /// `entry_id` without deleting the old branch entries, returning `(new_leaf, rebuilt_messages,
+    /// original_images)` where `original_images` are any image attachments on `entry_id`.
+    ///
+    /// When `require_images_if_empty` is true, rejects rewinding if `entry_id` carries no images so
+    /// an empty edit cannot leave the session modified.
+    pub fn rewind_session_before(
+        &self,
+        session: &SessionId,
+        entry_id: &EntryId,
+        require_images_if_empty: bool,
+        now: i64,
+    ) -> Result<(Option<EntryId>, Vec<Message>, Vec<ImageAttachment>)> {
+        let source = crate::session_repo::SessionRepository::new(&self.conn)
+            .get(session)?
+            .ok_or(StoreError::NotFound("session"))?;
+        let Some(leaf) = source.leaf_entry_id.as_ref() else {
+            return Err(StoreError::NotFound("entry"));
+        };
+        let branch = self.load_branch_entries(session, leaf)?;
+        let Some(target) = branch.iter().find(|entry| &entry.id == entry_id) else {
+            return Err(StoreError::NotFound("entry"));
+        };
+        let EntryKind::Message(message) = &target.kind else {
+            return Err(StoreError::Invalid("only user prompt entries can be edited".into()));
+        };
+        if message.role != Role::User || !kith_protocol::history::is_user_prompt(message) {
+            return Err(StoreError::Invalid("only user prompt entries can be edited".into()));
+        }
+        let original_images: Vec<ImageAttachment> = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Image { media_type, data, name } => {
+                    Some(ImageAttachment { media_type: media_type.clone(), data: data.clone(), name: name.clone() })
+                }
+                _ => None,
+            })
+            .collect();
+        if require_images_if_empty && original_images.is_empty() {
+            return Err(StoreError::Invalid("message cannot be empty".into()));
+        }
+        let new_leaf = target.parent.clone();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE sessions SET leaf_entry_id = ?2, status = 'idle', updated_at = ?3 WHERE id = ?1",
+            params![session.as_str(), new_leaf.as_ref().map(EntryId::as_str), now],
+        )?;
+        tx.commit()?;
+        let messages = match &new_leaf {
+            Some(leaf) => self.load_branch(session, leaf)?,
+            None => Vec::new(),
+        };
+        Ok((new_leaf, messages, original_images))
     }
 
     /// Fork `source_session` at `from_entry` (or its current leaf when `None`), creating a new

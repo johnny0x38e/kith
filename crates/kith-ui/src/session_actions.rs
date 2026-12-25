@@ -1,6 +1,8 @@
 use super::app::AppView;
-use super::i18n::t;
+use super::error_ui;
+use super::i18n::{t, t_args};
 use super::live::UiCmd;
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -108,6 +110,24 @@ pub(super) fn dialog_action_button(button: Button) -> Button {
         .h(px(tokens::DIALOG_ACTION_HEIGHT))
         .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
         .rounded(px(tokens::CONTROL_RADIUS))
+}
+
+/// Compact 30x30 ghost icon button for repetitive rows in session detail dialogs.
+pub(super) fn dialog_icon_button(
+    id: impl Into<ElementId>,
+    icon: gpui_kit::assets::IconName,
+    tooltip: SharedString,
+    color: Hsla,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .size(px(tokens::DIALOG_ACTION_HEIGHT))
+        .p_0()
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .icon(Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(color))
+        .accessibility_label(tooltip.clone())
+        .caption_tooltip(tooltip)
 }
 
 pub(super) fn dialog_actions() -> Div {
@@ -227,7 +247,14 @@ impl DetailRequest {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct PendingEditAfterRestore {
+    pub(super) entry_id: kith_protocol::ids::EntryId,
+    pub(super) text: String,
+}
+
 struct DetailDialog {
+    app: WeakEntity<AppView>,
     session: SessionId,
     cwd: Option<String>,
     tx: UnboundedSender<UiCmd>,
@@ -236,6 +263,8 @@ struct DetailDialog {
     error: Option<String>,
     status: Option<SharedString>,
     expanded_checkpoints: HashSet<CheckpointId>,
+    direct_restore: bool,
+    after_restore: Option<PendingEditAfterRestore>,
 }
 
 impl AppView {
@@ -252,8 +281,10 @@ impl AppView {
             DetailRequest::Restore { .. } => return,
         };
         let name = session_label(session);
+        let app = cx.entity().downgrade();
         let content = cx.new(|cx| {
             let mut dialog = DetailDialog {
+                app,
                 session: session.id.clone(),
                 cwd: session.cwd.clone(),
                 tx: self.cmd_tx.clone(),
@@ -262,8 +293,48 @@ impl AppView {
                 error: None,
                 status: None,
                 expanded_checkpoints: HashSet::new(),
+                direct_restore: false,
+                after_restore: None,
             };
-            dialog.request(request, cx);
+            dialog.request(request, window, cx);
+            dialog
+        });
+        window.open_dialog(cx, move |dialog, _, cx| {
+            titled_dialog(dialog, title.clone(), cx)
+                .child(div().pb(px(tokens::SPACE_3)).child(dialog_session_banner(name.clone(), cx.theme(), cx.kit())))
+                .child(content.clone())
+        });
+    }
+
+    pub(super) fn open_checkpoint_rewind_dialog(
+        &self,
+        checkpoint: CheckpointId,
+        after_restore: Option<PendingEditAfterRestore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.current_session() else { return };
+        let title = t("session-checkpoints");
+        let name = session_label(session);
+        let app = cx.entity().downgrade();
+        let session_id = session.id.clone();
+        let cwd = session.cwd.clone();
+        let tx = self.cmd_tx.clone();
+        let content = cx.new(|cx| {
+            let mut dialog = DetailDialog {
+                app,
+                session: session_id,
+                cwd,
+                tx,
+                data: None,
+                loading: false,
+                error: None,
+                status: None,
+                expanded_checkpoints: HashSet::new(),
+                direct_restore: true,
+                after_restore,
+            };
+            dialog.request(DetailRequest::Restore { checkpoint, dry_run: true }, window, cx);
             dialog
         });
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -275,7 +346,7 @@ impl AppView {
 }
 
 impl DetailDialog {
-    fn request(&mut self, request: DetailRequest, cx: &mut Context<Self>) {
+    fn request(&mut self, request: DetailRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
@@ -289,15 +360,36 @@ impl DetailDialog {
         self.loading = true;
         self.error = None;
         cx.notify();
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = rx.next().await.unwrap_or_else(|| Err(t("settings-link-closed").to_string()));
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.loading = false;
                 match result {
                     Ok(SessionDetails::Restore(result)) if result.applied => {
-                        this.status = Some(t("session-checkpoint-restored"));
-                        this.data = None;
-                        this.request(DetailRequest::Checkpoints, cx);
+                        let _ = this.app.update(cx, |app, _| app.refresh_checkpoints());
+                        if let Some(edit) = this.after_restore.take() {
+                            let cmd = UiCmd::EditMessage {
+                                id: this.session.clone(),
+                                entry_id: edit.entry_id,
+                                text: edit.text,
+                            };
+                            if this.tx.unbounded_send(cmd).is_ok() {
+                                let _ = this.app.update(cx, |app, cx| {
+                                    app.editing_message = None;
+                                    cx.notify();
+                                });
+                                window.close_dialog(cx);
+                            } else {
+                                this.error = Some(t("settings-link-closed").to_string());
+                            }
+                        } else if this.direct_restore {
+                            error_ui::push_success_toast(t("session-checkpoint-restored"), None, window, cx);
+                            window.close_dialog(cx);
+                        } else {
+                            this.status = Some(t("session-checkpoint-restored"));
+                            this.data = None;
+                            this.request(DetailRequest::Checkpoints, window, cx);
+                        }
                     }
                     Ok(data) => this.data = Some(data),
                     Err(message) => this.error = Some(message),
@@ -308,9 +400,15 @@ impl DetailDialog {
         .detach();
     }
 
-    fn request_checkpoint_restore(&mut self, checkpoint: CheckpointId, dry_run: bool, cx: &mut Context<Self>) {
+    fn request_checkpoint_restore(
+        &mut self,
+        checkpoint: CheckpointId,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.status = None;
-        self.request(DetailRequest::Restore { checkpoint, dry_run }, cx);
+        self.request(DetailRequest::Restore { checkpoint, dry_run }, window, cx);
     }
 
     fn toggle_checkpoint(&mut self, checkpoint: CheckpointId, cx: &mut Context<Self>) {
@@ -322,73 +420,129 @@ impl DetailDialog {
 }
 
 impl Render for DetailDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let max_list_height = (window.viewport_size().height * 0.55).min(px(tokens::DIALOG_FORM_MAX_HEIGHT));
         let body = v_flex()
             .w_full()
             .gap_3()
             .when_some(self.status.clone(), |body, text| body.child(div().text_ui_small().child(text)))
-            .when_some(self.error.clone(), |body, error| body.child(div().text_color(cx.theme().danger).child(error)));
+            .when_some(self.error.clone(), |body, error| body.child(div().text_color(theme.danger).child(error)));
         if self.loading {
-            return body
-                .child(div().text_empty().text_color(cx.theme().kit().text_muted).child(t("session-details-loading")));
+            return body.child(div().text_empty().text_color(kit.text_muted).child(t("session-details-loading")));
         }
         match self.data.as_ref() {
             None => body,
             Some(SessionDetails::Entries(entries)) => {
                 let visible: Vec<_> = entries.iter().filter(|entry| fork_entry_visible(entry)).collect();
-                body.gap(px(tokens::SPACE_2))
-                    .when(visible.is_empty(), |body| {
-                        body.child(empty_placeholder(IconName::Inbox, t("session-entries-empty")))
-                    })
-                    .children(visible.into_iter().enumerate().map(|(idx, entry)| {
+                if visible.is_empty() {
+                    return body.child(empty_placeholder(IconName::Inbox, t("session-entries-empty")));
+                }
+                let list = v_flex().w_full().gap(px(tokens::SPACE_1)).children(visible.into_iter().enumerate().map(
+                    |(idx, entry)| {
                         let entry_id = entry.id.clone();
                         let prompt = fork_prompt(entry);
-                        let preview = if entry.preview.trim().is_empty() {
+                        let preview: SharedString = if entry.preview.trim().is_empty() {
                             t("session-untitled")
                         } else {
                             entry.preview.clone().into()
                         };
+                        let tooltip = if prompt.trim().is_empty() { preview.clone() } else { prompt.clone().into() };
+                        let time_label =
+                            (entry.created_at > 0).then(|| crate::time_fmt::format_datetime_hm(entry.created_at));
                         h_flex()
+                            .id(("fork-row", idx))
                             .w_full()
+                            .min_w_0()
+                            .px(px(tokens::SPACE_2))
+                            .py(px(tokens::SPACE_1_5))
                             .gap(px(tokens::SPACE_2))
                             .items_center()
-                            .child(div().flex_1().min_w_0().truncate().text_ui().child(preview))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .hover(|style| style.bg(kit.overlay_hover))
                             .child(
-                                dialog_action_button(Button::new(("fork-entry", idx)))
-                                    .label(t("session-fork"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let cmd = UiCmd::ForkSession {
-                                            id: this.session.clone(),
-                                            from_entry: Some(entry_id.clone()),
-                                            before: true,
-                                            prompt: Some(prompt.clone()),
-                                        };
-                                        if this.tx.unbounded_send(cmd).is_ok() {
-                                            window.close_dialog(cx);
-                                        } else {
-                                            this.error = Some(t("settings-link-closed").to_string());
-                                            cx.notify();
-                                        }
-                                    })),
+                                div()
+                                    .flex_none()
+                                    .min_w(px(24.))
+                                    .text_caption()
+                                    .text_color(kit.text_muted)
+                                    .font_features(crate::time_fmt::tabular_numerals())
+                                    .child(format!("#{}", idx + 1)),
                             )
-                    }))
+                            .child(
+                                v_flex()
+                                    .id(("fork-preview", idx))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .tooltip(move |window, cx| {
+                                        crate::tooltip::caption_tooltip(tooltip.clone(), window, cx)
+                                    })
+                                    .child(div().w_full().min_w_0().truncate().text_ui().child(preview))
+                                    .when_some(time_label, |col, time| {
+                                        col.child(
+                                            div()
+                                                .text_caption()
+                                                .text_color(kit.text_muted)
+                                                .font_features(crate::time_fmt::tabular_numerals())
+                                                .child(time),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                dialog_icon_button(
+                                    ("fork-entry", idx),
+                                    gpui_kit::assets::IconName::GitFork,
+                                    t("chat-fork-from-here"),
+                                    kit.text_muted,
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let cmd = UiCmd::ForkSession {
+                                        id: this.session.clone(),
+                                        from_entry: Some(entry_id.clone()),
+                                        before: true,
+                                        prompt: Some(prompt.clone()),
+                                    };
+                                    if this.tx.unbounded_send(cmd).is_ok() {
+                                        window.close_dialog(cx);
+                                    } else {
+                                        this.error = Some(t("settings-link-closed").to_string());
+                                        cx.notify();
+                                    }
+                                })),
+                            )
+                    },
+                ));
+                body.child(
+                    div().w_full().max_h(max_list_height).child(DialogFormViewport { body: list.into_any_element() }),
+                )
             }
             Some(SessionDetails::Checkpoints(checkpoints)) => {
                 let cwd = self.cwd.clone();
-                let muted = cx.theme().kit().text_muted;
-                body.gap(px(tokens::SPACE_1))
-                    .when(checkpoints.is_empty(), |body| {
-                        body.child(empty_placeholder(IconName::Inbox, t("session-checkpoints-empty")))
-                    })
-                    .children(checkpoints.iter().enumerate().map(|(idx, cp)| {
+                let muted = kit.text_muted;
+                if checkpoints.is_empty() {
+                    return body.child(empty_placeholder(IconName::Inbox, t("session-checkpoints-empty")));
+                }
+                let list = v_flex().w_full().gap(px(tokens::SPACE_1)).children(checkpoints.iter().enumerate().map(
+                    |(idx, cp)| {
                         let toggle_id = cp.id.clone();
                         let rewind_id = cp.id.clone();
                         let open = self.expanded_checkpoints.contains(&cp.id);
                         let cwd = cwd.clone();
-                        let prompt = if cp.prompt_preview.trim().is_empty() {
+                        let prompt: SharedString = if cp.prompt_preview.trim().is_empty() {
                             t("session-untitled")
                         } else {
                             cp.prompt_preview.clone().into()
+                        };
+                        let file_count = t_args(
+                            "session-checkpoint-file-count",
+                            &[("count", kith_i18n::FluentValue::from(cp.files.len() as u64))],
+                        );
+                        let meta = if cp.created_at > 0 {
+                            format!("{file_count} · {}", crate::time_fmt::format_datetime_hm(cp.created_at))
+                        } else {
+                            file_count.to_string()
                         };
                         Collapsible::new()
                             .w_full()
@@ -396,8 +550,13 @@ impl Render for DetailDialog {
                             .child(
                                 h_flex()
                                     .w_full()
+                                    .min_w_0()
+                                    .px(px(tokens::SPACE_2))
+                                    .py(px(tokens::SPACE_1_5))
                                     .gap(px(tokens::SPACE_2))
                                     .items_center()
+                                    .rounded(px(tokens::CONTROL_RADIUS))
+                                    .hover(|style| style.bg(kit.overlay_hover))
                                     .child(
                                         h_flex()
                                             .id(("checkpoint-toggle", idx))
@@ -419,14 +578,33 @@ impl Render for DetailDialog {
                                                 .size(px(tokens::ICON_SIZE_SMALL))
                                                 .text_color(muted),
                                             )
-                                            .child(div().min_w_0().truncate().text_ui().child(prompt)),
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(2.))
+                                                    .child(div().min_w_0().truncate().text_ui().child(prompt))
+                                                    .child(
+                                                        div()
+                                                            .text_caption()
+                                                            .text_color(muted)
+                                                            .font_features(crate::time_fmt::tabular_numerals())
+                                                            .child(meta),
+                                                    ),
+                                            ),
                                     )
                                     .child(
-                                        dialog_action_button(Button::new(("rewind-checkpoint", idx)))
-                                            .label(t("session-checkpoint-rewind"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.request_checkpoint_restore(rewind_id.clone(), true, cx);
-                                            })),
+                                        dialog_icon_button(
+                                            ("rewind-checkpoint", idx),
+                                            gpui_kit::assets::IconName::RotateCcw,
+                                            t("session-checkpoint-rewind"),
+                                            muted,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _, window, cx| {
+                                                this.request_checkpoint_restore(rewind_id.clone(), true, window, cx);
+                                            },
+                                        )),
                                     ),
                             )
                             .content(
@@ -434,7 +612,7 @@ impl Render for DetailDialog {
                                     .w_full()
                                     .gap(px(tokens::SPACE_1))
                                     .pt(px(tokens::SPACE_1_5))
-                                    .pl(px(tokens::ICON_SIZE_SMALL + tokens::SPACE_1_5))
+                                    .pl(px(tokens::SPACE_2 + tokens::ICON_SIZE_SMALL + tokens::SPACE_1_5))
                                     .children(cp.files.iter().enumerate().map(|(file_idx, path)| {
                                         checkpoint_file_row(
                                             ("checkpoint-file", idx * 1000 + file_idx),
@@ -445,29 +623,40 @@ impl Render for DetailDialog {
                                         )
                                     })),
                             )
-                    }))
+                    },
+                ));
+                body.child(
+                    div().w_full().max_h(max_list_height).child(DialogFormViewport { body: list.into_any_element() }),
+                )
             }
             Some(SessionDetails::Restore(result)) => {
                 let preview = result.clone();
                 let cp_id = preview.checkpoint_id.clone();
                 let has_conflicts = !preview.conflicts.is_empty();
                 let cwd = self.cwd.clone();
-                let muted = cx.theme().kit().text_muted;
-                let danger = cx.theme().danger;
+                let muted = kit.text_muted;
+                let danger = theme.danger;
+                let direct_restore = self.direct_restore;
+                let has_after_restore = self.after_restore.is_some();
                 let heading =
                     if has_conflicts { t("session-checkpoint-conflict") } else { t("session-checkpoint-preview") };
+                let confirm_label = if has_after_restore {
+                    t("session-checkpoint-confirm-and-send")
+                } else {
+                    t("session-checkpoint-confirm")
+                };
                 body.child(
                     v_flex()
                         .p_3()
                         .gap_2()
                         .border_1()
-                        .border_color(if has_conflicts { cx.theme().danger } else { cx.theme().border })
+                        .border_color(if has_conflicts { theme.danger } else { theme.border })
                         .rounded(px(tokens::CARD_RADIUS))
                         .child(
                             div()
                                 .text_ui_small()
                                 .font_semibold()
-                                .text_color(if has_conflicts { cx.theme().danger } else { cx.theme().foreground })
+                                .text_color(if has_conflicts { theme.danger } else { theme.foreground })
                                 .child(heading),
                         )
                         .children(preview.conflicts.into_iter().enumerate().map(|(idx, conflict)| {
@@ -527,18 +716,49 @@ impl Render for DetailDialog {
                                     row.child(
                                         dialog_action_button(Button::new("confirm-checkpoint-rewind"))
                                             .danger()
-                                            .label(t("session-checkpoint-confirm"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.request_checkpoint_restore(cp_id.clone(), false, cx);
+                                            .label(confirm_label)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.request_checkpoint_restore(cp_id.clone(), false, window, cx);
+                                            })),
+                                    )
+                                })
+                                .when(has_conflicts && has_after_restore, |row| {
+                                    row.child(
+                                        dialog_action_button(Button::new("edit-without-rewind"))
+                                            .primary()
+                                            .label(t("chat-edit-send-without-rewind"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(edit) = this.after_restore.take() {
+                                                    let cmd = UiCmd::EditMessage {
+                                                        id: this.session.clone(),
+                                                        entry_id: edit.entry_id,
+                                                        text: edit.text,
+                                                    };
+                                                    if this.tx.unbounded_send(cmd).is_ok() {
+                                                        let _ = this.app.update(cx, |app, cx| {
+                                                            app.editing_message = None;
+                                                            cx.notify();
+                                                        });
+                                                        window.close_dialog(cx);
+                                                    } else {
+                                                        this.error = Some(t("settings-link-closed").to_string());
+                                                        cx.notify();
+                                                    }
+                                                }
                                             })),
                                     )
                                 })
                                 .child(
                                     dialog_action_button(Button::new("cancel-checkpoint-rewind"))
+                                        .ghost()
                                         .label(t("session-checkpoint-cancel"))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.request(DetailRequest::Checkpoints, cx)),
-                                        ),
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if direct_restore {
+                                                window.close_dialog(cx);
+                                            } else {
+                                                this.request(DetailRequest::Checkpoints, window, cx);
+                                            }
+                                        })),
                                 ),
                         ),
                 )

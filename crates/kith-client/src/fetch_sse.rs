@@ -808,6 +808,13 @@ impl FetchSse {
         .await
     }
 
+    pub async fn edit_message(&self, session: &SessionId, entry_id: &EntryId, text: String) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .json("POST", &format!("/v1/sessions/{session}/edit"), Some(json!({ "entry_id": entry_id, "text": text })))
+            .await?;
+        Ok(())
+    }
+
     pub async fn list_checkpoints(&self, session: &SessionId) -> Result<Vec<CheckpointSummary>, ClientError> {
         #[derive(serde::Deserialize)]
         struct Resp {

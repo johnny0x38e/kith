@@ -219,6 +219,12 @@ pub(super) enum UiCmd {
         before: bool,
         prompt: Option<String>,
     },
+    EditMessage {
+        id: SessionId,
+        entry_id: EntryId,
+        text: String,
+    },
+    ListCheckpoints(SessionId),
     SessionDetails {
         id: SessionId,
         request: super::session_actions::DetailRequest,
@@ -265,6 +271,7 @@ pub(super) enum UiUpdate {
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
     AllArtifacts(Vec<kith_protocol::artifact::Artifact>),
     SessionArtifacts(SessionId, Vec<kith_protocol::artifact::Artifact>),
+    Checkpoints(SessionId, Vec<kith_protocol::checkpoint::CheckpointSummary>),
     ArtifactContent {
         id: kith_protocol::ids::ArtifactId,
         result: Result<kith_protocol::artifact::ArtifactContent, String>,
@@ -624,6 +631,16 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 if let Ok(items) = client.list_session_artifacts(&id).await {
                     reply.send(UiUpdate::SessionArtifacts(id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListCheckpoints(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(items) = client.list_checkpoints(&id).await {
+                    reply.send(UiUpdate::Checkpoints(id, items));
                 }
             });
             CmdEffect::Stay
@@ -1107,6 +1124,19 @@ async fn apply_cmd(
                 }
             }
         }
+        UiCmd::EditMessage { id, entry_id, text } => match client.edit_message(&id, &entry_id, text).await {
+            Ok(()) => {
+                if let Err(err) = publish_sessions(client, out).await {
+                    out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
+                }
+                *current = Some(id);
+                CmdEffect::Reopen(None)
+            }
+            Err(err) => {
+                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
+                CmdEffect::Stay
+            }
+        },
         UiCmd::SessionDetails { id, request, reply } => {
             let result = request.load(client, &id).await;
             let _ = reply.unbounded_send(result.map_err(|err| super::i18n::localize_client_error(&err)));

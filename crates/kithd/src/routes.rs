@@ -138,6 +138,13 @@ pub struct ForkSessionRequest {
     pub before: bool,
 }
 
+/// Request body for `POST /v1/sessions/{id}/edit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditMessageRequest {
+    pub entry_id: EntryId,
+    pub text: String,
+}
+
 /// Response body for `POST /v1/sessions/{id}/interrupt`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterruptResponse {
@@ -435,6 +442,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
         .route("/v1/sessions/{id}/compact", post(compact_session))
         .route("/v1/sessions/{id}/fork", post(fork_session))
+        .route("/v1/sessions/{id}/edit", post(edit_message))
         .route("/v1/sessions/{id}/checkpoints", get(list_checkpoints))
         .route("/v1/sessions/{id}/checkpoints/{cid}/restore", post(restore_checkpoint))
         .route("/v1/sessions/{id}/extensions", get(session_extensions))
@@ -1167,6 +1175,16 @@ async fn fork_session(
             created_at: meta.created_at,
         }),
     ))
+}
+
+async fn edit_message(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<EditMessageRequest>,
+) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    let session_id = SessionId::new(id);
+    let status = state.sessions.edit_message(&session_id, req.entry_id, req.text).await?;
+    Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
 }
 
 async fn list_checkpoints(

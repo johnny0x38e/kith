@@ -718,3 +718,69 @@ async fn event_seq_is_separate_from_entries_seq_and_skips_ephemeral_deltas() {
         .unwrap();
     assert_eq!(seq3, 3);
 }
+
+#[tokio::test]
+async fn rewind_session_before_moves_leaf_preserves_old_branch_and_returns_images() {
+    let (handle, sid) = setup();
+    let sid_c = sid.clone();
+    handle
+        .call(move |s| {
+            s.append_entry(&sid_c, &msg_entry("e1", None, Role::User, "first"), T + 1)?;
+            s.append_entry(&sid_c, &msg_entry("e2", Some("e1"), Role::Assistant, "first reply"), T + 2)?;
+            let with_image = Entry {
+                id: EntryId::new("e3"),
+                parent: Some(EntryId::new("e2")),
+                kind: EntryKind::Message(Message::user_input(
+                    "second with img",
+                    vec![kith_protocol::message::ImageAttachment {
+                        media_type: "image/png".into(),
+                        data: "AAAA".into(),
+                        name: Some("pic.png".into()),
+                    }],
+                )),
+            };
+            s.append_entry(&sid_c, &with_image, T + 3)?;
+            s.append_entry(&sid_c, &msg_entry("e4", Some("e3"), Role::Assistant, "second reply"), T + 4)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Rewinding before e3 moves leaf to e2, preserves e3/e4 in SQLite, and returns the image.
+    let sid_c = sid.clone();
+    let (leaf, rebuilt, images) =
+        handle.call(move |s| s.rewind_session_before(&sid_c, &EntryId::new("e3"), false, T + 5)).await.unwrap();
+    assert_eq!(leaf, Some(EntryId::new("e2")));
+    assert_eq!(rebuilt.len(), 2);
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].name.as_deref(), Some("pic.png"));
+
+    let sid_c = sid.clone();
+    let old_branch = handle.call(move |s| s.load_branch(&sid_c, &EntryId::new("e4"))).await.unwrap();
+    assert_eq!(old_branch.len(), 4);
+
+    // Assistant entry and missing entry are rejected.
+    let sid_c = sid.clone();
+    assert!(matches!(
+        handle.call(move |s| s.rewind_session_before(&sid_c, &EntryId::new("e2"), false, T + 6)).await,
+        Err(StoreError::Invalid(_))
+    ));
+    let sid_c = sid.clone();
+    assert!(matches!(
+        handle.call(move |s| s.rewind_session_before(&sid_c, &EntryId::new("missing"), false, T + 6)).await,
+        Err(StoreError::NotFound("entry"))
+    ));
+
+    // Rewinding the very first prompt clears leaf_entry_id and rejects empty text without images.
+    let sid_c = sid.clone();
+    assert!(matches!(
+        handle.call(move |s| s.rewind_session_before(&sid_c, &EntryId::new("e1"), true, T + 7)).await,
+        Err(StoreError::Invalid(_))
+    ));
+    let sid_c = sid.clone();
+    let (leaf, rebuilt, images) =
+        handle.call(move |s| s.rewind_session_before(&sid_c, &EntryId::new("e1"), false, T + 8)).await.unwrap();
+    assert_eq!(leaf, None);
+    assert!(rebuilt.is_empty());
+    assert!(images.is_empty());
+}

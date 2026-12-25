@@ -967,6 +967,17 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn edit_message(&self, session: &SessionId, entry_id: &EntryId, text: String) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/edit"))))
+            .json(&json!({ "entry_id": entry_id, "text": text }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn list_checkpoints(&self, session: &SessionId) -> Result<Vec<CheckpointSummary>, ClientError> {
         #[derive(serde::Deserialize)]
         struct Resp {

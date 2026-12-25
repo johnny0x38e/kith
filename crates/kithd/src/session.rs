@@ -2354,6 +2354,66 @@ impl SessionManager {
         Ok(plan.to_result(false, true))
     }
 
+    /// Rewind `session_id`'s active branch to before `entry_id` (preserving the old branch in
+    /// SQLite) and immediately send the edited prompt text with the original image attachments.
+    pub async fn edit_message(
+        &self,
+        session_id: &SessionId,
+        entry_id: EntryId,
+        text: String,
+    ) -> Result<SendDisposition, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+
+        struct EditGuard<'a> {
+            live: &'a LiveSession,
+            armed: bool,
+        }
+        impl Drop for EditGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut ctrl = self.live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                ctrl.running = false;
+                ctrl.set_status(&self.live.store, &self.live.id, SessionStatus::Idle);
+                drop(ctrl);
+                self.live.idle_notify.notify_waiters();
+            }
+        }
+
+        live.begin_exclusive("cannot edit message while a turn is running").await?;
+        let mut guard = EditGuard { live: &live, armed: true };
+
+        let sid = session_id.clone();
+        let require_images = text.trim().is_empty();
+        let now = now_ms();
+        let (new_leaf, rebuilt_messages, original_images) =
+            self.inner.store.call(move |s| s.rewind_session_before(&sid, &entry_id, require_images, now)).await?;
+
+        {
+            let mut state = live.state.lock().await;
+            state.leaf = new_leaf;
+            let user_turns =
+                rebuilt_messages.iter().filter(|m| kith_protocol::history::is_user_prompt(m)).count() as u32;
+            state.turn = state.turn.max(user_turns);
+            state.messages = rebuilt_messages;
+        }
+
+        let expanded = self.expand_user_prompt(&live, text).await;
+        let prompt = UserPrompt { text: expanded, images: original_images };
+
+        guard.armed = false;
+        drop(guard);
+        {
+            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            ctrl.running = true;
+            ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
+        }
+        self.notify_summary(SummaryChange::list(session_id.clone()));
+        spawn_turn_runner(self.clone(), live, Some(prompt));
+        Ok(SendDisposition::Started)
+    }
+
     /// Fork `session_id` at `from_entry` (or its current leaf when `None`), returning the new
     /// independent session's metadata (K-139).
     ///
