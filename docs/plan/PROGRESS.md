@@ -21,7 +21,7 @@
 
 ## 2026-12-25
 
-- K-181 完成：`kith-sandbox` 新增 `reparse` 模块，Windows helper 赋权前扫描可写根，发现符号链接或目录 junction 解析到所有可写根之外就拒绝启动命令；只指向根内的链接放行；扫描不可读也拒绝。网络强制不提升权限做不到，保持 `network not enforced`，结论写进 [research/k-181-windows-sandbox.md](../research/k-181-windows-sandbox.md)。`just ci` 通过（Linux，Windows 端以 CI 为准），新模块 4 个单测在 Linux 通过。
+- K-181（`0993a63`）完成：`kith-sandbox` 新增 `reparse` 模块，Windows helper 赋权前扫描可写根，发现符号链接或目录 junction 解析到所有可写根之外就拒绝启动命令；只指向根内的链接放行；扫描不可读也拒绝。网络强制不提升权限做不到，保持 `network not enforced`，结论写进 [research/k-181-windows-sandbox.md](../research/k-181-windows-sandbox.md)。`just ci` 通过（Linux，Windows 端以 CI 为准），新模块 4 个单测在 Linux 通过。
 - K-279 将工作区空白点击处理扩展到其他输入框。K-276 恢复原底栏高度和分隔线位置，K-278 将用户与模型之间的间距加到 40px。由 Johnny 在本机验证。
 - K-276–K-278 合并「变更」和「文件」面板的搜索与筛选，恢复桌面布局中的权限模式按钮，按说话人切换调整对话间距。补充底栏布局、权限入口和间距测试，由 Johnny 在本机运行。
 
