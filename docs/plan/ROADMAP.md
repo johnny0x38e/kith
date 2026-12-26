@@ -399,7 +399,7 @@ M0、M1、M2、M3.5 已完成，M3 只剩 K-061（内置终端）和 K-070（本
     - Auto 模式：分类器用独立便宜模型（Q8 已决定；R3 永不自动放行）、可选注入探针；
     - 其他：subagent 返回检查与 `resume`、后台预先摘要、Gemini provider；
     - 编码能力（2026-12-09 评审后新增）：手动压缩与分叉、文件改动检查点与撤销、skills / 自定义 subagent / 斜杠命令、`web_fetch` SSRF 防护、密钥脱敏、日志与 `kith doctor`、Anthropic prompt caching；
-    - OS 沙箱（2026-12-12 已实现，Q7）：macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token，约束 `shell` 工具；新安装默认开；插件进程（K-180）和 Windows 网络强制（K-181）仍待做；
+    - OS 沙箱（2026-12-12 已实现，Q7）：macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token，约束 `shell` 工具；新安装默认开；Windows 重解析点加固已完成（K-181），网络强制不提升权限做不到、保持 `network not enforced`；插件进程（K-180）仍待做；
     - 中转 provider（2026-12-11）：Command Code（含 Claude、动态模型列表与会话请求头）、OpenRouter、OpenCode Zen / Go（K-160、K-161、K-163、K-164、K-268）；
     - 交互优化批次（2026-12-11，已完成）：侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关（K-170–K-176）；思考模式设置（K-177，含内置模型目录）；服务商 OAuth（K-182）。剩 Web 端文件读取（K-183）。
     - 界面重做与后续（2026-12-14 至 2026-12-16，已完成）：按 [design.md](../design.md) 重做客户端界面（K-185–K-195），应用图标与原生安装包（K-196、K-198），模型设置与主题配色（K-199、K-200），启动与设置（K-201–K-205）。剩系统图标切换（K-197）；

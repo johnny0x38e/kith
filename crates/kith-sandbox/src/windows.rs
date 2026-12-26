@@ -153,6 +153,16 @@ pub fn run(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> {
 }
 
 fn run_restricted(roots: &[std::path::PathBuf], cwd: &Path, command: &[OsString]) -> io::Result<i32> {
+    // Granting the ACE with inheritable entries propagates it to existing children, and
+    // the propagation follows symlinks and directory junctions. A link inside a writable
+    // root that resolves outside every root would hand the write ACE to its target, so
+    // refuse to start while such a link exists.
+    if let Some(path) = crate::reparse::find_escaping_link(roots)? {
+        return Err(io::Error::other(format!(
+            "writable root contains a symlink or junction that leaves it: {}",
+            path.display()
+        )));
+    }
     let token = create_token()?;
     let result = (|| {
         for root in roots {

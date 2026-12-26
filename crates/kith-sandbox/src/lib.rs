@@ -14,6 +14,8 @@ mod bwrap;
 mod helper;
 mod plan;
 mod policy;
+#[cfg_attr(not(any(test, windows)), allow(dead_code))]
+mod reparse;
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 mod seatbelt;
 mod status;
