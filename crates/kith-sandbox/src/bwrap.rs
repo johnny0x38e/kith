@@ -30,15 +30,6 @@ pub fn bwrap_command(bwrap: &Path, helper: &Path, policy: &HelperPolicy) -> Vec<
             args.push(root.as_os_str().to_os_string());
         }
     }
-    for home in policy.mask_paths.iter().filter(|home| crate::is_workspace(home, &policy.project_root)) {
-        push(&mut args, "--tmpfs");
-        args.push(home.into());
-        push(&mut args, "--bind");
-        args.push(policy.project_root.clone().into());
-        args.push(policy.project_root.clone().into());
-        push(&mut args, "--remount-ro");
-        args.push(home.into());
-    }
     for path in &policy.read_only_subpaths {
         if path.exists() {
             push(&mut args, "--ro-bind");
@@ -47,8 +38,21 @@ pub fn bwrap_command(bwrap: &Path, helper: &Path, policy: &HelperPolicy) -> Vec<
         }
     }
     for path in &policy.mask_paths {
-        if path.is_dir() && !crate::is_workspace(path, &policy.project_root) {
+        if path.is_dir() {
             push(&mut args, "--tmpfs");
+            args.push(path.as_os_str().to_os_string());
+        } else if path.is_file() {
+            push(&mut args, "--ro-bind");
+            args.push("/dev/null".into());
+            args.push(path.as_os_str().to_os_string());
+        }
+    }
+    // Writable roots inside a masked tree (a project under the data directory, a plugin directory)
+    // are bound back after the mask so the process can still use them.
+    for path in &policy.allow_subpaths {
+        if path.exists() {
+            push(&mut args, "--bind");
+            args.push(path.as_os_str().to_os_string());
             args.push(path.as_os_str().to_os_string());
         }
     }
@@ -105,6 +109,7 @@ mod tests {
             project_root: PathBuf::from("/work/proj"),
             writable_roots: vec![PathBuf::from("/work/proj")],
             read_only_subpaths: Vec::new(),
+            allow_subpaths: Vec::new(),
             mask_paths: vec![PathBuf::from("/home/user/.ssh")],
             network_restricted: true,
         }

@@ -17,6 +17,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Unify outside-click blur across workspace, side panels, inline editors, settings, dialogs, and readonly code previews so pressing outside any text control blurs it and dismisses the virtual keyboard without clearing input or breaking enclosing keyboard scopes.
 - Add transparent margins to the Linux launcher and X11 window icons and to all Windows application icon sizes.
 - Harden the Windows OS sandbox against symlink and directory-junction escapes: the helper refuses to start a command when a writable root contains a symlink or junction that resolves outside every writable root, so the inherited write ACE never reaches an outside target. Network enforcement on Windows stays `network not enforced`.
+- Plugin and MCP child processes now run under the same OS sandbox as the `shell` tool when the global sandbox switch is on. Writable roots are every registered project, the shared workspace, the plugin's own directory, and the temp directories; network access follows the sandbox network setting (the remote MCP HTTP adapter stays online). Plugin process status is shown in `kith plugin list` and `GET /v1/plugins`; with the switch off, behavior is unchanged and reports `[sandbox] off`.
 - Show validation feedback beside fields and keep conversation failures in the chat. Select part of an error or copy the full diagnostic without expanding it.
 
 - Refine the Fork and File Checkpoints dialogs with scrollable bounded lists, hover rows, timestamps/file counts, and compact 30×30 ghost icon buttons (`GitFork`, `RotateCcw`), keeping explicit text buttons for rewind confirmation.
@@ -161,6 +162,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 统一工作区、侧栏与面板、行内编辑器、设置页、弹窗和只读代码预览的失焦行为：点击输入框外部时失焦并收起软键盘，保留已输入内容和外层键盘导航。
 - 为 Linux 启动器、X11 窗口和 Windows 各尺寸应用图标增加透明留白，让图标与相邻应用的视觉大小更接近。
 - 加固 Windows OS 沙箱，堵住符号链接与目录 junction 逃逸：可写根内已有指向可写根之外的符号链接或 junction 时，helper 拒绝启动命令，继承的写入 ACE 不会再落到根外的目标。Windows 的网络强制仍标为 `network not enforced`。
+- 插件和 MCP 子进程在全局沙箱开关打开时改用与 `shell` 相同的 OS 沙箱启动：可写根包括所有已登记项目、共享 workspace、插件自身目录和临时目录，网络跟随全局网络设置（远程 MCP HTTP 适配器保持联网）。插件状态可在 `kith plugin list` 和 `GET /v1/plugins` 中查看；关掉开关时行为不变，状态为 `[sandbox] off`。
 - 表单校验提示显示在输入框下方，会话失败时只在对话中提示。可以选中部分错误文字复制，也可以在详情折叠时复制整条错误。
 
 - 优化历史分叉与文件检查点弹窗：列表改为限高可滚动视口并补充悬停底色、序号/文件数与本地时间，行操作改用 30×30 幽灵图标按钮（`GitFork`、`RotateCcw`），回退预览与确认步骤仍保留文字按钮。

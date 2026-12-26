@@ -420,6 +420,9 @@ pub struct PluginSummary {
     pub tools: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// OS sandbox status of the running child process (K-180); absent before the first start.
+    #[serde(default)]
+    pub sandbox: Option<String>,
     /// Toggle layers (K-158); filled by `GET /v1/plugins` and the toggle routes.
     #[serde(default)]
     pub toggleable: bool,

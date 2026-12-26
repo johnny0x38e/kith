@@ -67,4 +67,10 @@ pub trait Plugin: Send + Sync {
 
     /// Called on disable/unload/reload. Release resources; in-flight tool calls are drained first.
     async fn deactivate(&self) -> Result<(), PluginError>;
+
+    /// One-line OS sandbox status of the running plugin process (K-180), or `None` when the
+    /// runtime is not a child process or has not started one yet.
+    fn sandbox_status(&self) -> Option<String> {
+        None
+    }
 }

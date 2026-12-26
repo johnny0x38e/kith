@@ -981,6 +981,51 @@ impl LiveSession {
     }
 }
 
+/// Global sandbox policy for plugin and MCP child processes (K-180).
+fn plugin_sandbox_runtime(layout: Option<&DataLayout>) -> kith_sandbox::SandboxRuntime {
+    let Some(layout) = layout else {
+        return kith_sandbox::SandboxRuntime::off();
+    };
+    let prefs = crate::load_config(layout.home()).map(|config| config.sandbox).unwrap_or_default();
+    kith_sandbox::SandboxRuntime::from_prefs(
+        prefs,
+        None,
+        kith_sandbox::discover_helper(),
+        Some(layout.home().to_path_buf()),
+    )
+}
+
+/// Project roots a plugin process may write: the shared workspace and every registered project.
+fn roots_from_paths(paths: impl IntoIterator<Item = String>, workspace: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(workspace) = workspace {
+        roots.push(workspace);
+    }
+    for root in paths {
+        let path = PathBuf::from(root);
+        if path.is_dir() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
+/// Synchronous variant used while `SessionManager::new` builds; reads the SQLite file directly.
+fn plugin_sandbox_roots_sync(layout: &DataLayout) -> Vec<PathBuf> {
+    let workspace = layout.ensure_workspace_dir().ok();
+    let projects = kith_store::Store::open(layout.db_path())
+        .ok()
+        .and_then(|store| ProjectRepository::new(&store.conn).list().ok())
+        .unwrap_or_default();
+    roots_from_paths(projects.into_iter().map(|p| p.root_path), workspace)
+}
+
+fn plugin_sandbox_roots(layout: &DataLayout, store: &kith_store::Store) -> Vec<PathBuf> {
+    let workspace = layout.ensure_workspace_dir().ok();
+    let projects = ProjectRepository::new(&store.conn).list().unwrap_or_default();
+    roots_from_paths(projects.into_iter().map(|p| p.root_path), workspace)
+}
+
 fn current_mode(live: &LiveSession) -> PermissionMode {
     *live.mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -1339,6 +1384,7 @@ impl SessionManager {
     }
 
     async fn refresh_live_sandboxes(&self) {
+        self.sync_plugin_sandbox().await;
         let sessions: Vec<Arc<LiveSession>> = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             map.values().cloned().collect()
@@ -1348,10 +1394,29 @@ impl SessionManager {
         }
     }
 
+    /// Push the global sandbox switch and every registered project root to the plugin manager,
+    /// so plugin and MCP child processes start under the same OS sandbox as `shell` (K-180).
+    async fn sync_plugin_sandbox(&self) {
+        let Some(layout) = self.inner.config.data_layout.as_ref() else {
+            return;
+        };
+        let runtime = plugin_sandbox_runtime(Some(layout));
+        let layout = layout.clone();
+        let roots =
+            self.inner.store.call(move |store| Ok(plugin_sandbox_roots(&layout, store))).await.unwrap_or_default();
+        self.inner.plugins.set_sandbox(runtime, roots);
+    }
+
     pub fn new(store: StoreHandle, config: SessionManagerConfig) -> Self {
         let memory_plugin = Arc::new(BuiltinMemoryPlugin::new(store.clone(), config.data_layout.clone()));
         let plugins_dir = config.data_layout.as_ref().map(DataLayout::plugins_dir);
         let plugins = Arc::new(PluginManager::with_config(plugins_dir, config.plugin_config.clone()));
+        // Plugin child processes use the global sandbox switch and every project root (K-180).
+        // `new` is sync, so read projects directly from the store file; `refresh_live_sandboxes`
+        // keeps the slots current whenever settings or projects change.
+        if let Some(layout) = config.data_layout.as_ref() {
+            plugins.set_sandbox(plugin_sandbox_runtime(Some(layout)), plugin_sandbox_roots_sync(layout));
+        }
         plugins
             .register_builtin_active(memory_plugin.manifest().clone(), Arc::clone(&memory_plugin) as Arc<dyn Plugin>);
         plugins.set_prefs(Arc::new(store.clone()));

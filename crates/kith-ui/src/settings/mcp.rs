@@ -603,6 +603,7 @@ mod tests {
             description: String::new(),
             tools: Vec::new(),
             error: None,
+            sandbox: None,
             toggleable: true,
             project_only,
             global: None,

@@ -220,6 +220,7 @@ impl PluginManagerInner {
                 continue;
             }
             let Ok(plugin) = ProcessPlugin::new(manifest.clone(), root) else { continue };
+            let plugin = plugin.with_sandbox(self.sandbox(), self.project_roots());
             guard.insert(
                 id,
                 ManagedPlugin {

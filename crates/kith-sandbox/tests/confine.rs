@@ -17,6 +17,7 @@ fn policy(project: PathBuf, network_restricted: bool, backend: BackendChoice) ->
         project_root: project.clone(),
         writable_roots: vec![project],
         read_only_subpaths: Vec::new(),
+        allow_subpaths: Vec::new(),
         mask_paths: Vec::new(),
         network_restricted,
     }

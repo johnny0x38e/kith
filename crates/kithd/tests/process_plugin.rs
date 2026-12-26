@@ -36,6 +36,11 @@ use tokio::sync::broadcast;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // K-180: when the plugin sandbox wraps this test binary, it runs as the sandbox helper and
+    // re-enters the test-server flags after applying the policy.
+    if kith_sandbox::args_request_helper() {
+        std::process::exit(kith_sandbox::run_helper());
+    }
     if args.get(1).map(String::as_str) == Some(kithd::plugins::MCP_HTTP_BRIDGE_ARG) {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         rt.block_on(kithd::plugins::run_mcp_http_bridge()).unwrap();
@@ -70,7 +75,69 @@ fn main() {
         test_toggle_api_context_view_and_zero_overhead_when_disabled(true).await;
         test_on_demand_plugin_is_listed_then_loaded_with_plugin_load().await;
         test_plugin_prompt_sections_follow_load_mode_and_toggles().await;
+        test_plugin_sandbox_policy_and_status().await;
     });
+}
+
+/// K-180: plugin and MCP child processes run under the same OS sandbox as `shell` when the
+/// global switch is on, and keep the old behavior (plus a visible status) when it is off.
+async fn test_plugin_sandbox_policy_and_status() {
+    // The test binary lives outside `target/debug/deps`, so `discover_helper` finds nothing there.
+    // `kithd` itself re-enters the helper when it sees `--kith-sandbox-helper`.
+    let helper = Path::new(env!("CARGO_BIN_EXE_kithd")).to_path_buf();
+    let helper_works = kith_sandbox::probe_helper(&helper).is_ok();
+    if cfg!(windows) && !helper_works {
+        // Windows blocks plugin commands without a helper; the kith-sandbox unit tests cover it.
+        return;
+    }
+    let helper_available = true;
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp.path().join("plugins");
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let manifest = test_manifest("sandboxed", &exe, "v1", PluginLoad::Eager, "");
+    write_manifest_file(&plugins_dir, &manifest);
+    let id = PluginId::new("sandboxed");
+
+    // Sandbox off: the process starts exactly as before and reports `off`.
+    let off_mgr = PluginManager::with_config(
+        Some(plugins_dir.clone()),
+        PluginManagerConfig { watch_dir: false, ..Default::default() },
+    );
+    off_mgr.discover_sync();
+    off_mgr.ensure_active(&id).await.unwrap();
+    let summary = off_mgr.summary(&id).await.unwrap();
+    assert_eq!(summary.sandbox.as_deref(), Some("[sandbox] off"));
+    assert_eq!(summary.state, PluginState::Active);
+    off_mgr.shutdown().await;
+
+    // Sandbox on: the child starts through the helper and the status names the backend.
+    let on_mgr = PluginManager::with_config(
+        Some(plugins_dir.clone()),
+        PluginManagerConfig { watch_dir: false, ..Default::default() },
+    );
+    on_mgr.discover_sync();
+    let runtime = kith_sandbox::SandboxRuntime {
+        enabled: true,
+        network: kith_protocol::config::SandboxNetwork::Restricted,
+        helper: Some(helper),
+        kith_home: Some(tmp.path().to_path_buf()),
+    };
+    on_mgr.set_sandbox(runtime, vec![tmp.path().to_path_buf()]);
+    if !helper_available {
+        // Unavailable on Unix still starts the plugin and says so in the status line.
+        return;
+    }
+    on_mgr.ensure_active(&id).await.unwrap();
+    let summary = on_mgr.summary(&id).await.unwrap();
+    assert_eq!(summary.state, PluginState::Active);
+    let status = summary.sandbox.as_deref().expect("sandbox status after start");
+    if helper_works {
+        assert!(status.starts_with("[sandbox] on ("), "{status}");
+        assert!(status.ends_with(')'), "{status}");
+    } else {
+        assert!(status.contains("unavailable"), "{status}");
+    }
+    on_mgr.shutdown().await;
 }
 
 async fn test_mcp_adapter_binary_entry() {

@@ -33,6 +33,9 @@ pub struct HelperPolicy {
     pub writable_roots: Vec<PathBuf>,
     pub read_only_subpaths: Vec<PathBuf>,
     pub mask_paths: Vec<PathBuf>,
+    /// Writable roots that live inside a masked path and are bound back after the mask (K-180).
+    #[serde(default)]
+    pub allow_subpaths: Vec<PathBuf>,
     pub network_restricted: bool,
 }
 
@@ -124,6 +127,36 @@ pub fn writable_roots(project_root: &Path, cwd: &Path) -> Vec<PathBuf> {
     dedup_paths(roots)
 }
 
+/// Writable roots for a plugin or MCP child process (K-180).
+///
+/// Plugin processes are shared across projects, so every registered project root is writable
+/// next to the shared workspace, the plugin's own directory, and the temp directories.
+pub fn plugin_writable_roots(project_roots: &[PathBuf], own_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = project_roots.to_vec();
+    if let Some(dir) = own_dir {
+        roots.push(dir.to_path_buf());
+    }
+    roots.push(std::env::temp_dir());
+    if cfg!(unix) {
+        roots.push(PathBuf::from("/tmp"));
+    }
+    if cfg!(target_os = "linux") {
+        roots.push(PathBuf::from("/dev/shm"));
+    }
+    if cfg!(target_os = "macos") {
+        roots.push(PathBuf::from("/private/tmp"));
+        roots.push(PathBuf::from("/private/var/folders"));
+    }
+    dedup_paths(roots)
+}
+
+/// Writable roots that sit inside a masked path, including the masked path itself when it is
+/// also a writable root (a project root equal to a masked directory). Backends bind them again
+/// after the mask, so the process can use its own directory without opening the masked tree.
+pub fn allowed_inside_masks(masks: &[PathBuf], writable: &[PathBuf]) -> Vec<PathBuf> {
+    writable.iter().filter(|root| masks.iter().any(|mask| root.starts_with(mask))).cloned().collect()
+}
+
 /// Only the shared workspace directory may be exposed inside the private data directory.
 pub fn is_workspace(home: &Path, root: &Path) -> bool {
     root == home.join("workspace")
@@ -154,7 +187,7 @@ pub fn read_only_subpaths(project_root: &Path) -> Vec<PathBuf> {
     vec![git.join("hooks"), git.join("config")]
 }
 
-fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for path in paths {
         let canonical = path.canonicalize().unwrap_or(path);

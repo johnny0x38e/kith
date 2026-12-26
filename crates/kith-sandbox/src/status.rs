@@ -13,8 +13,23 @@ pub enum NetworkReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusKind {
     Off,
-    Unavailable { reason: String },
-    Active { backend: BackendChoice, network: NetworkReport, read_limited: bool },
+    Unavailable {
+        reason: String,
+    },
+    Active {
+        backend: BackendChoice,
+        network: NetworkReport,
+        read_limited: bool,
+    },
+    /// A plugin or MCP child process runs inside the sandbox.
+    PluginActive {
+        backend: BackendChoice,
+        network: NetworkReport,
+    },
+    /// A plugin or MCP child process could not be sandboxed.
+    PluginUnavailable {
+        reason: String,
+    },
 }
 
 pub fn status_line(kind: &StatusKind) -> String {
@@ -28,22 +43,41 @@ pub fn status_line(kind: &StatusKind) -> String {
         StatusKind::Unavailable { reason } => {
             format!("[sandbox] unavailable ({reason}); command ran without OS sandbox")
         }
+        StatusKind::PluginActive { backend, network } => {
+            format!("[sandbox] on ({}, {})", backend_name(*backend), network_name(network))
+        }
+        StatusKind::PluginUnavailable { reason } if cfg!(windows) => {
+            format!("[sandbox] unavailable ({reason}) — plugin blocked")
+        }
+        StatusKind::PluginUnavailable { reason } => {
+            format!("[sandbox] unavailable ({reason}); plugin ran without OS sandbox")
+        }
         StatusKind::Active { backend, network, read_limited } => {
             let backend = match backend {
-                BackendChoice::Seatbelt => "macos seatbelt",
-                BackendChoice::Bubblewrap => "linux bubblewrap+landlock+seccomp",
                 BackendChoice::Landlock if *read_limited => "linux landlock+seccomp",
                 BackendChoice::Landlock => "linux landlock+seccomp, read-all write-limited",
-                BackendChoice::RestrictedToken => "windows restricted token",
-                BackendChoice::Auto => "sandbox",
+                other => backend_name(*other),
             };
-            let network = match network {
-                NetworkReport::Restricted => "network restricted",
-                NetworkReport::Enabled => "network enabled",
-                NetworkReport::NotEnforced => "network not enforced",
-            };
-            format!("[sandbox] on ({backend}, {network})")
+            format!("[sandbox] on ({backend}, {})", network_name(network))
         }
+    }
+}
+
+fn backend_name(backend: BackendChoice) -> &'static str {
+    match backend {
+        BackendChoice::Seatbelt => "macos seatbelt",
+        BackendChoice::Bubblewrap => "linux bubblewrap+landlock+seccomp",
+        BackendChoice::Landlock => "linux landlock+seccomp",
+        BackendChoice::RestrictedToken => "windows restricted token",
+        BackendChoice::Auto => "sandbox",
+    }
+}
+
+fn network_name(network: &NetworkReport) -> &'static str {
+    match network {
+        NetworkReport::Restricted => "network restricted",
+        NetworkReport::Enabled => "network enabled",
+        NetworkReport::NotEnforced => "network not enforced",
     }
 }
 

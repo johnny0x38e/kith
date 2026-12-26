@@ -52,7 +52,8 @@ pub fn format_plugin_line(p: &PluginSummary) -> String {
     };
     let tools = if p.tools.is_empty() { String::new() } else { format!(" tools=[{}]", p.tools.join(", ")) };
     let err = p.error.as_deref().map(|e| format!(" error={e}")).unwrap_or_default();
-    format!("{}\t{}\t{}\t{}{toggles}{tools}{err}", p.id, p.state, p.runtime, p.version)
+    let sandbox = p.sandbox.as_deref().map(|s| format!("\t{s}")).unwrap_or_default();
+    format!("{}\t{}\t{}\t{}{toggles}{tools}{err}{sandbox}", p.id, p.state, p.runtime, p.version)
 }
 
 fn state_line(i18n: &I18n, locale: &str, key: &str, summary: &PluginSummary) -> String {

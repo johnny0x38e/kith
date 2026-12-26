@@ -83,6 +83,10 @@ pub struct PluginSummary {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub restart_count: u32,
+    /// Sandbox status line for the last child spawn (K-180): `[sandbox] off`,
+    /// `[sandbox] on (…, …)`, or `[sandbox] unavailable (…)`; absent before the first spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
 }
 
 /// A plugin's toggle layers and the resulting effective state for one project
@@ -274,6 +278,11 @@ impl ManagedPlugin {
             cancel.cancel();
         }
     }
+
+    /// Sandbox status of the current child process, if a process plugin reported one.
+    fn sandbox_status(&self) -> Option<String> {
+        self.plugin.sandbox_status()
+    }
 }
 
 struct DrainTarget {
@@ -302,6 +311,10 @@ pub(crate) struct PluginManagerInner {
     events: broadcast::Sender<PluginLifecycleEvent>,
     shutdown: CancellationToken,
     prefs: RwLock<Arc<dyn PluginPrefs>>,
+    /// OS sandbox for plugin and MCP child processes (K-180). Off in bare test managers.
+    sandbox: RwLock<kith_sandbox::SandboxRuntime>,
+    /// Project roots every plugin process may write inside; refreshed with `sandbox`.
+    project_roots: RwLock<Vec<PathBuf>>,
 }
 
 /// Runtime plugin host owned by `kithd` (`PluginHost` + directory watching + atomic snapshots +
@@ -339,6 +352,8 @@ impl PluginManager {
             events,
             shutdown: CancellationToken::new(),
             prefs: RwLock::new(Arc::new(MemoryPluginPrefs::default())),
+            sandbox: RwLock::new(kith_sandbox::SandboxRuntime::off()),
+            project_roots: RwLock::new(Vec::new()),
         });
         inner.ensure_supervisor_started();
         Self { inner }
@@ -433,6 +448,7 @@ impl PluginManager {
         let discovered = scan_plugin_dir(dir, &self.inner.config);
         if let Ok(mut guard) = self.inner.entries.try_lock() {
             for (plugin, pdir, subdir, fingerprint) in discovered {
+                let plugin = plugin.with_sandbox(self.inner.sandbox(), self.inner.project_roots());
                 let manifest = plugin.manifest().clone();
                 guard.entry(manifest.id.clone()).or_insert_with(|| ManagedPlugin {
                     manifest,
@@ -551,6 +567,18 @@ impl PluginManager {
             })
             .map(|e| e.manifest.id.clone())
             .collect()
+    }
+
+    /// Set the OS sandbox policy and the project roots plugin child processes may write (K-180).
+    /// Already-running child processes keep the policy they started with until restarted.
+    pub fn set_sandbox(&self, sandbox: kith_sandbox::SandboxRuntime, project_roots: Vec<PathBuf>) {
+        *self.inner.sandbox.write().unwrap_or_else(std::sync::PoisonError::into_inner) = sandbox;
+        *self.inner.project_roots.write().unwrap_or_else(std::sync::PoisonError::into_inner) = project_roots;
+    }
+
+    /// Current sandbox policy for plugin child processes.
+    pub fn sandbox(&self) -> kith_sandbox::SandboxRuntime {
+        self.inner.sandbox.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Start `id` if it is not running yet (on-demand start at turn begin, D3). Does not touch
@@ -758,9 +786,18 @@ impl PluginManagerInner {
         .with_data_home(self.plugins_dir.as_ref().and_then(|path| path.parent()).map(Path::to_path_buf))
         .with_timeout(self.config.rpc_timeout)
         .with_drain_timeout(self.config.drain_timeout)
-        .with_crash_monitoring(instance_id, self.crash_tx.clone());
+        .with_crash_monitoring(instance_id, self.crash_tx.clone())
+        .with_sandbox(self.sandbox(), self.project_roots());
         let manifest = plugin.manifest().clone();
         Ok((Arc::new(plugin), manifest))
+    }
+
+    pub(super) fn sandbox(&self) -> kith_sandbox::SandboxRuntime {
+        self.sandbox.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn project_roots(&self) -> Vec<PathBuf> {
+        self.project_roots.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     async fn refresh_from_dir(self: &Arc<Self>) {
@@ -775,6 +812,7 @@ impl PluginManagerInner {
         {
             let mut guard = self.entries.lock().await;
             for (plugin, pdir, subdir, fingerprint) in discovered {
+                let plugin = plugin.with_sandbox(self.sandbox(), self.project_roots());
                 let manifest = plugin.manifest().clone();
                 let id = manifest.id.clone();
                 if let std::collections::btree_map::Entry::Vacant(slot) = guard.entry(id.clone()) {
@@ -911,7 +949,8 @@ impl PluginManagerInner {
                         None => {
                             let plugin = parsed_plugin
                                 .with_timeout(self.config.rpc_timeout)
-                                .with_drain_timeout(self.config.drain_timeout);
+                                .with_drain_timeout(self.config.drain_timeout)
+                                .with_sandbox(self.sandbox(), self.project_roots());
                             guard.insert(
                                 new_id.clone(),
                                 ManagedPlugin {
@@ -947,7 +986,8 @@ impl PluginManagerInner {
                                                 entry.plugin = Arc::new(
                                                     parsed_plugin
                                                         .with_timeout(self.config.rpc_timeout)
-                                                        .with_drain_timeout(self.config.drain_timeout),
+                                                        .with_drain_timeout(self.config.drain_timeout)
+                                                        .with_sandbox(self.sandbox(), self.project_roots()),
                                                 );
                                                 entry.last_fingerprint = fingerprint;
                                                 entry.last_error = None;
@@ -961,7 +1001,8 @@ impl PluginManagerInner {
                                                         plugin: Arc::new(
                                                             parsed_plugin
                                                                 .with_timeout(self.config.rpc_timeout)
-                                                                .with_drain_timeout(self.config.drain_timeout),
+                                                                .with_drain_timeout(self.config.drain_timeout)
+                                                                .with_sandbox(self.sandbox(), self.project_roots()),
                                                         ),
                                                         plugin_dir: Some(dir.clone()),
                                                         subdir_name: Some(subdir.to_owned()),
@@ -1504,6 +1545,7 @@ fn summarize_entry(entry: &ManagedPlugin) -> PluginSummary {
         tools,
         error: entry.last_error.clone(),
         restart_count: entry.consecutive_restarts,
+        sandbox: entry.sandbox_status(),
     }
 }
 

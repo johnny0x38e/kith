@@ -436,6 +436,11 @@ pub struct ProcessPlugin {
     instance_id: u64,
     crash_sink: Option<CrashSink>,
     active: AsyncMutex<Option<Arc<ProcessTransport>>>,
+    /// OS sandbox policy for the child (K-180): global switch and every registered project root.
+    sandbox: kith_sandbox::SandboxRuntime,
+    project_roots: Vec<PathBuf>,
+    /// Status line of the last spawn (`off`, active backend, or unavailable).
+    sandbox_status: std::sync::Mutex<Option<String>>,
 }
 
 impl ProcessPlugin {
@@ -456,7 +461,28 @@ impl ProcessPlugin {
             instance_id: 0,
             crash_sink: None,
             active: AsyncMutex::new(None),
+            sandbox: kith_sandbox::SandboxRuntime::off(),
+            project_roots: Vec::new(),
+            sandbox_status: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Apply the global sandbox switch and the project roots the child may write (K-180).
+    pub(crate) fn with_sandbox(mut self, sandbox: kith_sandbox::SandboxRuntime, project_roots: Vec<PathBuf>) -> Self {
+        self.sandbox = sandbox;
+        self.project_roots = project_roots;
+        self
+    }
+
+    /// Status line from the last spawn, or `None` before the plugin has started.
+    pub(crate) fn sandbox_status(&self) -> Option<String> {
+        self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn plugin_sandbox(&self, http_adapter: bool) -> kith_sandbox::PluginSandbox {
+        let sandbox = kith_sandbox::PluginSandbox::new(self.project_roots.clone(), Some(self.plugin_dir.clone()));
+        // The internal MCP HTTP adapter is a client that talks to a remote server over the network.
+        if http_adapter { sandbox.allowing_network() } else { sandbox }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -517,8 +543,7 @@ impl Plugin for ProcessPlugin {
             ),
             _ => return Err(PluginError::Manifest("expected process runtime".into())),
         };
-        let mut command_builder = Command::new(&resolved_cmd);
-        kith_paths::hide_console(command_builder.as_std_mut());
+        let mut env_values = Vec::new();
         if let Some(env) = env {
             let home = self.data_home.as_deref().or_else(|| self.plugin_dir.parent().and_then(Path::parent));
             let keys = match home {
@@ -531,11 +556,27 @@ impl Plugin for ProcessPlugin {
                     .ok()
                     .or_else(|| keys.get(source).cloned())
                     .ok_or_else(|| PluginError::Unavailable(format!("missing MCP credential `{source}`")))?;
-                command_builder.env(name, value);
+                env_values.push((name, value));
             }
         }
+        let program = resolved_cmd.as_os_str().to_os_string();
+        let args: Vec<std::ffi::OsString> = args.into_iter().map(std::ffi::OsString::from).collect();
+        let sandbox = self.plugin_sandbox(http);
+        let plan = match kith_sandbox::plan_plugin(&self.sandbox, &sandbox, &program, &args) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                *self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason.clone());
+                return Err(PluginError::Unavailable(reason));
+            }
+        };
+        *self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plan.status_line.clone());
+        let mut command_builder = Command::new(&plan.program);
+        kith_paths::hide_console(command_builder.as_std_mut());
+        command_builder.args(&plan.args);
+        for (name, value) in env_values {
+            command_builder.env(name, value);
+        }
         let mut child = command_builder
-            .args(args)
             .current_dir(kith_paths::strip_verbatim_prefix(&self.plugin_dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -662,6 +703,10 @@ impl Plugin for ProcessPlugin {
             transport.close().await;
         }
         Ok(())
+    }
+
+    fn sandbox_status(&self) -> Option<String> {
+        ProcessPlugin::sandbox_status(self)
     }
 }
 
