@@ -105,7 +105,7 @@
 | `project list` / `sandbox <项目 ID> [on\|off\|inherit]`                   | 项目列表，查看或设置项目沙箱覆盖                                                                                       |
 | `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled` | 查看或修改全局 OS 沙箱。Windows 开启沙箱后若探测失败，命令返回非零退出码                                               |
 | `memory on\|off [--project]`                                              | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                                                            |
-| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目                                         |
+| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目；`list` 行尾的 `[sandbox] …` 是进程子进程的沙箱状态 |
 | `skill list` / `enable` / `disable` / `reset`                             | 列出 skill 及全局 / 项目开关；`enable`、`disable` 设开关，`reset` 清除覆盖，加 `--project <项目 ID>` 只作用于该项目    |
 | `auth login [--no-browser]` / `logout` / `status`                         | 连接、断开或查询 ChatGPT 订阅登录                                                                                      |
 | `web [--no-browser]` / `web --share <地址> [--qr]`                        | 打开当前服务的 Web 并自动登录，或生成短效登录链接和二维码。                                                            |
