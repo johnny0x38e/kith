@@ -30,13 +30,6 @@ pub fn bwrap_command(bwrap: &Path, helper: &Path, policy: &HelperPolicy) -> Vec<
             args.push(root.as_os_str().to_os_string());
         }
     }
-    for path in &policy.read_only_subpaths {
-        if path.exists() {
-            push(&mut args, "--ro-bind");
-            args.push(path.as_os_str().to_os_string());
-            args.push(path.as_os_str().to_os_string());
-        }
-    }
     for path in &policy.mask_paths {
         if path.is_dir() {
             push(&mut args, "--tmpfs");
@@ -52,6 +45,15 @@ pub fn bwrap_command(bwrap: &Path, helper: &Path, policy: &HelperPolicy) -> Vec<
     for path in &policy.allow_subpaths {
         if path.exists() {
             push(&mut args, "--bind");
+            args.push(path.as_os_str().to_os_string());
+            args.push(path.as_os_str().to_os_string());
+        }
+    }
+    // Read-only binds come after the allow binds so an allow root equal to a project root
+    // inside a mask cannot re-open `.git/hooks` / `.git/config` for writing.
+    for path in &policy.read_only_subpaths {
+        if path.exists() {
+            push(&mut args, "--ro-bind");
             args.push(path.as_os_str().to_os_string());
             args.push(path.as_os_str().to_os_string());
         }

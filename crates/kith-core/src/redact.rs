@@ -112,6 +112,11 @@ pub fn redact_event(event: &mut AgentEvent) {
         AgentEvent::ShellJobOutput { chunk, .. } => {
             *chunk = redact_secrets(chunk);
         }
+        AgentEvent::ShellJobStarted { job } | AgentEvent::ShellJobFinished { job } => {
+            // The command line travels in job metadata as well as in the output; mask it here
+            // too so no path (SSE, persistence, snapshots) can leak a token from argv.
+            job.command = redact_secrets(&job.command);
+        }
         AgentEvent::Error { message } => {
             *message = redact_secrets(message);
         }

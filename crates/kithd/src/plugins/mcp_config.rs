@@ -220,7 +220,12 @@ impl PluginManagerInner {
                 continue;
             }
             let Ok(plugin) = ProcessPlugin::new(manifest.clone(), root) else { continue };
-            let plugin = plugin.with_sandbox(self.sandbox(), self.project_roots());
+            // A project MCP config lives in the project's own `.kith/` directory, which the
+            // server may write. A global config lives directly in KITH_HOME: the process runs
+            // there as its working directory but must not be able to write KITH_HOME itself
+            // (every plugin, session, and memory file) just because `mcp.json` sits there.
+            let writable_dir = if project.is_some() { Some(root.to_path_buf()) } else { None };
+            let plugin = plugin.with_sandbox_policy(self.sandbox_policy(), writable_dir).with_cwd(root.to_path_buf());
             guard.insert(
                 id,
                 ManagedPlugin {

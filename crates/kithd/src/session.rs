@@ -1602,8 +1602,14 @@ impl SessionManager {
                 memory_layers,
             },
         );
-        let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.insert(session_id.clone(), live);
+        {
+            let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert(session_id.clone(), live);
+        }
+        // A newly registered project root must reach the plugin sandbox snapshot, or plugin
+        // processes started later cannot write inside it (K-180). The sessions lock is scoped
+        // above so its (non-Send) guard never crosses this await.
+        self.sync_plugin_sandbox().await;
         self.notify_summary(SummaryChange::list(session_id));
         Ok(meta)
     }
@@ -1633,7 +1639,8 @@ impl SessionManager {
         let name = root.file_name().and_then(|name| name.to_str()).unwrap_or(&root_str).to_owned();
         let id = Self::next_project_id()?;
         let now = now_ms();
-        self.inner
+        let (project, created) = self
+            .inner
             .store
             .call(move |s| {
                 let repo = ProjectRepository::new(&s.conn);
@@ -1645,7 +1652,11 @@ impl SessionManager {
                 Ok((project, true))
             })
             .await
-            .map_err(SessionError::from)
+            .map_err(SessionError::from)?;
+        if created {
+            self.sync_plugin_sandbox().await;
+        }
+        Ok((project, created))
     }
 
     fn next_project_id() -> Result<ProjectId, SessionError> {
@@ -2212,6 +2223,8 @@ impl SessionManager {
         {
             let _ = std::fs::remove_dir_all(dir);
         }
+        // The removed root must leave the plugin sandbox snapshot too.
+        self.sync_plugin_sandbox().await;
         Ok(())
     }
 
@@ -2368,13 +2381,13 @@ impl SessionManager {
             .map_err(Into::into)
     }
 
-    /// Background shell jobs of a session, with their recent output (K-179).
+    /// Background shell jobs of a session, with their recent output (K-179). Read-only and
+    /// in-memory only: a non-resident session reports no jobs instead of being loaded.
     pub async fn list_shell_jobs(
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<kith_protocol::event::ShellJobView>, SessionError> {
-        let live = self.get_or_load(session_id).await?;
-        Ok(live.jobs.list())
+        Ok(self.resident(session_id).map_or_else(Vec::new, |live| live.jobs.list()))
     }
 
     /// Stop one running subagent of a session (K-213). Returns whether such a subagent was running.
@@ -2384,11 +2397,14 @@ impl SessionManager {
     }
 
     /// Running subagent tasks of a session (K-213): children currently registered as running.
+    /// Read-only and in-memory only, like `list_shell_jobs`.
     pub async fn list_subagent_tasks(
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<kith_protocol::event::SubagentTask>, SessionError> {
-        let live = self.get_or_load(session_id).await?;
+        let Some(live) = self.resident(session_id) else {
+            return Ok(Vec::new());
+        };
         let running = live.subagents.running();
         if running.is_empty() {
             return Ok(Vec::new());
@@ -3004,6 +3020,14 @@ impl SessionManager {
         self.inner.store.call(move |s| s.set_session_model(&sid, &saved, now)).await?;
         *model = Some(spec);
         Ok(())
+    }
+
+    /// Resident-session lookup for read-only queries. Returns the in-memory session when
+    /// present and `None` otherwise — a cold session must not be loaded (and pinned) just
+    /// because a client polls `GET …/jobs` or `GET …/subagents` after a daemon restart.
+    fn resident(&self, session_id: &SessionId) -> Option<Arc<LiveSession>> {
+        let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(session_id).cloned()
     }
 
     /// Verify ownership via SQLite and return the in-memory [`LiveSession`], loading it from

@@ -14,10 +14,11 @@ use kith_plugin_api::{Contributions, Plugin, PluginContext, PluginError};
 use kith_protocol::ids::PluginId;
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
@@ -32,6 +33,19 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Capped stderr tails of plugin children, keyed by plugin id. Written by the drain task,
+/// read when activation fails so helper diagnostics reach the error message.
+static STDERR_TAILS: LazyLock<StdMutex<HashMap<String, String>>> = LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn store_stderr_tail(plugin_id: &PluginId, text: String) {
+    let mut tails = STDERR_TAILS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    tails.insert(plugin_id.as_str().to_owned(), text);
+}
+
+fn take_stderr_tail(plugin_id: &PluginId) -> Option<String> {
+    STDERR_TAILS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(plugin_id.as_str())
+}
 
 /// Notification sent by a [`ProcessTransport`] when its child process exits unexpectedly or times out.
 #[derive(Debug, Clone)]
@@ -439,6 +453,11 @@ pub struct ProcessPlugin {
     /// OS sandbox policy for the child (K-180): global switch and every registered project root.
     sandbox: kith_sandbox::SandboxRuntime,
     project_roots: Vec<PathBuf>,
+    /// Directory the process may write as its own, when different from `plugin_dir`. A global
+    /// MCP server's config directory is `KITH_HOME` itself, which must never be writable;
+    /// `cwd` then overrides the working directory without granting writes there.
+    writable_dir: Option<PathBuf>,
+    cwd: Option<PathBuf>,
     /// Status line of the last spawn (`off`, active backend, or unavailable).
     sandbox_status: std::sync::Mutex<Option<String>>,
 }
@@ -463,14 +482,30 @@ impl ProcessPlugin {
             active: AsyncMutex::new(None),
             sandbox: kith_sandbox::SandboxRuntime::off(),
             project_roots: Vec::new(),
+            writable_dir: None,
+            cwd: None,
             sandbox_status: std::sync::Mutex::new(None),
         })
     }
 
-    /// Apply the global sandbox switch and the project roots the child may write (K-180).
-    pub(crate) fn with_sandbox(mut self, sandbox: kith_sandbox::SandboxRuntime, project_roots: Vec<PathBuf>) -> Self {
-        self.sandbox = sandbox;
-        self.project_roots = project_roots;
+    /// Apply the global sandbox switch, the project roots the child may write, and the
+    /// directory it may write as its own (K-180). `writable_dir: None` (with a cwd override)
+    /// means no own directory is writable (global MCP servers); regular plugins pass `None`
+    /// without a cwd override and write their install directory by default.
+    pub(crate) fn with_sandbox_policy(
+        mut self,
+        policy: crate::plugins::PluginSandboxPolicy,
+        writable_dir: Option<PathBuf>,
+    ) -> Self {
+        self.sandbox = policy.runtime;
+        self.project_roots = policy.project_roots;
+        self.writable_dir = writable_dir;
+        self
+    }
+
+    /// Working directory for the child, overriding `plugin_dir`, without granting writes.
+    pub(crate) fn with_cwd(mut self, cwd: PathBuf) -> Self {
+        self.cwd = Some(cwd);
         self
     }
 
@@ -480,9 +515,23 @@ impl ProcessPlugin {
     }
 
     fn plugin_sandbox(&self, http_adapter: bool) -> kith_sandbox::PluginSandbox {
-        let sandbox = kith_sandbox::PluginSandbox::new(self.project_roots.clone(), Some(self.plugin_dir.clone()));
-        // The internal MCP HTTP adapter is a client that talks to a remote server over the network.
-        if http_adapter { sandbox.allowing_network() } else { sandbox }
+        let own_dir = match &self.writable_dir {
+            Some(dir) => Some(dir.clone()),
+            None if self.cwd.is_some() => None,
+            None => Some(self.plugin_dir.clone()),
+        };
+        let mut sandbox = kith_sandbox::PluginSandbox::new(self.project_roots.clone(), own_dir);
+        if let Some(cwd) = &self.cwd {
+            sandbox = sandbox.with_cwd(cwd.clone());
+        }
+        // The internal MCP HTTP adapter is a client that talks to a remote server over the
+        // network; it needs network and temp writes only, not every project root.
+        if http_adapter {
+            sandbox.project_roots.clear();
+            sandbox.allowing_network()
+        } else {
+            sandbox
+        }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -573,17 +622,58 @@ impl Plugin for ProcessPlugin {
         let mut command_builder = Command::new(&plan.program);
         kith_paths::hide_console(command_builder.as_std_mut());
         command_builder.args(&plan.args);
+        // The child inherits no environment by default: `kithd`'s own env may hold secrets
+        // (provider keys, tokens) that a plugin must never see. Pass the documented base
+        // variables plus the credentials this MCP server declared (`env_values`).
+        command_builder.env_clear();
+        for name in ["PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ"] {
+            if let Ok(value) = std::env::var(name) {
+                command_builder.env(name, value);
+            }
+        }
         for (name, value) in env_values {
             command_builder.env(name, value);
         }
-        let mut child = command_builder
-            .current_dir(kith_paths::strip_verbatim_prefix(&self.plugin_dir))
+        let cwd = self.cwd.as_ref().unwrap_or(&self.plugin_dir);
+        let mut child = match command_builder
+            .current_dir(kith_paths::strip_verbatim_prefix(cwd))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| PluginError::Unavailable(format!("failed to spawn `{}`: {e}", resolved_cmd.display())))?;
+        {
+            Ok(child) => child,
+            Err(e) => {
+                *self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                return Err(PluginError::Unavailable(format!("failed to spawn `{}`: {e}", resolved_cmd.display())));
+            }
+        };
+        // Drain the child's stderr into a capped tail so sandbox apply-failures (which the
+        // helper writes to stderr) surface in the activation error instead of a bare
+        // "closed stdout unexpectedly". The tail lives in shared state keyed by plugin id.
+        if let Some(mut stderr) = child.stderr.take() {
+            let plugin_id = self.manifest.id.clone();
+            tokio::spawn(async move {
+                let mut tail: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 4096];
+                loop {
+                    match tokio::io::AsyncReadExt::read(&mut stderr, &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            tail.extend_from_slice(&buf[..n]);
+                            if tail.len() > 16 * 1024 {
+                                tail.drain(..tail.len() - 16 * 1024);
+                            }
+                        }
+                    }
+                }
+                if !tail.is_empty() {
+                    let text = String::from_utf8_lossy(&tail).trim().to_owned();
+                    store_stderr_tail(&plugin_id, text);
+                }
+            });
+        }
 
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill().await;
@@ -633,6 +723,13 @@ impl Plugin for ProcessPlugin {
             Ok(v) => v,
             Err(err) => {
                 transport.close().await;
+                // The drain task may still be finishing; give it a moment to land the tail.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let err = match take_stderr_tail(&self.manifest.id) {
+                    Some(tail) if !tail.is_empty() => PluginError::Unavailable(format!("{err} (child stderr: {tail})")),
+                    _ => err,
+                };
+                *self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 return Err(err);
             }
         };
@@ -654,6 +751,7 @@ impl Plugin for ProcessPlugin {
                 Ok(v) => v,
                 Err(err) => {
                     transport.close().await;
+                    *self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                     return Err(err);
                 }
             };
@@ -702,6 +800,8 @@ impl Plugin for ProcessPlugin {
         if let Some(transport) = taken {
             transport.close().await;
         }
+        // No child is running anymore, so a stale spawn status line would mislead.
+        *self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(())
     }
 

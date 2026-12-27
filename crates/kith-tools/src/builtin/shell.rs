@@ -122,7 +122,9 @@ impl Tool for ShellTool {
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let cmd = str_field(&input, "command")?.to_owned();
-        let timeout = Duration::from_millis(input.get("timeout_ms").and_then(Value::as_u64).unwrap_or(120_000));
+        // Clamp the model-supplied timeout so one call cannot wait (and capture) for days.
+        let timeout_ms = input.get("timeout_ms").and_then(Value::as_u64).unwrap_or(120_000).min(3_600_000);
+        let timeout = Duration::from_millis(timeout_ms);
         let background = input.get("background").and_then(Value::as_bool).unwrap_or(false);
         let cwd = child_cwd(&ctx.cwd);
         #[cfg(windows)]
@@ -164,8 +166,10 @@ impl Tool for ShellTool {
             )));
         }
 
-        // Foreground: wait for completion, cancellation, or the timeout. Hitting the timeout or
-        // a turn stop while the process is still alive promotes it to the background (K-179).
+        // Foreground: wait for completion, cancellation, or the timeout. Hitting the timeout
+        // while the process is still alive promotes it to the background (K-179). An explicit
+        // turn stop is different: the user pressed Stop, so the process is killed and reported
+        // as stopped instead of silently continuing in the background.
         let mut guard = monitor.into_guard();
         let outcome = tokio::select! {
             biased;
@@ -177,25 +181,43 @@ impl Tool for ShellTool {
             Outcome::Done(exit_code) => {
                 // The process already exited; the guard must not kill that (possibly reused) pid.
                 guard.detach();
-                let (stdout, stderr) = slot.take_captured();
-                Ok(finish_foreground(&plan, &stdout, &stderr, exit_code))
+                let (stdout, stderr, out_truncated, err_truncated) = slot.take_captured();
+                Ok(finish_foreground(&plan, &stdout, &stderr, out_truncated || err_truncated, exit_code))
             }
-            Outcome::TimedOut | Outcome::Cancelled => {
+            Outcome::Cancelled => {
                 if slot.is_finished() {
                     guard.detach();
-                    let (stdout, stderr) = slot.take_captured();
+                    let (stdout, stderr, out_truncated, err_truncated) = slot.take_captured();
                     let exit = slot.meta().exit_code;
-                    return Ok(finish_foreground(&plan, &stdout, &stderr, exit));
+                    return Ok(finish_foreground(&plan, &stdout, &stderr, out_truncated || err_truncated, exit));
+                }
+                // User stop: end the job instead of promoting it. Register first so the stop
+                // is observable, then kill through the normal stop path and wait briefly for
+                // the monitor to record the exit.
+                let id = ctx.jobs.register(&slot, true);
+                ctx.jobs.stop_slot(&slot, crate::jobs::JOB_STOP_GRACE).await;
+                guard.detach();
+                let (stdout, stderr, out_truncated, err_truncated) = slot.take_captured();
+                let seen = merge_captured(&stdout, &stderr, out_truncated || err_truncated);
+                let text = if seen.trim().is_empty() { String::new() } else { format!("{seen}\n") };
+                Ok(ToolOutput::ok(format!(
+                    "{}\nturn stopped; stopped background job {id}. Output so far:\n{text}Use `shell_job` with action \"read\" to read its remaining output.",
+                    plan.status_line
+                )))
+            }
+            Outcome::TimedOut => {
+                if slot.is_finished() {
+                    guard.detach();
+                    let (stdout, stderr, out_truncated, err_truncated) = slot.take_captured();
+                    let exit = slot.meta().exit_code;
+                    return Ok(finish_foreground(&plan, &stdout, &stderr, out_truncated || err_truncated, exit));
                 }
                 let seen = slot.seen_output();
                 slot.promote();
                 let id = ctx.jobs.register(&slot, true);
                 // The monitor task keeps running in the background and reports completion.
                 guard.detach();
-                let reason = match outcome {
-                    Outcome::TimedOut => format!("timed out after {}ms", timeout.as_millis()),
-                    _ => "turn stopped".to_owned(),
-                };
+                let reason = format!("timed out after {}ms", timeout.as_millis());
                 let mut text = String::new();
                 if !seen.trim().is_empty() {
                     let (prefix, total) = truncate_chars(&seen, MAX_SHELL_OUTPUT_CHARS);
@@ -222,16 +244,33 @@ enum Outcome {
     TimedOut,
 }
 
-/// Format a finished foreground result: status line, merged output (truncated with a spill file
-/// when long), and exit code.
-fn finish_foreground(plan: &kith_sandbox::SpawnPlan, stdout: &str, stderr: &str, exit_code: Option<i32>) -> ToolOutput {
+fn merge_captured(stdout: &str, stderr: &str, truncated: bool) -> String {
     let mut text = stdout.to_owned();
     if !stderr.is_empty() {
         text.push_str("\n[stderr]\n");
         text.push_str(stderr);
     }
+    if truncated {
+        text.push_str("\n[earlier output was dropped from the in-memory capture; the full log is in the session shell.log if one is configured]");
+    }
+    text
+}
+
+/// Format a finished foreground result: status line, merged output (truncated with a spill file
+/// when long), and exit code. `capture_truncated` means the bounded capture already dropped
+/// older text, so the spill can only contain what survived in memory.
+fn finish_foreground(
+    plan: &kith_sandbox::SpawnPlan,
+    stdout: &str,
+    stderr: &str,
+    capture_truncated: bool,
+    exit_code: Option<i32>,
+) -> ToolOutput {
+    let text = merge_captured(stdout, stderr, capture_truncated);
     let (prefix, total_chars) = truncate_chars(&text, MAX_SHELL_OUTPUT_CHARS);
-    let display = if total_chars > MAX_SHELL_OUTPUT_CHARS {
+    let display = if capture_truncated {
+        format!("{prefix}\n[output truncated: earlier output was dropped from the bounded in-memory capture]")
+    } else if total_chars > MAX_SHELL_OUTPUT_CHARS {
         let spill_note = match spill_to_temp("shell", &text) {
             Ok(path) => format!("; full output saved to {}", path.display()),
             Err(_) => String::new(),
@@ -250,7 +289,7 @@ fn finish_foreground(plan: &kith_sandbox::SpawnPlan, stdout: &str, stderr: &str,
 /// that started it; a foreground call waits on it and may promote the job or leave it running.
 mod monitor {
     use std::sync::Arc;
-    use tokio::io::AsyncReadExt as _;
+    use tokio::io::{AsyncRead, AsyncReadExt as _};
     use tokio::process::{Child, ChildStderr, ChildStdout};
     use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
@@ -262,39 +301,67 @@ mod monitor {
         pid: Option<u32>,
     }
 
+    /// Pump one pipe into the sink, decoding UTF-8 incrementally. A multi-byte character
+    /// (or a secret) split across reads must not be mangled by per-chunk `from_utf8_lossy`:
+    /// incomplete trailing bytes are carried into the next read; genuinely invalid bytes
+    /// fall back to lossy decoding for that chunk.
+    async fn pump<R: AsyncRead + Unpin>(
+        mut reader: R,
+        sink: crate::jobs::JobSink,
+        slot: Arc<crate::jobs::JobSlot>,
+        stderr: bool,
+    ) {
+        let mut pending: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    pending.extend_from_slice(&buf[..n]);
+                    match std::str::from_utf8(&pending) {
+                        Ok(text) => {
+                            if !text.is_empty() {
+                                sink.push(&slot, text, stderr);
+                            }
+                            pending.clear();
+                        }
+                        Err(err) if err.error_len().is_none() => {
+                            let valid = err.valid_up_to();
+                            if valid > 0 {
+                                if let Ok(text) = std::str::from_utf8(&pending[..valid]) {
+                                    sink.push(&slot, text, stderr);
+                                }
+                                pending.drain(..valid);
+                            }
+                        }
+                        Err(_) => {
+                            let text = String::from_utf8_lossy(&pending).into_owned();
+                            sink.push(&slot, &text, stderr);
+                            pending.clear();
+                        }
+                    }
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let text = String::from_utf8_lossy(&pending).into_owned();
+            sink.push(&slot, &text, stderr);
+        }
+    }
+
     pub(super) fn spawn(
         sink: crate::jobs::JobSink,
         slot: Arc<crate::jobs::JobSlot>,
         mut child: Child,
-        mut stdout: ChildStdout,
-        mut stderr: ChildStderr,
+        stdout: ChildStdout,
+        stderr: ChildStderr,
     ) -> Monitor {
         let pid = child.id();
         let (exit_tx, exit_rx) = oneshot::channel();
         let slot_task = Arc::clone(&slot);
         let task = tokio::spawn(async move {
-            let out_slot = Arc::clone(&slot_task);
-            let out_sink = sink.clone();
-            let out = tokio::spawn(async move {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match stdout.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => out_sink.push(&out_slot, &String::from_utf8_lossy(&buf[..n]), false),
-                    }
-                }
-            });
-            let err_slot = Arc::clone(&slot_task);
-            let err_sink = sink.clone();
-            let err = tokio::spawn(async move {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match stderr.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => err_sink.push(&err_slot, &String::from_utf8_lossy(&buf[..n]), true),
-                    }
-                }
-            });
+            let out = tokio::spawn(pump(stdout, sink.clone(), Arc::clone(&slot_task), false));
+            let err = tokio::spawn(pump(stderr, sink.clone(), Arc::clone(&slot_task), true));
             let status = child.wait().await;
             let _ = out.await;
             let _ = err.await;
@@ -343,7 +410,11 @@ mod monitor {
             if self.detached {
                 return;
             }
-            if let Some(pid) = self.pid {
+            // Only signal a job that is still running. If it already exited, the pid (and
+            // process group) may have been reused by an unrelated process.
+            if !self.slot.is_finished()
+                && let Some(pid) = self.pid
+            {
                 crate::jobs::force_stop_group(pid);
             }
             self.task.abort();
@@ -465,7 +536,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn turn_cancel_promotes_a_running_foreground_shell() {
+    async fn turn_cancel_stops_a_running_foreground_shell() {
         let dir = tempfile::tempdir().unwrap();
         let cancel = CancellationToken::new();
         let ctx = ToolContext::new(SessionId::new("t"), dir.path().to_path_buf(), cancel.clone());
@@ -476,8 +547,11 @@ mod tests {
         });
         let out = ShellTool.call(json!({"command": "sleep 0.3; echo after"}), &ctx).await.unwrap();
         assert!(!out.is_error, "{}", out.content);
-        assert!(out.content.contains("turn stopped; moved to background as job job-1"), "{}", out.content);
-        assert_eq!(ctx.jobs.list().len(), 1);
+        assert!(out.content.contains("turn stopped; stopped background job job-1"), "{}", out.content);
+        let jobs = ctx.jobs.list();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].job.status, kith_protocol::event::ShellJobStatus::Stopped);
+        assert!(!jobs[0].output.contains("after"), "cancelled job kept running: {}", jobs[0].output);
     }
 
     #[cfg(unix)]

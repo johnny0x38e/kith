@@ -131,6 +131,9 @@ pub fn writable_roots(project_root: &Path, cwd: &Path) -> Vec<PathBuf> {
 ///
 /// Plugin processes are shared across projects, so every registered project root is writable
 /// next to the shared workspace, the plugin's own directory, and the temp directories.
+/// `own_dir` must be the plugin's own subdirectory, never `KITH_HOME` itself: a global MCP
+/// server whose `mcp.json` sits directly in `KITH_HOME` would otherwise be able to write the
+/// whole data home (other plugins, sessions, memory, state). The caller owns that split.
 pub fn plugin_writable_roots(project_roots: &[PathBuf], own_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = project_roots.to_vec();
     if let Some(dir) = own_dir {

@@ -188,6 +188,7 @@ fn seatbelt_policy(policy: &HelperPolicy) -> HelperPolicy {
     prepared.writable_roots = both_spellings(&prepared.writable_roots);
     prepared.read_only_subpaths = both_spellings(&prepared.read_only_subpaths);
     prepared.mask_paths = both_spellings(&prepared.mask_paths);
+    prepared.allow_subpaths = both_spellings(&prepared.allow_subpaths);
     if let Ok(cwd) = prepared.cwd.canonicalize() {
         prepared.cwd = cwd;
     }

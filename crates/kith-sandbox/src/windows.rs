@@ -156,8 +156,11 @@ fn run_restricted(roots: &[std::path::PathBuf], cwd: &Path, command: &[OsString]
     // Granting the ACE with inheritable entries propagates it to existing children, and
     // the propagation follows symlinks and directory junctions. A link inside a writable
     // root that resolves outside every root would hand the write ACE to its target, so
-    // refuse to start while such a link exists.
-    if let Some(path) = crate::reparse::find_escaping_link(roots)? {
+    // refuse to start while such a link exists. The platform temp directories are excluded:
+    // they are shared with every application and routinely hold junctions elsewhere, so
+    // scanning them would block every sandboxed command (and is not project-controlled).
+    let scan_roots: Vec<std::path::PathBuf> = roots.iter().filter(|root| !is_temp_root(root)).cloned().collect();
+    if let Some(path) = crate::reparse::find_escaping_link(&scan_roots)? {
         return Err(io::Error::other(format!(
             "writable root contains a symlink or junction that leaves it: {}",
             path.display()
@@ -178,6 +181,31 @@ fn run_restricted(roots: &[std::path::PathBuf], cwd: &Path, command: &[OsString]
     })();
     close_token(token);
     result
+}
+
+/// Whether `root` is one of the platform temp roots the caller adds to every writable set
+/// (`std::env::temp_dir()` plus `/tmp`, `/dev/shm`, `/private/tmp`, `/private/var/folders`).
+/// Path comparison goes through canonicalization so `C:\Users\…\AppData\Local\Temp` matches
+/// however `TEMP` spells it.
+fn is_temp_root(root: &Path) -> bool {
+    let Some(target) = root.canonicalize().ok() else { return false };
+    let target = kith_paths::strip_verbatim_prefix(&target);
+    temp_roots().iter().any(|temp| temp.canonicalize().is_ok_and(|c| kith_paths::strip_verbatim_prefix(&c) == target))
+}
+
+fn temp_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = vec![std::env::temp_dir()];
+    if cfg!(unix) {
+        roots.push(std::path::PathBuf::from("/tmp"));
+    }
+    if cfg!(target_os = "linux") {
+        roots.push(std::path::PathBuf::from("/dev/shm"));
+    }
+    if cfg!(target_os = "macos") {
+        roots.push(std::path::PathBuf::from("/private/tmp"));
+        roots.push(std::path::PathBuf::from("/private/var/folders"));
+    }
+    roots
 }
 
 fn close_token(token: RestrictedToken) {

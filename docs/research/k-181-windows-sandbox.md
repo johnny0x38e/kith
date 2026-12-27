@@ -29,28 +29,41 @@ K-099 用 `WRITE_RESTRICTED` 令牌限制写入，只给可写根授予合成 SI
 
 - `crates/kith-sandbox/src/reparse.rs` 的 `find_escaping_link` 递归扫描每个可写根：
   `std::fs::read_dir` + `std::fs::symlink_metadata`，遇到符号链接就解析目标，看它是否落在
-  任一可写根（`canonicalize` 后比较）。不落任何可写根就返回该路径；挂空的链接（`canonicalize`
-  失败）视为无害。
+  任一可写根（`canonicalize` 后比较）。不落任何可写根就返回该路径。`canonicalize` 失败分两种
+  处理：真挂空的链接按 `read_link` 词法解析判断（指向根内才放行），指向根外——包括暂时
+  不可达的 UNC junction——一律报告，不能因目标离线就放行。
 - Windows 的 `FileType::is_symlink` 同时覆盖符号链接（`IO_REPARSE_TAG_SYMLINK`）和目录 junction
   （`IO_REPARSE_TAG_MOUNT_POINT`），所以不需要另外判断 reparse tag；扫描用可移植的 `std`
   接口，测试在 Linux 上也能跑。
-- 扫描读不了某个子目录（`read_dir` 出错）直接返回错误，不放行。
+- 扫描 fail-closed：读不了某个子目录、条目 `symlink_metadata` 出错（条目在扫描中途消失
+  除外）、超过 64 层嵌套、或没有任何根能规范化时都返回错误、拒绝启动；错误保留原始
+  `ErrorKind` 以便定位。根自身先解析再判包含，故根自身是 junction 时按解析后目标判断。
+- 平台临时目录（`%TEMP%`、`/tmp`、`/dev/shm`、`/private/tmp`、`/private/var/folders`）不扫描：
+  它们被每个应用共享、常含指向别处的 junction（安装器、MSYS2、Docker）和读不了的子目录，
+  全量扫描会在每次调用时重复遍历且误杀全部沙箱命令。临时目录里的逃逸因此不在覆盖内。
 - `windows.rs` 的 `run_restricted` 在 `create_token` 和 `grant_write` 之前调用它；发现逃逸链接
   就返回包含该路径的错误，命令不启动。Windows 沙箱失败即阻止命令（K-224），不会改用无沙箱。
 - 沙箱的探测（`--probe` / `--check-restricted-token`）不扫描可写根，探测只确认受限令牌能启动。
 
 测试：
 
-- `reparse::tests` 覆盖四种情况：根内指向根外的符号链接被报告、仍指向根内的放行、第二个可写根
-  也算「根内」、嵌套目录里的逃逸也会被找到。Windows 上用的是目录符号链接，同一份代码即覆盖
-  junction。
+- `reparse::tests` 覆盖：根内指向根外的符号链接被报告、仍指向根内的放行、第二个可写根
+  也算「根内」、嵌套目录里的逃逸、挂空链接内外有别、根自身是链接、根不存在时放行、
+  不可读目录 fail-closed。Windows 上用的是目录符号链接，同一份代码即覆盖 junction
+  （真实 `mklink /J` 的覆盖仍依赖 std 对名称替换型 tag 的判定）。
 
 ## 仍然存在 / 不做
 
 - 运行中（命令已经起来之后）新建的链接不会被这次的扫描看到：继承 ACE 的传播只发生在设置 DACL
-  的时刻，而 `write`/`edit` 和后续 `shell` 走的是同一个 helper，每次启动都会重新扫描，所以命令
-  自己新造的链接要等到下一次 `shell` 才会被拦；在它被拦之前，那次命令里对链接目标的写入仍受
-  原有限制（受限令牌没有目标上的 ACE，写不进去）。
+  的时刻，而后续 `shell` 每次启动都会重新扫描，所以命令自己新造的链接要等到下一次 `shell`
+  才会被拦；在它被拦之前，那次命令里对链接目标的写入仍受原有限制（受限令牌没有目标上的 ACE，
+  写不进去）。`write`/`edit` 不走这个 helper，不重新扫描。
+- 扫描与授予之间存在 TOCTOU 窗口：并发者若在扫描后、授予前把已扫目录换成 junction，
+  利用者需要已有特权并发进程。范围小但非零，不做原子化处理。
+- 旧版本已经授予并传播出去的 ACE 不回收：K-181 只拒绝未来的授予，已落到根外目标上的旧 ACE
+  仍在，文档不应声称「ACE 永不到达根外」。
+- 硬链接和非名称替换型重解析点（云盘/去重 tag）不检测：硬链接与目标共用 DACL，`std` 无可移植
+  的文件索引比较。
 - 网络过滤（见上）。
 
 ## 相关

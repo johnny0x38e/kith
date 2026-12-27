@@ -19,12 +19,15 @@ pub enum StatusKind {
     Active {
         backend: BackendChoice,
         network: NetworkReport,
+        /// Whether this backend can deny reads of masked paths.
         read_limited: bool,
     },
     /// A plugin or MCP child process runs inside the sandbox.
     PluginActive {
         backend: BackendChoice,
         network: NetworkReport,
+        /// Whether this backend can deny reads of masked paths (bubblewrap/Seatbelt).
+        read_limited: bool,
     },
     /// A plugin or MCP child process could not be sandboxed.
     PluginUnavailable {
@@ -43,8 +46,15 @@ pub fn status_line(kind: &StatusKind) -> String {
         StatusKind::Unavailable { reason } => {
             format!("[sandbox] unavailable ({reason}); command ran without OS sandbox")
         }
-        StatusKind::PluginActive { backend, network } => {
-            format!("[sandbox] on ({}, {})", backend_name(*backend), network_name(network))
+        StatusKind::PluginActive { backend, network, read_limited } => {
+            // Landlock and restricted tokens cannot hide reads, so credential masks do not
+            // apply there; say so instead of claiming the same protection as bubblewrap.
+            let backend = match backend {
+                BackendChoice::Landlock if !read_limited => "linux landlock+seccomp, read-all write-limited",
+                BackendChoice::RestrictedToken => "windows restricted token, read-all write-limited",
+                other => backend_name(*other),
+            };
+            format!("[sandbox] on ({backend}, {})", network_name(network))
         }
         StatusKind::PluginUnavailable { reason } if cfg!(windows) => {
             format!("[sandbox] unavailable ({reason}) — plugin blocked")
@@ -56,6 +66,7 @@ pub fn status_line(kind: &StatusKind) -> String {
             let backend = match backend {
                 BackendChoice::Landlock if *read_limited => "linux landlock+seccomp",
                 BackendChoice::Landlock => "linux landlock+seccomp, read-all write-limited",
+                BackendChoice::RestrictedToken => "windows restricted token, read-all write-limited",
                 other => backend_name(*other),
             };
             format!("[sandbox] on ({backend}, {})", network_name(network))

@@ -2479,7 +2479,10 @@ impl AppView {
                 return;
             }
             UiUpdate::ShellJobs(id, views) => {
-                if self.current.as_ref() == Some(&id) && self.transcript.shell_jobs.is_empty() {
+                if self.current.as_ref() == Some(&id) {
+                    // Replace outright: the server list is authoritative (in-memory ring),
+                    // so a reconnected or second-window client converges instead of keeping
+                    // stale jobs forever behind an `is_empty` guard.
                     self.transcript.shell_jobs = views.into_iter().map(super::tasks::ShellJobItem::from_view).collect();
                     cx.notify();
                 }

@@ -11,11 +11,12 @@
 
 use crate::tool::ToolOutput;
 use kith_protocol::event::{ShellJob, ShellJobStatus, ShellJobView};
+use regex::Regex;
 use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,8 +24,103 @@ use tokio::sync::Notify;
 
 /// Characters of output kept in memory per job.
 pub const MAX_JOB_OUTPUT_CHARS: usize = 30_000;
+/// Characters of foreground output kept per stream before older text is dropped. The slot's
+/// 30k ring already bounds what the model reads; this bound only stops a chatty foreground
+/// command from growing process memory without limit while it runs (K-179 follow-up).
+pub const MAX_CAPTURE_CHARS: usize = 120_000;
 /// How long a stop request waits for the process to exit before forcing it (K-213).
 pub const JOB_STOP_GRACE: Duration = Duration::from_millis(2_000);
+/// Finished jobs retained per session registry. Running jobs are never pruned.
+pub const MAX_RETAINED_FINISHED_JOBS: usize = 64;
+/// Bytes of evicted output appended to one session's output file before spilling stops.
+pub const MAX_SPILL_BYTES: u64 = 16 * 1024 * 1024;
+
+const REDACTED: &str = "[REDACTED]";
+const REDACTED_PRIVATE_KEY: &str = "[REDACTED:PRIVATE_KEY]";
+
+static PEM_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+    #[expect(clippy::expect_used, reason = "compile-time constant regex")]
+    Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|.+)")
+        .expect("valid PEM regex")
+});
+static KNOWN_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+    #[expect(clippy::expect_used, reason = "compile-time constant regex")]
+    Regex::new(concat!(
+        r"(?:",
+        r"sk-ant-[A-Za-z0-9_-]{16,}",
+        r"|sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}",
+        r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b",
+        r"|\bgithub_pat_[A-Za-z0-9_]{20,}\b",
+        r"|\bglpat-[A-Za-z0-9_-]{20,}\b",
+        r"|\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
+        r"|\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}\b",
+        r"|\bAIza[0-9A-Za-z_-]{35}\b",
+        r"|\bhf_[A-Za-z0-9]{20,}\b",
+        r"|\bnpm_[A-Za-z0-9]{20,}\b",
+        r"|\bkith_dev_[0-9a-f]{32,}\b",
+        r"|\btvly-[A-Za-z0-9_-]{16,}\b",
+        r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+        r")",
+    ))
+    .expect("valid token regex")
+});
+static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    #[expect(clippy::expect_used, reason = "compile-time constant regex")]
+    Regex::new(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s\x22',;}{]{8,})")
+        .expect("valid auth header regex")
+});
+static BEARER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    #[expect(clippy::expect_used, reason = "compile-time constant regex")]
+    Regex::new(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})").expect("valid bearer regex")
+});
+static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    #[expect(clippy::expect_used, reason = "compile-time constant regex")]
+    Regex::new(concat!(
+        r"(?i)",
+        r"(?P<prefix>(?:['\x22]?[A-Za-z0-9_.-]*(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|password|passwd|secret|token)[A-Za-z0-9_.-]*['\x22]?)\s*[:=]\s*)",
+        r"(?P<quote>['\x22]?)",
+        r"(?P<value>[^\s\x22',;}{\r\n]{8,})",
+    ))
+    .expect("valid secret assignment regex")
+});
+
+fn is_placeholder_value(val: &str) -> bool {
+    let lower = val.to_ascii_lowercase();
+    val.starts_with('$')
+        || val.starts_with('<')
+        || val.starts_with('[')
+        || matches!(
+            lower.as_str(),
+            "redacted" | "changeme" | "placeholder" | "example" | "your_api_key" | "your-api-key" | "undefined"
+        )
+        || lower.starts_with("your_")
+        || lower.starts_with("your-")
+}
+
+/// Mask secrets with the same rules `kith-core::redact` applies to tool results (K-143).
+/// Job output and commands reach HTTP routes, snapshots, the spill file, and SSE events, none
+/// of which pass through the agent's tool-result redaction, so the registry redacts at the
+/// sink boundary. Chunk-boundary splits are handled by the reader (see `shell::monitor`),
+/// which carries incomplete UTF-8 across reads; a secret split across two reads can still
+/// evade per-chunk regexes, so callers must not treat this as a proof of absence.
+pub(crate) fn redact_job_secrets(input: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let stage1 = PEM_BLOCK.replace_all(input, REDACTED_PRIVATE_KEY);
+    let stage2 = AUTH_HEADER.replace_all(&stage1, format!("${{1}}{REDACTED}"));
+    let stage3 = BEARER_TOKEN.replace_all(&stage2, format!("${{1}}{REDACTED}"));
+    let stage4 = KNOWN_TOKENS.replace_all(&stage3, REDACTED);
+    let stage5 = SECRET_ASSIGNMENT.replace_all(&stage4, |caps: &regex::Captures<'_>| {
+        let val = &caps["value"];
+        if is_placeholder_value(val) {
+            caps[0].to_string()
+        } else {
+            format!("{}{}{}", &caps["prefix"], &caps["quote"], REDACTED)
+        }
+    });
+    stage5.into_owned()
+}
 
 /// Receives job lifecycle notices so the daemon can broadcast them on the session event stream.
 pub trait ShellJobNotifier: Send + Sync {
@@ -59,8 +155,9 @@ pub struct JobSink {
 
 struct ShellJobsInner {
     state: Mutex<JobsState>,
-    /// Serializes appends to the session output file.
+    /// Serializes appends to the session output file and tracks how much was written.
     file_lock: Mutex<()>,
+    spilled_bytes: Mutex<u64>,
     notifier: Mutex<Option<Arc<dyn ShellJobNotifier>>>,
     output_file: Mutex<Option<PathBuf>>,
 }
@@ -77,6 +174,7 @@ impl Default for ShellJobs {
             inner: Arc::new(ShellJobsInner {
                 state: Mutex::new(JobsState { seq: 0, jobs: Vec::new() }),
                 file_lock: Mutex::new(()),
+                spilled_bytes: Mutex::new(0),
                 notifier: Mutex::new(None),
                 output_file: Mutex::new(None),
             }),
@@ -138,6 +236,7 @@ impl ShellJobs {
             s.status != ShellJobStatus::Running
         };
         state.jobs.push(Arc::clone(slot));
+        prune_finished(&mut state.jobs);
         drop(state);
         self.emit_started(slot);
         if already_finished {
@@ -177,15 +276,18 @@ impl ShellJobs {
         };
         if stop_process::ask_exit(pid) {
             if !wait_on(slot, grace).await {
-                stop_process::force_kill(pid);
+                stop_process::force_kill(pid).await;
                 wait_on(slot, Duration::from_secs(2)).await;
             }
         } else {
-            stop_process::force_kill(pid);
+            stop_process::force_kill(pid).await;
             wait_on(slot, Duration::from_secs(2)).await;
         }
-        // Make sure no descendant the job left behind survives it.
-        stop_process::force_kill(pid);
+        // One last signal only while the job is still running: after it finished, its pid (and
+        // process group) may already belong to an unrelated process (PID reuse).
+        if !slot.is_finished() {
+            stop_process::force_kill(pid).await;
+        }
     }
 
     /// Read output appended since the previous read and advance the shared read cursor.
@@ -250,23 +352,27 @@ impl ShellJobs {
 
 impl JobSink {
     /// Append a chunk read from one pipe of `slot`; notifies when the job is registered.
+    /// The chunk is redacted first so the ring, the foreground capture, the spill file, and
+    /// SSE notifications all carry the same masked text.
     pub fn push(&self, slot: &Arc<JobSlot>, chunk: &str, stderr: bool) {
         if chunk.is_empty() {
             return;
         }
+        let chunk_owned = redact_job_secrets(chunk);
+        let chunk = chunk_owned.as_str();
         let mut text = chunk.to_owned();
         let (job_id, overflow, path) = {
             let mut s = lock(&slot.state);
             if stderr {
                 if let Some(captured) = &mut s.captured {
-                    captured.stderr.push_str(chunk);
+                    captured.push_stderr(chunk);
                 }
                 if !s.stderr_marker {
                     s.stderr_marker = true;
                     text.insert_str(0, "\n[stderr]\n");
                 }
             } else if let Some(captured) = &mut s.captured {
-                captured.stdout.push_str(chunk);
+                captured.push_stdout(chunk);
             }
             s.produced = s.produced.saturating_add(text.chars().count() as u64);
             s.ring.extend(text.chars());
@@ -282,7 +388,7 @@ impl JobSink {
         if !overflow.is_empty()
             && let Some(path) = path
         {
-            spill(&inner.file_lock, &path, &overflow);
+            spill(&inner.file_lock, &inner.spilled_bytes, &path, &overflow);
         }
         if let Some(id) = job_id
             && let Some(notifier) = lock(&inner.notifier).clone()
@@ -298,19 +404,68 @@ impl JobSink {
         }
         slot.finished.notify_waiters();
         if let Some(inner) = self.inner.upgrade() {
-            ShellJobs { inner }.emit_finished(slot);
+            let jobs = ShellJobs { inner };
+            jobs.emit_finished(slot);
+            prune_finished(&mut lock(&jobs.inner.state).jobs);
         }
     }
 }
 
-fn spill(file_lock: &Mutex<()>, path: &Path, text: &str) {
+fn spill(file_lock: &Mutex<()>, spilled_bytes: &Mutex<u64>, path: &Path, text: &str) {
     let _guard = lock(file_lock);
+    let mut total = lock(spilled_bytes);
+    if *total >= MAX_SPILL_BYTES {
+        return;
+    }
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = create_private_dir(parent);
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(text.as_bytes());
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
     }
+    if let Ok(mut file) = options.open(path) {
+        let remaining = MAX_SPILL_BYTES - *total;
+        let bytes = text.as_bytes();
+        let take = bytes.len().min(remaining as usize);
+        if take > 0 && file.write_all(&bytes[..take]).is_ok() {
+            *total = total.saturating_add(take as u64);
+        }
+    }
+}
+
+/// Create `path` (and parents) with owner-only permissions on Unix, mirroring
+/// `kith-store`'s private session directories. The spill file holds redacted output but can
+/// still contain local file contents, so it must not be world-readable.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Drop the oldest finished jobs beyond [`MAX_RETAINED_FINISHED_JOBS`]. Running jobs are
+/// never pruned; finished slots keep working for any live reader that already holds them.
+fn prune_finished(jobs: &mut Vec<Arc<JobSlot>>) {
+    let finished = jobs.iter().filter(|slot| slot.is_finished()).count();
+    let mut excess = finished.saturating_sub(MAX_RETAINED_FINISHED_JOBS);
+    if excess == 0 {
+        return;
+    }
+    jobs.retain(|slot| {
+        if excess > 0 && slot.is_finished() {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
 }
 
 impl Drop for ShellJobsInner {
@@ -320,7 +475,7 @@ impl Drop for ShellJobsInner {
             if !slot.is_finished()
                 && let Some(pid) = slot.pid()
             {
-                stop_process::force_kill(pid);
+                stop_process::force_kill_blocking(pid);
             }
         }
     }
@@ -363,11 +518,45 @@ pub(crate) async fn wait_on(slot: &Arc<JobSlot>, timeout: Duration) -> bool {
     }
 }
 
-/// Full pipe output held for a foreground call until it returns or is promoted.
+/// Pipe output held for a foreground call until it returns or is promoted. Bounded per
+/// stream: once a stream passes [`MAX_CAPTURE_CHARS`] the oldest text is dropped and the
+/// truncation is remembered so the final reply can say so honestly instead of ballooning.
 #[derive(Default)]
 struct Captured {
     stdout: String,
     stderr: String,
+    stdout_total: u64,
+    stderr_total: u64,
+}
+
+impl Captured {
+    fn push_stdout(&mut self, chunk: &str) {
+        self.stdout_total = self.stdout_total.saturating_add(chunk.chars().count() as u64);
+        push_bounded(&mut self.stdout, chunk);
+    }
+
+    fn push_stderr(&mut self, chunk: &str) {
+        self.stderr_total = self.stderr_total.saturating_add(chunk.chars().count() as u64);
+        push_bounded(&mut self.stderr, chunk);
+    }
+
+    fn stdout_truncated(&self) -> bool {
+        self.stdout.chars().count() as u64 != self.stdout_total
+    }
+
+    fn stderr_truncated(&self) -> bool {
+        self.stderr.chars().count() as u64 != self.stderr_total
+    }
+}
+
+fn push_bounded(out: &mut String, chunk: &str) {
+    out.push_str(chunk);
+    let count = out.chars().count();
+    if count > MAX_CAPTURE_CHARS {
+        let drop_chars = count - MAX_CAPTURE_CHARS;
+        let byte_idx = out.char_indices().nth(drop_chars).map(|(idx, _)| idx).unwrap_or(out.len());
+        out.replace_range(..byte_idx, "");
+    }
 }
 
 struct SlotState {
@@ -418,13 +607,14 @@ pub struct JobSlot {
 }
 
 impl JobSlot {
-    /// Create a slot. `capture_full` keeps complete stdout and stderr for a foreground call
-    /// until it returns or is promoted to the background.
+    /// Create a slot. `capture_full` keeps bounded stdout and stderr for a foreground call
+    /// until it returns or is promoted to the background. The command line is redacted here
+    /// because it is echoed in every view, snapshot, and `ShellJobStarted` event.
     pub(crate) fn new(command: String, capture_full: bool) -> Self {
         Self {
             state: Mutex::new(SlotState {
                 id: None,
-                command,
+                command: redact_job_secrets(&command),
                 status: ShellJobStatus::Running,
                 exit_code: None,
                 started_at: now_ms(),
@@ -490,11 +680,14 @@ impl JobSlot {
         s.pid
     }
 
-    /// Take the captured stdout and stderr of a foreground call.
-    pub(crate) fn take_captured(&self) -> (String, String) {
+    /// Take the captured stdout and stderr of a foreground call, with truncation flags so
+    /// the caller can report dropped text instead of pretending the capture was complete.
+    pub(crate) fn take_captured(&self) -> (String, String, bool, bool) {
         let mut s = lock(&self.state);
         let captured = s.captured.take().unwrap_or_default();
-        (captured.stdout, captured.stderr)
+        let out_truncated = captured.stdout_truncated();
+        let err_truncated = captured.stderr_truncated();
+        (captured.stdout, captured.stderr, out_truncated, err_truncated)
     }
 
     /// The foreground call's merged output so far, for the promotion reply: captured
@@ -542,9 +735,9 @@ impl JobSlot {
     }
 }
 
-/// Kill the process group or tree rooted at `pid` immediately.
+/// Kill the process group or tree rooted at `pid` immediately (blocking; for drop paths).
 pub(crate) fn force_stop_group(pid: u32) {
-    stop_process::force_kill(pid);
+    stop_process::force_kill_blocking(pid);
 }
 
 /// Process signalling used to stop a job together with the children it started.
@@ -559,7 +752,14 @@ mod stop_process {
     }
 
     #[cfg(unix)]
-    pub fn force_kill(pid: u32) {
+    pub async fn force_kill(pid: u32) {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+    }
+
+    #[cfg(unix)]
+    pub fn force_kill_blocking(pid: u32) {
         use nix::sys::signal::{Signal, killpg};
         use nix::unistd::Pid;
         let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
@@ -571,8 +771,21 @@ mod stop_process {
     }
 
     #[cfg(not(unix))]
-    pub fn force_kill(pid: u32) {
-        // `taskkill /T` ends the child processes the shell started as well.
+    pub async fn force_kill(pid: u32) {
+        // `taskkill /T` ends the child processes the shell started as well. Async so the
+        // runtime thread is not blocked waiting on process exit.
+        let mut command = tokio::process::Command::new("taskkill");
+        command
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok(mut child) = command.spawn() {
+            let _ = child.wait().await;
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn force_kill_blocking(pid: u32) {
         let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(std::process::Stdio::null())
@@ -600,6 +813,12 @@ mod tests {
         assert_eq!(view.output.chars().count(), MAX_JOB_OUTPUT_CHARS);
         assert!(view.output.ends_with("tail"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "aaaaaaaa");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "spill file must be owner-only");
+        }
     }
 
     #[test]
@@ -655,6 +874,53 @@ mod tests {
     }
 
     #[test]
+    fn push_redacts_secrets_before_ring_capture_and_spill() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.log");
+        let jobs = ShellJobs::new();
+        jobs.set_output_file(file.clone());
+        let slot = Arc::new(JobSlot::new("echo sk-12345678901234567890".into(), true));
+        assert!(slot.meta().command.contains("[REDACTED]"), "command not redacted: {}", slot.meta().command);
+        jobs.register(&slot, false);
+        let sink = jobs.sink();
+        sink.push(&slot, "leak sk-12345678901234567890 end", false);
+        let view = jobs.get("job-1").unwrap();
+        assert!(!view.output.contains("sk-12345678901234567890"), "ring leaked: {}", view.output);
+        assert!(view.output.contains(REDACTED));
+        let (stdout, _, _, _) = slot.take_captured();
+        assert!(!stdout.contains("sk-12345678901234567890"), "capture leaked: {stdout}");
+    }
+
+    #[test]
+    fn foreground_capture_is_bounded_and_reports_truncation() {
+        let jobs = ShellJobs::new();
+        let slot = Arc::new(JobSlot::new("cmd".into(), true));
+        let sink = jobs.sink();
+        sink.push(&slot, &"a".repeat(MAX_CAPTURE_CHARS + 100), false);
+        let (stdout, _, out_truncated, _) = slot.take_captured();
+        assert!(out_truncated, "capture should report truncation");
+        assert_eq!(stdout.chars().count(), MAX_CAPTURE_CHARS);
+    }
+
+    #[test]
+    fn register_prunes_oldest_finished_jobs_but_keeps_running_ones() {
+        let jobs = ShellJobs::new();
+        let sink = jobs.sink();
+        let running = Arc::new(JobSlot::new("running".into(), false));
+        jobs.register(&running, true);
+        for _ in 0..(MAX_RETAINED_FINISHED_JOBS + 5) {
+            let slot = Arc::new(JobSlot::new("done".into(), false));
+            jobs.register(&slot, true);
+            sink.finish(&slot, Some(0));
+        }
+        let views = jobs.list();
+        let finished = views.iter().filter(|v| v.job.status != ShellJobStatus::Running).count();
+        assert_eq!(finished, MAX_RETAINED_FINISHED_JOBS, "views: {}", views.len());
+        assert!(views.iter().any(|v| v.job.command == "running"));
+        assert!(jobs.slot_of("job-1").is_some(), "running job must survive pruning");
+    }
+
+    #[test]
     fn foreground_capture_keeps_streams_apart_until_promoted() {
         let jobs = ShellJobs::new();
         let slot = Arc::new(JobSlot::new("cmd".into(), true));
@@ -663,7 +929,7 @@ mod tests {
         sink.push(&slot, "err", true);
         assert_eq!(slot.seen_output(), "out\n[stderr]\nerr");
         slot.promote();
-        let (stdout, stderr) = slot.take_captured();
+        let (stdout, stderr, _, _) = slot.take_captured();
         assert!(stdout.is_empty() && stderr.is_empty());
         let read = jobs.read_new(&slot);
         assert!(read.content.contains("out") && read.content.contains("err"));

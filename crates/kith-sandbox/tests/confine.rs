@@ -213,6 +213,45 @@ if echo bad > .git/hooks/pre-commit; then exit 1; fi
     assert!(root.join(".git/refs/heads/feature").is_file());
 }
 
+/// B3 regression probe on bubblewrap: a workspace inside KITH_HOME stays writable while the
+/// rest of the home tree stays hidden. Skipped when bubblewrap cannot run here.
+#[cfg(target_os = "linux")]
+#[test]
+fn bubblewrap_workspace_inside_kith_home_stays_writable_but_home_stays_hidden() {
+    let probe = helper().arg("--probe").output().unwrap();
+    let text = String::from_utf8_lossy(&probe.stdout);
+    if !text.contains("bubblewrap") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join("workspace");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(home.join("projects")).unwrap();
+    fs::write(home.join("token"), "private").unwrap();
+    fs::write(home.join("projects/note"), "private").unwrap();
+    let mut runtime = kith_sandbox::SandboxRuntime::off();
+    runtime.enabled = true;
+    runtime.kith_home = Some(home.clone());
+    runtime.helper = Some(env!("CARGO_BIN_EXE_kith-sandbox-helper").into());
+    // Note: no `! touch ../config.toml` here — bubblewrap masks the home tree with a tmpfs,
+    // which is writable *inside* the sandbox but never lands on the real home directory.
+    // The assertion below (`home/config.toml` must not exist) is what proves confinement;
+    // Seatbelt denies writes by path instead, so the macOS test keeps the stronger check.
+    let script = "echo ok > file && cat file && ! cat ../token && ! cat ../projects/note";
+    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]).unwrap();
+    assert_eq!(plan.program, runtime.helper.unwrap());
+    let output = Command::new(plan.program).args(plan.args).current_dir(&root).output().unwrap();
+    assert!(
+        output.status.success(),
+        "workspace probe failed\nstdout:{}\nstderr:{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(root.join("file")).unwrap().trim(), "ok");
+    assert!(!home.join("config.toml").exists());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn workspace_exposes_only_the_active_directory_inside_kith_home() {

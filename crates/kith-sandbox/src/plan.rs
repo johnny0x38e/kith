@@ -41,7 +41,12 @@ pub fn plan_shell(
     match sandboxed(runtime, project_root, cwd, program, args) {
         Ok(plan) => Ok(plan),
         Err(reason) if cfg!(windows) => Err(status_line(&StatusKind::Unavailable { reason })),
-        Err(reason) => Ok(direct(program, args, &status_line(&StatusKind::Unavailable { reason }))),
+        Err(reason) => {
+            // Unix falls back to an unsandboxed run (pre-existing rule, K-224 owns it); make it
+            // visible instead of silently dropping confinement.
+            tracing::warn!(reason = %reason, "shell sandbox unavailable; running without OS sandbox");
+            Ok(direct(program, args, &status_line(&StatusKind::Unavailable { reason })))
+        }
     }
 }
 
@@ -52,6 +57,11 @@ pub struct PluginSandbox {
     pub project_roots: Vec<PathBuf>,
     /// The plugin's own directory: working directory, executable, and writable data.
     pub plugin_dir: Option<PathBuf>,
+    /// Working directory when `plugin_dir` itself must not be writable. A global MCP server's
+    /// config sits directly in `KITH_HOME`, so its process runs with `KITH_HOME` as cwd but
+    /// writes nowhere there — otherwise it could rewrite every plugin, session, and memory
+    /// file on disk (K-180 follow-up).
+    pub cwd_override: Option<PathBuf>,
     /// The internal MCP HTTP adapter talks to a remote server, so it keeps the network even when
     /// the sandbox restricts it.
     pub allow_network: bool,
@@ -59,7 +69,13 @@ pub struct PluginSandbox {
 
 impl PluginSandbox {
     pub fn new(project_roots: Vec<PathBuf>, plugin_dir: Option<PathBuf>) -> Self {
-        Self { project_roots, plugin_dir, allow_network: false }
+        Self { project_roots, plugin_dir, cwd_override: None, allow_network: false }
+    }
+
+    /// Run the process in `cwd` without making it (or its parent) writable.
+    pub fn with_cwd(mut self, cwd: PathBuf) -> Self {
+        self.cwd_override = Some(cwd);
+        self
     }
 
     pub fn allowing_network(mut self) -> Self {
@@ -86,7 +102,10 @@ pub fn plan_plugin(
     match sandboxed_plugin(runtime, plugin, program, args) {
         Ok(plan) => Ok(plan),
         Err(reason) if cfg!(windows) => Err(status_line(&StatusKind::PluginUnavailable { reason })),
-        Err(reason) => Ok(direct(program, args, &status_line(&StatusKind::PluginUnavailable { reason }))),
+        Err(reason) => {
+            tracing::warn!(reason = %reason, "plugin sandbox unavailable; plugin running without OS sandbox");
+            Ok(direct(program, args, &status_line(&StatusKind::PluginUnavailable { reason })))
+        }
     }
 }
 
@@ -124,7 +143,8 @@ fn plugin_status_line(backend: BackendChoice, runtime: &SandboxRuntime, plugin: 
     } else {
         NetworkReport::Restricted
     };
-    status_line(&StatusKind::PluginActive { backend, network })
+    let read_limited = matches!(backend, BackendChoice::Bubblewrap | BackendChoice::Seatbelt);
+    status_line(&StatusKind::PluginActive { backend, network, read_limited })
 }
 
 /// Build the policy for a plugin or MCP child process.
@@ -140,7 +160,13 @@ fn build_plugin_policy(runtime: &SandboxRuntime, backend: BackendChoice, plugin:
     let writable = plugin_writable_roots(&roots, plugin_dir.as_deref());
     let masks = plugin_masks(runtime.kith_home.as_deref());
     let allow_subpaths = allowed_inside_masks(&masks, &writable);
-    let cwd = plugin_dir.clone().or_else(|| runtime.kith_home.clone()).unwrap_or_else(|| PathBuf::from("."));
+    let cwd = plugin
+        .cwd_override
+        .as_deref()
+        .map(kith_paths::strip_verbatim_prefix)
+        .or(plugin_dir.clone())
+        .or_else(|| runtime.kith_home.clone())
+        .unwrap_or_else(|| PathBuf::from("."));
     let project_root = roots.first().cloned().unwrap_or_else(|| cwd.clone());
     // `.git/hooks` and `.git/config` stay read-only under every project root (K-210).
     let read_only: Vec<PathBuf> = roots.iter().flat_map(|root| read_only_subpaths(root)).collect();
@@ -159,20 +185,19 @@ fn build_plugin_policy(runtime: &SandboxRuntime, backend: BackendChoice, plugin:
 
 /// Secret files a plugin process must not read. `KITH_HOME` itself is not masked outright:
 /// MCP server commands may live in it, and plugin directories inside it are writable. Only the
-/// credential and configuration files are hidden.
+/// credential and configuration files are hidden. These masks only take effect on backends
+/// that can deny reads (bubblewrap, Seatbelt); Landlock and the Windows restricted token
+/// ignore them, which the status line reports as `read-all write-limited`.
 fn plugin_masks(kith_home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = kith_home {
-        for sub in [
-            "credentials",
-            "credentials/token",
-            "credentials/api-keys.toml",
-            "data/database",
-            "providers.toml",
-            "config.toml",
-        ] {
+        for sub in ["credentials", "providers.toml", "config.toml", "state/remote.json"] {
             paths.push(home.join(sub));
         }
+        // The database lives under the data home, which KITH_DATA_HOME can move elsewhere:
+        // derive it from kith_paths instead of assuming `<home>/data/database` (K-180).
+        paths.push(kith_paths::data(home).join(kith_paths::DATABASE));
+        paths.push(kith_paths::data(home).join("database"));
     }
     if let Some(home) = user_home() {
         for rel in [".ssh", ".aws", ".azure", ".kube", ".config/gh", ".config/gcloud"] {
@@ -192,6 +217,10 @@ fn build_policy(runtime: &SandboxRuntime, backend: BackendChoice, project_root: 
     {
         masks.push(home);
     }
+    // Writable roots inside a masked tree (the workspace inside KITH_HOME) are bound back after
+    // the mask by bubblewrap and re-allowed after the Seatbelt deny, so the session can use its
+    // own directory without opening the rest of the home tree (B3 regression fix, K-180).
+    let allow_subpaths = allowed_inside_masks(&masks, &writable);
     HelperPolicy {
         backend,
         stage: HelperStage::Outer,
@@ -200,7 +229,7 @@ fn build_policy(runtime: &SandboxRuntime, backend: BackendChoice, project_root: 
         writable_roots: writable,
         read_only_subpaths: read_only_subpaths(&project_root),
         mask_paths: masks,
-        allow_subpaths: Vec::new(),
+        allow_subpaths,
         network_restricted: runtime.network == SandboxNetwork::Restricted,
     }
 }
@@ -418,7 +447,7 @@ mod tests {
         // KITH_HOME itself is never hidden (the plugin lives in it), but its credentials are.
         assert!(!policy.mask_paths.contains(&home.canonicalize().unwrap()));
         assert!(policy.mask_paths.iter().any(|path| path.ends_with("credentials")));
-        assert!(policy.mask_paths.iter().any(|path| path.ends_with("api-keys.toml")));
+        assert!(policy.mask_paths.iter().any(|path| path.ends_with("database")));
         assert_eq!(policy.cwd, plugin_dir.canonicalize().unwrap());
     }
 
@@ -471,17 +500,87 @@ mod tests {
     }
 
     #[test]
+    fn build_policy_reallows_the_workspace_inside_kith_home() {
+        // B3 regression: when the session workspace lives inside KITH_HOME, the home mask must
+        // not hide it — bubblewrap re-binds it and Seatbelt re-allows it via `allow_subpaths`.
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("kith");
+        let workspace = home.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        let runtime = SandboxRuntime {
+            enabled: true,
+            network: SandboxNetwork::Restricted,
+            helper: None,
+            kith_home: Some(home.clone()),
+        };
+        let policy = build_policy(&runtime, BackendChoice::Bubblewrap, &workspace, &workspace);
+        let workspace = workspace.canonicalize().unwrap();
+        assert!(policy.mask_paths.iter().any(|path| path == &home.canonicalize().unwrap()), "home must stay masked");
+        assert!(
+            policy.allow_subpaths.contains(&workspace),
+            "workspace must be re-bound after the mask; allow={:?} masks={:?}",
+            policy.allow_subpaths,
+            policy.mask_paths
+        );
+        assert!(policy.writable_roots.contains(&workspace));
+    }
+
+    #[test]
+    fn global_mcp_policy_keeps_kith_home_unwritable() {
+        // B2: a global MCP server's config directory is KITH_HOME itself. The process runs
+        // there as cwd but must not gain write access to the whole data home.
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("kith");
+        let project = tmp.path().join("proj");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let runtime = SandboxRuntime {
+            enabled: true,
+            network: SandboxNetwork::Restricted,
+            helper: None,
+            kith_home: Some(home.clone()),
+        };
+        let plugin = PluginSandbox::new(vec![project.clone()], None).with_cwd(home.clone());
+        let policy = build_plugin_policy(&runtime, BackendChoice::Landlock, &plugin);
+        let home = home.canonicalize().unwrap();
+        assert_eq!(policy.cwd, home, "global MCP still runs in its config directory");
+        assert!(!policy.writable_roots.contains(&home), "KITH_HOME must not be writable: {:?}", policy.writable_roots);
+        assert!(policy.writable_roots.contains(&project.canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn plugin_masks_cover_the_real_database_and_remote_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("kith");
+        std::fs::create_dir_all(&home).unwrap();
+        let masks = plugin_masks(Some(&home));
+        let db_dir = kith_paths::data(&home).join("database");
+        assert!(masks.iter().any(|path| path.ends_with("database")), "database dir must be masked: {masks:?}");
+        assert!(masks.iter().any(|path| path.ends_with("state/remote.json")), "remote state must be masked: {masks:?}");
+        let _ = db_dir;
+    }
+
+    #[test]
     fn plugin_status_lines_name_the_backend_and_network_state() {
         let line = status_line(&StatusKind::PluginActive {
             backend: BackendChoice::Seatbelt,
             network: NetworkReport::Enabled,
+            read_limited: true,
         });
         assert_eq!(line, "[sandbox] on (macos seatbelt, network enabled)");
         let line = status_line(&StatusKind::PluginActive {
             backend: BackendChoice::RestrictedToken,
             network: NetworkReport::NotEnforced,
+            read_limited: false,
         });
-        assert_eq!(line, "[sandbox] on (windows restricted token, network not enforced)");
+        assert_eq!(line, "[sandbox] on (windows restricted token, read-all write-limited, network not enforced)");
+        let line = status_line(&StatusKind::PluginActive {
+            backend: BackendChoice::Landlock,
+            network: NetworkReport::Restricted,
+            read_limited: false,
+        });
+        assert!(line.contains("read-all write-limited"), "{line}");
         assert!(status_line(&StatusKind::PluginUnavailable { reason: "no landlock".into() }).contains("plugin"));
     }
 }
