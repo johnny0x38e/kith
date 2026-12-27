@@ -993,6 +993,78 @@ impl HttpSseTransport {
         Ok(body.checkpoints)
     }
 
+    pub async fn list_shell_jobs(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::event::ShellJobView>, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/jobs"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let body: kith_protocol::event::ShellJobList =
+            resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.jobs)
+    }
+
+    pub async fn stop_shell_job(
+        &self,
+        session: &SessionId,
+        job: &str,
+    ) -> Result<kith_protocol::event::ShellJob, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/jobs/{job}/stop"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn list_subagents(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::event::SubagentTask>, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/subagents"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let body: kith_protocol::event::SubagentTaskList =
+            resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.tasks)
+    }
+
+    pub async fn stop_subagent(
+        &self,
+        session: &SessionId,
+        child: &SessionId,
+    ) -> Result<kith_protocol::event::SubagentStopResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/subagents/{child}/stop"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn subagent_detail(
+        &self,
+        session: &SessionId,
+        child: &SessionId,
+    ) -> Result<kith_protocol::event::SubagentDetail, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/subagents/{child}"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn restore_checkpoint(
         &self,
         session: &SessionId,

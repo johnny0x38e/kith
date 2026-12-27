@@ -586,6 +586,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(Box::new(snapshot)))).unwrap();

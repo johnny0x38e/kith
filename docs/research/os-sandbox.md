@@ -3,6 +3,7 @@
 > 状态：实现说明，已实现。结论去向：行为、开关和状态行见 [`architecture.md`](../architecture.md) §7.6；本文放平台机制和取舍。
 >
 > 2026-12-26 补充：插件和 MCP 子进程（K-180）也走同一套 helper 与策略，见 architecture §7.6。
+> 2026-12-27 补充：后台 shell（K-179）同样经 `plan_shell` 启动，不单独放宽策略。
 
 日期：2026-12-12（Asia/Singapore）。实现以 Codex `codex-rs` 提交 `640a5d9` 为蓝本（Apache-2.0）。借用的文件见仓库根目录 `NOTICE`。
 
@@ -29,4 +30,4 @@
 ## 还没做
 
 - Windows 的网络强制：不提升权限时做不到，状态保持 `network not enforced`（K-181 已把可做的部分做完）。
-- 后台 shell（K-179）尚未实现；实现时必须走同一套策略。
+- 后台 shell（K-179）已实现，走同一套 `plan_shell` 策略（前台、后台与前台超时/取消转入后台的进程相同），`shell_job` 的 `stop` 是 R2，详见 [architecture §7.6](../architecture.md#76-os-沙箱k-097k-099)。

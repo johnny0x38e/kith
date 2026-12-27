@@ -9,7 +9,7 @@ use kith_protocol::config::Config;
 use kith_protocol::event::{TodoItem, Usage};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role, ToolResultStatus};
-use kith_tools::{ReadTracker, TodoStore};
+use kith_tools::{ReadTracker, ShellJobs, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -53,6 +53,11 @@ pub struct SessionState {
     pub read_tracker: ReadTracker,
     /// In-session task checklist updated by `todo` (K-065).
     pub todo_list: TodoStore,
+    /// Background shell jobs of this session (K-179). Shared across turns; dropped (stopping
+    /// still-running jobs) when the last handle goes away.
+    pub shell_jobs: ShellJobs,
+    /// Output file that receives shell job output evicted from the in-memory window.
+    pub shell_output_file: Option<PathBuf>,
     pub messages: Vec<Message>,
     /// Tip entry id of the active branch in [`SessionStore`], if persisted.
     pub leaf: Option<EntryId>,
@@ -101,6 +106,8 @@ impl SessionState {
             memory_block: String::new(),
             read_tracker: ReadTracker::new(),
             todo_list: TodoStore::new(),
+            shell_jobs: ShellJobs::new(),
+            shell_output_file: None,
             messages: Vec::new(),
             leaf: None,
             permissions,

@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Run long shell commands as background jobs: `shell` accepts `background: true` and returns a `job-N` handle right away; a foreground command that hits its timeout or whose turn is stopped moves to the background instead of being killed. A new `shell_job` tool reads new output since the last read, reports status and exit code, and stops a job (graceful exit, then a forced kill of its process group). Each session keeps the last 30,000 characters of a job in memory and appends the rest to `shell.log`; jobs end when the process exits, is stopped, or kithd exits. Background jobs use the same OS sandbox and risk assessment as foreground `shell`.
+- Add the task tray, task panel, and task tabs: the tray above the composer lists running background shells and subagents with elapsed time, stop, and open buttons; clicking a row opens a collapsible detail block between the conversation and the composer. The right-hand Tasks panel groups background shells, subagents, and to-dos (running first), shows status and elapsed time, and has stop buttons for running shells and subagents. Clicking an item opens a tab with the command, live output, and exit code for a shell, or the child's messages and summary for a subagent. New endpoints: `GET /v1/sessions/{id}/jobs`, `POST /v1/sessions/{id}/jobs/{job_id}/stop`, `GET /v1/sessions/{id}/subagents`, `GET /v1/sessions/{id}/subagents/{child}`, and `POST /v1/sessions/{id}/subagents/{child}/stop`. Stopping a subagent ends only its child session and keeps what it produced.
 - Combine search and filters in the Changes and Files panels. Restore the permission selector next to the attachment button and increase spacing between user messages and replies.
 - Unify outside-click blur across workspace, side panels, inline editors, settings, dialogs, and readonly code previews so pressing outside any text control blurs it and dismisses the virtual keyboard without clearing input or breaking enclosing keyboard scopes.
 - Add transparent margins to the Linux launcher and X11 window icons and to all Windows application icon sizes.
@@ -158,6 +160,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 长任务改为后台 shell：`shell` 支持 `background: true` 并立即返回 `job-N` 句柄；前台命令超时或所在回合被停止时转入后台而不是被杀掉。新增 `shell_job` 工具，可读取上次之后的新增输出、查看状态和退出码，或停止任务（先请进程退出，2 秒内没退出再强制结束整个进程组）。每个会话在内存中保留最近 30,000 字符输出，超出部分追加到 `shell.log`；任务只保留到进程结束、被停止或 `kithd` 退出。后台 shell 与前台使用同一套 OS 沙箱和风险判定。
+- 新增任务托盘、任务面板和任务标签页：输入框上方托盘的「任务」标签列出运行中的后台 shell 和子任务，带已运行时间、停止和打开按钮，点击一行在对话与输入框之间展开可收起的详情块。右侧「任务」面板按后台 shell、子任务、待办分组（运行中在前），显示状态和已运行时间，运行中的后台 shell 和子任务行上有停止按钮。点进一项打开标签页：后台 shell 显示命令、实时输出和退出码，子任务显示子会话消息与摘要。新增接口：`GET /v1/sessions/{id}/jobs`、`POST /v1/sessions/{id}/jobs/{job_id}/stop`、`GET /v1/sessions/{id}/subagents`、`GET /v1/sessions/{id}/subagents/{child}`、`POST /v1/sessions/{id}/subagents/{child}/stop`。停止子任务只结束该子会话并保留已产生的内容。
 - 将「变更」和「文件」的筛选按钮移到搜索框右侧，恢复输入框下方的权限模式菜单，加大用户消息和模型回复之间的间距。
 - 统一工作区、侧栏与面板、行内编辑器、设置页、弹窗和只读代码预览的失焦行为：点击输入框外部时失焦并收起软键盘，保留已输入内容和外层键盘导航。
 - 为 Linux 启动器、X11 窗口和 Windows 各尺寸应用图标增加透明留白，让图标与相邻应用的视觉大小更接近。

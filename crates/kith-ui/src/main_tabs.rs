@@ -248,11 +248,29 @@ impl AppView {
     pub(super) fn open_content(&mut self, kind: TabKind, cx: &mut Context<Self>) {
         self.mobile.dismiss_overlay();
         if let Some(tabs) = self.current_tabs_mut() {
-            tabs.open(kind);
+            tabs.open(kind.clone());
         }
+        self.request_tab_data(&kind);
         self.reveal_tab();
         self.refresh_preview();
         cx.notify();
+    }
+
+    /// Start loading whatever an active tab needs from the service (K-213).
+    pub(super) fn request_tab_data(&mut self, kind: &TabKind) {
+        let Some(session) = self.current.clone() else { return };
+        match kind {
+            TabKind::Subagent(child) => {
+                if !self.transcript.subagent_details.contains_key(child) {
+                    let child = child.clone();
+                    let _ = self.cmd_tx.unbounded_send(super::live::UiCmd::SubagentDetail { session, child });
+                }
+            }
+            TabKind::ShellJob(_) => {
+                let _ = self.cmd_tx.unbounded_send(super::live::UiCmd::ListShellJobs(session));
+            }
+            _ => {}
+        }
     }
 
     /// Open every diff in an inline file batch as its own tab, then focus the first.
@@ -349,6 +367,9 @@ impl AppView {
             tabs.select(index);
         }
         self.reveal_tab();
+        if let Some(kind) = self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
+            self.request_tab_data(&kind);
+        }
         match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
             Some(TabKind::GitDiff { rel_path, staged })
                 if !self.git_diffs.contains_key(&(rel_path.clone(), staged)) =>
@@ -438,6 +459,206 @@ impl AppView {
                 }
             }
         }
+    }
+
+    /// Detail tab for a background shell job (K-179 / K-213): command, status, live output and
+    /// exit code, with the same stop button as the tray and panel.
+    fn render_shell_job_tab(&mut self, id: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let kit = theme.kit();
+        let Some(item) = self.transcript.shell_jobs.iter().find(|item| item.job.id == id).cloned() else {
+            return empty_state(IconName::SquareTerminal, t("task-missing")).into_any_element();
+        };
+        let status = item.status();
+        let status_color = task_status_color(status, theme);
+        let running = status.is_running();
+        let job_id = item.job.id.clone();
+        let header = h_flex()
+            .id("shell-job-header")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .pb(px(tokens::SPACE_2))
+            .border_b_1()
+            .border_color(kit.border_muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ui_medium()
+                    .text_color(theme.foreground)
+                    .child(item.job.command.clone()),
+            )
+            .child(div().flex_none().text_ui_small().text_color(status_color).child(t(status.key())))
+            .when_some(item.job.exit_code, |row, code| {
+                row.child(div().flex_none().text_ui_small().text_color(kit.text_muted).child(format!("exit {code}")))
+            })
+            .when(running, |row| {
+                row.child(
+                    Button::new("shell-job-stop")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Square)
+                        .caption_tooltip(t("task-stop"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_shell_job(job_id.clone(), cx))),
+                )
+            });
+        let output = if item.output.trim().is_empty() {
+            div().text_ui_small().text_color(kit.text_muted).child(t("task-no-output")).into_any_element()
+        } else {
+            div()
+                .text_code(theme)
+                .text_color(kit.text_muted)
+                .whitespace_normal()
+                .child(super::error_ui::selectable("shell-job-output", item.output.clone()))
+                .into_any_element()
+        };
+        v_flex()
+            .id("shell-job-tab")
+            .size_full()
+            .min_h_0()
+            .w_full()
+            .p(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_3))
+            .child(header)
+            .child(
+                div()
+                    .id("shell-job-output-scroll")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .text_code(theme)
+                    .child(output),
+            )
+            .into_any_element()
+    }
+
+    /// Detail tab for one subagent child session (K-213): its messages (replies and tool calls)
+    /// and final result, with a stop button while it runs.
+    fn render_subagent_tab(
+        &mut self,
+        id: &kith_protocol::ids::SessionId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kit = theme.kit();
+        let Some(run) = self.transcript.subagents.iter().find(|run| &run.child == id).cloned() else {
+            return empty_state(IconName::User, t("task-missing")).into_any_element();
+        };
+        let status = run.status;
+        let child_id = run.child.clone();
+        let header = h_flex()
+            .id("subagent-header")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .pb(px(tokens::SPACE_2))
+            .border_b_1()
+            .border_color(kit.border_muted)
+            .child(div().flex_none().text_ui_small().text_color(kit.text_muted).child(run.name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ui_medium()
+                    .text_color(theme.foreground)
+                    .child(run.task.clone()),
+            )
+            .child(
+                div().flex_none().text_ui_small().text_color(task_status_color(status, theme)).child(t(status.key())),
+            )
+            .when(status.is_running(), |row| {
+                row.child(
+                    Button::new("subagent-stop")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Square)
+                        .caption_tooltip(t("task-stop"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_subagent(child_id.clone(), cx))),
+                )
+            });
+        let detail = self.transcript.subagent_details.get(id).cloned();
+        let mut body = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_2));
+        match &detail {
+            Some(detail) => {
+                for message in &detail.messages {
+                    for block in &message.content {
+                        match block {
+                            kith_protocol::message::ContentBlock::Text { text } if !text.trim().is_empty() => {
+                                body = body.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_body()
+                                        .child(super::error_ui::selectable("subagent-text", text.clone())),
+                                );
+                            }
+                            kith_protocol::message::ContentBlock::ToolUse { name, input, .. } => {
+                                body = body.child(
+                                    div().w_full().min_w_0().text_ui_small().text_color(kit.text_muted).child(format!(
+                                        "{name} {}",
+                                        {
+                                            let text = input.to_string();
+                                            text.chars().take(80).collect::<String>()
+                                        }
+                                    )),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some(summary) = &detail.summary {
+                    body = body.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .border_t_1()
+                            .border_color(kit.border_muted)
+                            .pt(px(tokens::SPACE_2))
+                            .text_body()
+                            .child(super::error_ui::selectable("subagent-summary", summary.clone())),
+                    );
+                }
+            }
+            None => {
+                if let Some(summary) = &run.summary {
+                    body = body.child(div().w_full().min_w_0().text_body().child(summary.clone()));
+                }
+                if status.is_running() {
+                    body =
+                        body.child(div().text_ui_small().text_color(kit.text_muted).child(t("task-subagent-waiting")));
+                }
+            }
+        }
+        v_flex()
+            .id("subagent-tab")
+            .size_full()
+            .min_h_0()
+            .w_full()
+            .p(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_3))
+            .child(header)
+            .child(
+                div()
+                    .id("subagent-scroll")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
     }
 
     /// Body of the active non-conversation tab.
@@ -672,7 +893,7 @@ impl AppView {
                     .child(body)
                     .into_any_element()
             }
-            TabKind::Task(_) | TabKind::Todo(_) => {
+            TabKind::Todo(_) => {
                 let Some((label, state, output)) = self.task_detail(kind) else {
                     return unavailable(cx);
                 };
@@ -692,6 +913,8 @@ impl AppView {
                     )
                     .into_any_element()
             }
+            TabKind::ShellJob(id) => self.render_shell_job_tab(id, &theme, cx),
+            TabKind::Subagent(id) => self.render_subagent_tab(id, &theme, cx),
             TabKind::Diff { tool, path } => {
                 let Some(diff) = self.tool_diff(tool, cx) else {
                     return unavailable(cx);
@@ -1023,6 +1246,15 @@ impl AppView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+fn task_status_color(status: super::tasks::TaskStatus, theme: &Theme) -> Hsla {
+    match status {
+        super::tasks::TaskStatus::Running => theme.primary,
+        super::tasks::TaskStatus::Completed => theme.success_foreground,
+        super::tasks::TaskStatus::Failed => theme.danger,
+        super::tasks::TaskStatus::Stopped => theme.kit().text_muted,
     }
 }
 

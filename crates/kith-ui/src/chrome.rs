@@ -153,7 +153,9 @@ pub(super) fn preview_tab_menu(
 fn content_icon(kind: &TabKind) -> IconName {
     match kind {
         TabKind::Terminal => IconName::SquareTerminal,
-        TabKind::Task(_) | TabKind::Todo(_) => IconName::CircleCheck,
+        TabKind::Todo(_) => IconName::CircleCheck,
+        TabKind::ShellJob(_) => IconName::SquareTerminal,
+        TabKind::Subagent(_) => IconName::Bot,
         TabKind::Diff { .. } | TabKind::GitDiff { .. } | TabKind::TurnDiff { .. } => IconName::FileDiff,
         TabKind::Artifact { .. } => IconName::Inbox,
         TabKind::File { rel_path } => match rel_path.rsplit('.').next() {
@@ -402,10 +404,29 @@ impl AppView {
             for (index, kind) in tabs.tabs.iter().enumerate() {
                 let label = match kind {
                     TabKind::Terminal => t("drawer-tab-terminal").to_string(),
-                    TabKind::Task(_) | TabKind::Todo(_) => self
+                    TabKind::Todo(_) => self
                         .task_detail(kind)
                         .and_then(|(text, _, _)| text.lines().next())
                         .map(|line| line.chars().take(48).collect())
+                        .unwrap_or_else(|| kind.title()),
+                    TabKind::ShellJob(id) => self
+                        .transcript
+                        .shell_jobs
+                        .iter()
+                        .find(|item| &item.job.id == id)
+                        .map(|item| {
+                            item.job.command.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect()
+                        })
+                        .unwrap_or_else(|| kind.title()),
+                    TabKind::Subagent(id) => self
+                        .transcript
+                        .subagents
+                        .iter()
+                        .find(|run| &run.child == id)
+                        .map(|run| {
+                            let text = if run.task.trim().is_empty() { &run.name } else { &run.task };
+                            text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect()
+                        })
                         .unwrap_or_else(|| kind.title()),
                     _ => kind.title(),
                 };

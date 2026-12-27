@@ -3074,6 +3074,7 @@ mod tests {
             resolved_prompts: Vec::new(),
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
 
         cx.update(|window, cx| {

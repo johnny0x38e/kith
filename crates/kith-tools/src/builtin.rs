@@ -6,6 +6,7 @@ mod glob;
 mod grep;
 mod read;
 mod shell;
+mod shell_job;
 mod todo;
 mod web_fetch;
 mod web_search;
@@ -23,6 +24,7 @@ pub use shell::{
     CommandAnalysis, PowerShellVersion, ShellDialect, ShellTool, SubCommand, WriteRedirect, analyze_command,
     analyze_powershell_command, analyze_shell_command, analyze_shell_command_for,
 };
+pub use shell_job::ShellJobTool;
 pub use todo::TodoTool;
 pub use web_fetch::{WebFetchPolicy, WebFetchTool};
 pub use web_search::{SearchBackend, SearchResult, TavilyBackend, WebSearchTool};
@@ -36,6 +38,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(GlobTool),
         Arc::new(GrepTool),
         Arc::new(ShellTool),
+        Arc::new(ShellJobTool),
         Arc::new(WebFetchTool::default()),
         Arc::new(TodoTool),
         Arc::new(AskUserTool),

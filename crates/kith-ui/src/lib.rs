@@ -89,6 +89,7 @@ mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
 mod tabs;
+mod tasks;
 mod time_fmt;
 #[cfg(feature = "gpui")]
 pub use time_fmt::capture_local_offset;

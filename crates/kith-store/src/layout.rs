@@ -94,6 +94,20 @@ impl DataLayout {
         Ok(self.project_dir(project_id)?.join("sessions").join(safe_segment(session_id.as_str())?))
     }
 
+    /// Output file for a session's background shell jobs (K-179): overflow past the in-memory
+    /// window is appended here.
+    pub fn session_shell_log(
+        &self,
+        project_id: Option<&ProjectId>,
+        session_id: &SessionId,
+    ) -> Result<PathBuf, LayoutError> {
+        let dir = match project_id {
+            Some(project_id) => self.project_session_dir(project_id, session_id)?,
+            None => self.home.join("sessions").join(safe_segment(session_id.as_str())?),
+        };
+        Ok(dir.join("shell.log"))
+    }
+
     pub fn ensure_global_memory_dir(&self) -> Result<(), LayoutError> {
         create_private_dir(&self.global_memory_dir())?;
         Ok(())

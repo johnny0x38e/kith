@@ -164,6 +164,9 @@ pub struct SessionSnapshot {
     pub classifier_decisions: std::collections::BTreeMap<kith_protocol::ids::ToolCallId, bool>,
     #[serde(default)]
     pub process_timings: kith_protocol::event::timing::ProcessTimings,
+    /// Background shell jobs of this session, with their recent output (K-179).
+    #[serde(default)]
+    pub shell_jobs: Vec<kith_protocol::event::ShellJobView>,
 }
 
 impl SessionSnapshot {
@@ -432,6 +435,25 @@ impl EventSink for EventHub {
         let candidates = self.artifact_ctx.as_ref().map(|ctx| ctx.observe_event(&event)).unwrap_or_default();
         self.broadcast_only(event);
         self.spawn_persist_artifacts(candidates);
+    }
+}
+
+/// Routes background shell job lifecycle notices to a session's event hub (K-179).
+struct HubJobNotifier {
+    hub: Arc<EventHub>,
+}
+
+impl kith_tools::ShellJobNotifier for HubJobNotifier {
+    fn started(&self, job: &kith_protocol::event::ShellJob) {
+        self.hub.emit(AgentEvent::ShellJobStarted { job: job.clone() });
+    }
+
+    fn output(&self, job_id: &str, chunk: &str) {
+        self.hub.emit(AgentEvent::ShellJobOutput { job_id: job_id.to_owned(), chunk: chunk.to_owned() });
+    }
+
+    fn finished(&self, job: &kith_protocol::event::ShellJob) {
+        self.hub.emit(AgentEvent::ShellJobFinished { job: job.clone() });
     }
 }
 
@@ -771,6 +793,12 @@ struct LiveSession {
     title_generating_revision: AtomicU64,
     title_turn_finished: Notify,
     control: Arc<Mutex<RunControl>>,
+    /// Shared with `state.shell_jobs`: background shell jobs must stay readable and stoppable
+    /// while a turn holds the state lock (K-179).
+    jobs: kith_tools::ShellJobs,
+    /// Shared with `base_agent.subagent_cancels`: lets the owner stop one running subagent
+    /// without stopping its turn (K-213).
+    subagents: kith_core::agent::SubagentCancels,
     state: tokio::sync::Mutex<SessionState>,
     /// Shared with `state.permissions` so a mode switch applies on the next evaluation even while
     /// a turn holds `state`.
@@ -1750,10 +1778,19 @@ impl SessionManager {
         let sid = meta.id.clone();
         self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
-        let (status, pending_permissions, pending_questions, mut pending_memory_proposals, live_mode, title_generating) = {
+        let (
+            status,
+            pending_permissions,
+            pending_questions,
+            mut pending_memory_proposals,
+            live_mode,
+            title_generating,
+            shell_jobs,
+        ) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
+                let jobs = live.jobs.list();
                 (
                     st,
                     live.approvals.list_pending(),
@@ -1761,9 +1798,10 @@ impl SessionManager {
                     live.memory_proposals.list_pending(),
                     Some(current_mode(live)),
                     live.is_title_generating(),
+                    jobs,
                 )
             } else {
-                (meta.status, Vec::new(), Vec::new(), Vec::new(), None, false)
+                (meta.status, Vec::new(), Vec::new(), Vec::new(), None, false, Vec::new())
             }
         };
 
@@ -1801,6 +1839,7 @@ impl SessionManager {
             resolved_prompts,
             classifier_decisions,
             process_timings,
+            shell_jobs,
         })
     }
 
@@ -2327,6 +2366,157 @@ impl SessionManager {
             })
             .await
             .map_err(Into::into)
+    }
+
+    /// Background shell jobs of a session, with their recent output (K-179).
+    pub async fn list_shell_jobs(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<kith_protocol::event::ShellJobView>, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        Ok(live.jobs.list())
+    }
+
+    /// Stop one running subagent of a session (K-213). Returns whether such a subagent was running.
+    pub async fn stop_subagent(&self, session_id: &SessionId, child: &SessionId) -> Result<bool, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        Ok(live.subagents.stop(child))
+    }
+
+    /// Running subagent tasks of a session (K-213): children currently registered as running.
+    pub async fn list_subagent_tasks(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<kith_protocol::event::SubagentTask>, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        let running = live.subagents.running();
+        if running.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sid = session_id.clone();
+        let rows = self
+            .inner
+            .store
+            .call(move |store| {
+                let repo = SessionRepository::new(&store.conn);
+                let mut out = Vec::new();
+                for child in &running {
+                    let Some(row) = repo.get(child)? else { continue };
+                    if row.parent_session_id.as_ref() != Some(&sid) {
+                        continue;
+                    }
+                    out.push((child.clone(), row.subagent.unwrap_or_else(|| "general".into()), row.created_at));
+                }
+                Ok(out)
+            })
+            .await?;
+        let mut tasks = Vec::new();
+        for (child, name, created_at) in rows {
+            // The delegation prompt is the child's first user message.
+            let task = self.child_first_prompt(&child).await;
+            tasks.push(kith_protocol::event::SubagentTask {
+                child,
+                name,
+                task,
+                tool_call_id: None,
+                started_at: created_at,
+            });
+        }
+        Ok(tasks)
+    }
+
+    /// First user message of a child session (its delegation prompt), when persisted.
+    async fn child_first_prompt(&self, child: &SessionId) -> String {
+        let child = child.clone();
+        self.inner
+            .store
+            .call(move |store| {
+                let repo = SessionRepository::new(&store.conn);
+                let Some(row) = repo.get(&child)? else { return Ok(String::new()) };
+                let Some(leaf) = row.leaf_entry_id else { return Ok(String::new()) };
+                let messages = store.load_branch(&child, &leaf)?;
+                Ok(messages
+                    .into_iter()
+                    .find(|m| m.role == kith_protocol::message::Role::User)
+                    .map(|m| m.text())
+                    .unwrap_or_default())
+            })
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Process and result of one subagent child session, for the task detail tab (K-213).
+    pub async fn subagent_detail(
+        &self,
+        session_id: &SessionId,
+        child: &SessionId,
+    ) -> Result<kith_protocol::event::SubagentDetail, SessionError> {
+        let sid = session_id.clone();
+        let child_id = child.clone();
+        let detail = self
+            .inner
+            .store
+            .call(move |store| {
+                let repo = SessionRepository::new(&store.conn);
+                let Some(row) = repo.get(&child_id)? else { return Ok(None) };
+                if row.parent_session_id.as_ref() != Some(&sid) {
+                    return Ok(None);
+                }
+                let (messages, timestamps) = match &row.leaf_entry_id {
+                    Some(leaf) => {
+                        let raw = store.load_branch_entries_timed(&child_id, leaf)?;
+                        let (messages, timestamps) =
+                            kith_core::session::rebuild_branch_timed(&raw).map_err(StoreError::Invalid)?;
+                        (messages, timestamps)
+                    }
+                    None => (Vec::new(), Vec::new()),
+                };
+                // Child sessions have no event log of their own; the parent records how the
+                // `task` call ended (K-213).
+                let stop_reason = store.list_events_after(&sid, 0)?.into_iter().rev().find_map(|env| match env.event {
+                    AgentEvent::ItemCompleted {
+                        item: kith_protocol::event::ItemDone::Subagent { child, tool_call_id, stop_reason, .. },
+                        ..
+                    } if child == child_id && tool_call_id.is_some() => stop_reason,
+                    _ => None,
+                });
+                let summary = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == kith_protocol::message::Role::Assistant && !m.text().is_empty())
+                    .map(|m| m.text());
+                let task = messages
+                    .iter()
+                    .find(|m| m.role == kith_protocol::message::Role::User)
+                    .map(|m| m.text())
+                    .unwrap_or_default();
+                Ok(Some(kith_protocol::event::SubagentDetail {
+                    child: child_id.clone(),
+                    parent: sid.clone(),
+                    name: row.subagent.unwrap_or_else(|| "general".into()),
+                    task,
+                    message_timestamps: timestamps,
+                    messages,
+                    summary,
+                    stop_reason,
+                }))
+            })
+            .await?;
+        detail.ok_or(SessionError::NotFound("subagent"))
+    }
+
+    /// Stop one background shell job of a session (K-213). Returns its final state.
+    pub async fn stop_shell_job(
+        &self,
+        session_id: &SessionId,
+        job_id: &str,
+    ) -> Result<kith_protocol::event::ShellJob, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        let Some(slot) = live.jobs.slot_of(job_id) else {
+            return Err(SessionError::NotFound("job"));
+        };
+        live.jobs.stop_slot(&slot, kith_tools::jobs::JOB_STOP_GRACE).await;
+        Ok(slot.meta())
     }
 
     /// Preview (`dry_run = true`) or apply (`dry_run = false`) a file checkpoint restore to the
@@ -3131,6 +3321,19 @@ impl SessionManager {
         let engine = PermissionEngine::new(meta.permission_mode, rules);
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
+        // Background shell job events go to this session's event hub (K-179).
+        state.shell_jobs.set_notifier(Arc::new(HubJobNotifier { hub: Arc::clone(&hub) }));
+        state.shell_output_file = self
+            .inner
+            .config
+            .data_layout
+            .as_ref()
+            .and_then(|layout| layout.session_shell_log(meta.project_id.as_ref(), &meta.id).ok());
+        if let Some(path) = &state.shell_output_file {
+            state.shell_jobs.set_output_file(path.clone());
+        }
+        let jobs = state.shell_jobs.clone();
+        let agent_subagents = agent.subagent_cancels.clone();
         state.project_id = meta.project_id.clone();
         state.project_root = meta.project_id.as_ref().map(|_| project_root.clone());
         state.kith_home = self.home();
@@ -3181,6 +3384,8 @@ impl SessionManager {
             title_generating_revision: AtomicU64::new(0),
             title_turn_finished: Notify::new(),
             control,
+            jobs,
+            subagents: agent_subagents,
             state: tokio::sync::Mutex::new(state),
             mode_slot,
             sandbox_slot,

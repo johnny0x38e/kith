@@ -139,6 +139,107 @@ pub struct UserQuestion {
     pub allow_free_text: bool,
 }
 
+/// Where a background shell job stands (K-179).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellJobStatus {
+    /// The process is still running.
+    Running,
+    /// The process exited with code 0.
+    Completed,
+    /// The process exited with a non-zero code or signal.
+    Failed,
+    /// The owner stopped it (graceful request, then forced kill).
+    Stopped,
+}
+
+/// One background shell owned by a session (`shell` with `background: true`, a promoted
+/// foreground `shell`, or a job started by a `shell_job` call) (K-179).
+///
+/// Jobs live in memory for the session's lifetime and are listed by `GET /v1/sessions/{id}/jobs`
+/// and the session snapshot. Output chunks stream as `ShellJobOutput` events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellJob {
+    /// Stable job handle the model passes to `shell_job`.
+    pub id: String,
+    pub command: String,
+    pub status: ShellJobStatus,
+    /// Exit code once finished; `None` while running or when killed by a signal.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// Unix milliseconds.
+    pub started_at: i64,
+    /// Unix milliseconds when the job finished.
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+    /// Whether the job was promoted from a foreground `shell` that hit its timeout.
+    #[serde(default)]
+    pub backgrounded: bool,
+}
+
+/// Response from `GET /v1/sessions/{id}/jobs` (K-179).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellJobList {
+    pub jobs: Vec<ShellJobView>,
+}
+
+/// One background shell job together with the recent output kept in memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellJobView {
+    pub job: ShellJob,
+    /// The most recent output kept in memory (at most 30,000 characters).
+    #[serde(default)]
+    pub output: String,
+}
+
+/// A running subagent task (`task` call) of a session, for the task panel (K-213).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentTask {
+    /// The child session running the task.
+    pub child: SessionId,
+    pub name: String,
+    /// The delegation prompt.
+    pub task: String,
+    /// The `task` tool call that started it, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<ToolCallId>,
+    /// Unix milliseconds.
+    #[serde(default)]
+    pub started_at: i64,
+}
+
+/// View of one subagent child session for the task detail tab (K-213).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubagentDetail {
+    pub child: SessionId,
+    pub parent: SessionId,
+    pub name: String,
+    pub task: String,
+    pub messages: Vec<Message>,
+    /// Unix millisecond timestamps aligned with `messages`.
+    #[serde(default)]
+    pub message_timestamps: Vec<i64>,
+    /// The child's last assistant text, when it produced one.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// How the child's latest turn ended, when known.
+    #[serde(default)]
+    pub stop_reason: Option<StopReason>,
+}
+
+/// Response from `GET /v1/sessions/{id}/subagents` (K-213).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentTaskList {
+    pub tasks: Vec<SubagentTask>,
+}
+
+/// Response from `POST /v1/sessions/{id}/subagents/{child}/stop` (K-213).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentStopResult {
+    pub child: SessionId,
+    pub stopped: bool,
+}
+
 fn default_allow_free_text() -> bool {
     true
 }
@@ -157,10 +258,23 @@ pub enum EventDurability {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemStart {
-    Message { role: Role },
-    ToolCall { tool_call_id: ToolCallId, name: String, input: serde_json::Value },
+    Message {
+        role: Role,
+    },
+    ToolCall {
+        tool_call_id: ToolCallId,
+        name: String,
+        input: serde_json::Value,
+    },
     Compaction,
-    Subagent { child: SessionId, name: String, task: String },
+    /// A `task` call started a child session. `tool_call_id` links it to the `task` tool row.
+    Subagent {
+        child: SessionId,
+        name: String,
+        task: String,
+        #[serde(default)]
+        tool_call_id: Option<ToolCallId>,
+    },
 }
 
 /// Streaming delta carried by [`AgentEvent::ItemDelta`] (always ephemeral).
@@ -196,6 +310,11 @@ pub enum ItemDone {
     Subagent {
         child: SessionId,
         summary: String,
+        #[serde(default)]
+        tool_call_id: Option<ToolCallId>,
+        /// How the child's turn ended; `Interrupted` means it was stopped (K-213).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<StopReason>,
     },
 }
 
@@ -267,6 +386,19 @@ pub enum AgentEvent {
     TodoUpdated {
         items: Vec<TodoItem>,
     },
+    /// A background shell job was registered (K-179).
+    ShellJobStarted {
+        job: ShellJob,
+    },
+    /// A background shell job gained output (ephemeral; the UI and `shell_job` read it).
+    ShellJobOutput {
+        job_id: String,
+        chunk: String,
+    },
+    /// A background shell job finished, failed, or was stopped (K-179).
+    ShellJobFinished {
+        job: ShellJob,
+    },
     /// One or more artifacts were recorded for this session (K-212).
     ArtifactsRecorded {
         artifacts: Vec<crate::artifact::Artifact>,
@@ -300,7 +432,11 @@ impl AgentEvent {
     /// Whether this event is persisted for reconnect replay or broadcast ephemerally (L5).
     pub fn durability(&self) -> EventDurability {
         match self {
-            AgentEvent::ItemDelta { .. } | AgentEvent::SessionTitleGenerating { .. } => EventDurability::Ephemeral,
+            AgentEvent::ItemDelta { .. }
+            | AgentEvent::SessionTitleGenerating { .. }
+            | AgentEvent::ShellJobStarted { .. }
+            | AgentEvent::ShellJobOutput { .. }
+            | AgentEvent::ShellJobFinished { .. } => EventDurability::Ephemeral,
             AgentEvent::TurnStarted { .. }
             | AgentEvent::ItemStarted { .. }
             | AgentEvent::ItemCompleted { .. }

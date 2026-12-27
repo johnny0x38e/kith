@@ -109,6 +109,9 @@ pub fn redact_event(event: &mut AgentEvent) {
                 }
             }
         }
+        AgentEvent::ShellJobOutput { chunk, .. } => {
+            *chunk = redact_secrets(chunk);
+        }
         AgentEvent::Error { message } => {
             *message = redact_secrets(message);
         }

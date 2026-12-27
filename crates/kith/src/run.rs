@@ -513,6 +513,9 @@ where
                     | AgentEvent::UserQuestionAnswered { .. }
                     | AgentEvent::MemoryProposalResolved { .. }
                     | AgentEvent::TodoUpdated { .. }
+                    | AgentEvent::ShellJobStarted { .. }
+                    | AgentEvent::ShellJobOutput { .. }
+                    | AgentEvent::ShellJobFinished { .. }
                     | AgentEvent::ArtifactsRecorded { .. }
                     | AgentEvent::UsageUpdated { .. }
                     | AgentEvent::SessionTitleUpdated { .. }

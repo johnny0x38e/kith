@@ -54,6 +54,25 @@ pub(super) enum UiCmd {
     ProjectGitStatus(ProjectId),
     ListAllArtifacts,
     ListSessionArtifacts(SessionId),
+    /// Background shell jobs and their recent output (K-179).
+    ListShellJobs(SessionId),
+    /// Stop one background shell job (K-213).
+    StopShellJob {
+        session: SessionId,
+        job: String,
+    },
+    /// Running subagent tasks of a session (K-213).
+    ListSubagents(SessionId),
+    /// Stop one running subagent task (K-213).
+    StopSubagent {
+        session: SessionId,
+        child: SessionId,
+    },
+    /// Process and result of one subagent child session (K-213).
+    SubagentDetail {
+        session: SessionId,
+        child: SessionId,
+    },
     FetchArtifactContent {
         id: kith_protocol::ids::ArtifactId,
         name: String,
@@ -271,6 +290,17 @@ pub(super) enum UiUpdate {
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
     AllArtifacts(Vec<kith_protocol::artifact::Artifact>),
     SessionArtifacts(SessionId, Vec<kith_protocol::artifact::Artifact>),
+    ShellJobs(SessionId, Vec<kith_protocol::event::ShellJobView>),
+    ShellJobStopped {
+        session: SessionId,
+        result: Result<kith_protocol::event::ShellJob, String>,
+    },
+    Subagents(SessionId, Vec<kith_protocol::event::SubagentTask>),
+    SubagentStopped {
+        session: SessionId,
+        result: Result<kith_protocol::event::SubagentStopResult, String>,
+    },
+    Subagent(Box<kith_protocol::event::SubagentDetail>),
     Checkpoints(SessionId, Vec<kith_protocol::checkpoint::CheckpointSummary>),
     ArtifactContent {
         id: kith_protocol::ids::ArtifactId,
@@ -635,6 +665,58 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 if let Ok(items) = client.list_session_artifacts(&id).await {
                     reply.send(UiUpdate::SessionArtifacts(id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListShellJobs(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(items) = client.list_shell_jobs(&id).await {
+                    reply.send(UiUpdate::ShellJobs(id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::StopShellJob { session, job } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result =
+                    client.stop_shell_job(&session, &job).await.map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::ShellJobStopped { session, result });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListSubagents(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(tasks) = client.list_subagents(&id).await {
+                    reply.send(UiUpdate::Subagents(id, tasks));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::StopSubagent { session, child } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result = client
+                    .stop_subagent(&session, &child)
+                    .await
+                    .map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::SubagentStopped { session, result });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::SubagentDetail { session, child } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(detail) = client.subagent_detail(&session, &child).await {
+                    reply.send(UiUpdate::Subagent(Box::new(detail)));
                 }
             });
             CmdEffect::Stay

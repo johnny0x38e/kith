@@ -444,6 +444,11 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/fork", post(fork_session))
         .route("/v1/sessions/{id}/edit", post(edit_message))
         .route("/v1/sessions/{id}/checkpoints", get(list_checkpoints))
+        .route("/v1/sessions/{id}/jobs", get(list_shell_jobs))
+        .route("/v1/sessions/{id}/jobs/{job_id}/stop", post(stop_shell_job))
+        .route("/v1/sessions/{id}/subagents", get(list_subagents))
+        .route("/v1/sessions/{id}/subagents/{child}/stop", post(stop_subagent))
+        .route("/v1/sessions/{id}/subagents/{child}", get(subagent_detail))
         .route("/v1/sessions/{id}/checkpoints/{cid}/restore", post(restore_checkpoint))
         .route("/v1/sessions/{id}/extensions", get(session_extensions))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
@@ -1193,6 +1198,47 @@ async fn list_checkpoints(
 ) -> Result<Json<ListCheckpointsResponse>, ApiError> {
     let checkpoints = state.sessions.list_checkpoints(&SessionId::new(id)).await?;
     Ok(Json(ListCheckpointsResponse { checkpoints }))
+}
+
+async fn list_shell_jobs(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<kith_protocol::event::ShellJobList>, ApiError> {
+    let jobs = state.sessions.list_shell_jobs(&SessionId::new(id)).await?;
+    Ok(Json(kith_protocol::event::ShellJobList { jobs }))
+}
+
+async fn stop_shell_job(
+    State(state): State<AppState>,
+    Path((id, job_id)): Path<(String, String)>,
+) -> Result<Json<kith_protocol::event::ShellJob>, ApiError> {
+    let job = state.sessions.stop_shell_job(&SessionId::new(id), &job_id).await?;
+    Ok(Json(job))
+}
+
+async fn list_subagents(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<kith_protocol::event::SubagentTaskList>, ApiError> {
+    let tasks = state.sessions.list_subagent_tasks(&SessionId::new(id)).await?;
+    Ok(Json(kith_protocol::event::SubagentTaskList { tasks }))
+}
+
+async fn stop_subagent(
+    State(state): State<AppState>,
+    Path((id, child)): Path<(String, String)>,
+) -> Result<Json<kith_protocol::event::SubagentStopResult>, ApiError> {
+    let child = SessionId::new(child);
+    let stopped = state.sessions.stop_subagent(&SessionId::new(id), &child).await?;
+    Ok(Json(kith_protocol::event::SubagentStopResult { child, stopped }))
+}
+
+async fn subagent_detail(
+    State(state): State<AppState>,
+    Path((id, child)): Path<(String, String)>,
+) -> Result<Json<kith_protocol::event::SubagentDetail>, ApiError> {
+    let detail = state.sessions.subagent_detail(&SessionId::new(id), &SessionId::new(child)).await?;
+    Ok(Json(detail))
 }
 
 async fn restore_checkpoint(

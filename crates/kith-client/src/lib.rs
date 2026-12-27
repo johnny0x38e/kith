@@ -326,6 +326,9 @@ pub struct SessionSnapshot {
     pub classifier_decisions: std::collections::BTreeMap<kith_protocol::ids::ToolCallId, bool>,
     #[serde(default)]
     pub process_timings: kith_protocol::event::timing::ProcessTimings,
+    /// Background shell jobs of this session, with their recent output (K-179).
+    #[serde(default)]
+    pub shell_jobs: Vec<kith_protocol::event::ShellJobView>,
 }
 
 /// Cursor for reconnecting a view of a session to the same running service.

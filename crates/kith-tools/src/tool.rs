@@ -168,6 +168,8 @@ pub struct ToolContext {
     pub question_broker: Option<Arc<dyn UserQuestionBroker>>,
     /// OS sandbox for process tools. Off unless the session turns it on.
     pub sandbox: kith_sandbox::SandboxRuntime,
+    /// Per-session background shell jobs (K-179). Shared across turns of one session.
+    pub jobs: crate::jobs::ShellJobs,
 }
 
 impl ToolContext {
@@ -182,6 +184,7 @@ impl ToolContext {
             todo_list: TodoStore::new(),
             question_broker: None,
             sandbox: kith_sandbox::SandboxRuntime::off(),
+            jobs: crate::jobs::ShellJobs::new(),
         }
     }
 
@@ -207,6 +210,11 @@ impl ToolContext {
 
     pub fn with_question_broker(mut self, broker: Arc<dyn UserQuestionBroker>) -> Self {
         self.question_broker = Some(broker);
+        self
+    }
+
+    pub fn with_jobs(mut self, jobs: crate::jobs::ShellJobs) -> Self {
+        self.jobs = jobs;
         self
     }
 }

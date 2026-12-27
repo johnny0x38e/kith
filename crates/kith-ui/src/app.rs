@@ -21,6 +21,7 @@ use kith_client::SessionSummary;
 use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::config::{ColorMode, Config, ConversationWidth, DiffLayout, DisplayPrefs};
 use kith_protocol::context::SessionContext;
+use kith_protocol::event::ShellJobStatus;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::message::ImageAttachment;
@@ -230,6 +231,8 @@ pub struct AppView {
     pub(super) select_added_project_for_draft: bool,
     pub(super) tray_tab: Option<super::chat::TrayTab>,
     pub(super) tray_expanded: Option<bool>,
+    /// Task item opened as a collapsible block in the conversation area (K-213).
+    pub(super) expanded_task: Option<super::tasks::TaskRef>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
     /// Diffs drawn inside chat cards. They stay unified and unwrapped, so they keep their own state
@@ -302,6 +305,8 @@ pub struct AppView {
     pub(super) diff_soft_wrap: bool,
     git_pending: bool,
     run_ticker: Option<Task<()>>,
+    /// Repaints elapsed times while background tasks run without a turn (K-213).
+    task_ticker: Option<Task<()>>,
     /// Periodic tick that refreshes relative sidebar timestamps and day labels (skipped in tests).
     _clock_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
@@ -596,6 +601,7 @@ impl AppView {
             select_added_project_for_draft: false,
             tray_tab: None,
             tray_expanded: None,
+            expanded_task: None,
             transcript: Transcript::default(),
             snapshot_ready: false,
             session_cache: VecDeque::new(),
@@ -650,6 +656,7 @@ impl AppView {
             diff_soft_wrap: false,
             git_pending: false,
             run_ticker: None,
+            task_ticker: None,
             _clock_ticker: None,
             thinking_open: HashSet::new(),
             thinking_ticker: None,
@@ -1713,6 +1720,7 @@ impl AppView {
         self.queue_editor = None;
         self.tray_tab = None;
         self.tray_expanded = None;
+        self.expanded_task = None;
         self.attachments.clear();
         self.file_refs.clear();
         self.live.update(cx, |state, cx| state.set_text("", cx));
@@ -1732,6 +1740,40 @@ impl AppView {
     pub(super) fn forget_tool_diff(&mut self, id: &ToolCallId) {
         self.tool_diffs.remove(id);
         self.inline_diffs.remove(id);
+    }
+
+    /// Open a task item as a collapsible block in the conversation area, or collapse it when the
+    /// same item is clicked again (K-213).
+    pub(super) fn toggle_task_detail(&mut self, task: super::tasks::TaskRef, cx: &mut Context<Self>) {
+        if self.expanded_task.as_ref() == Some(&task) {
+            self.expanded_task = None;
+        } else {
+            self.expanded_task = Some(task.clone());
+            if let super::tasks::TaskRef::Subagent(child) = task
+                && !self.transcript.subagent_details.contains_key(&child)
+                && let Some(session) = self.current.clone()
+            {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::SubagentDetail { session, child });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ask the session's shell job to stop (K-213).
+    pub(super) fn stop_shell_job(&mut self, job: String, cx: &mut Context<Self>) {
+        let Some(session) = self.current.clone() else { return };
+        let _ = self.cmd_tx.unbounded_send(UiCmd::StopShellJob { session, job });
+        cx.notify();
+    }
+
+    /// Ask a running subagent task to stop (K-213).
+    pub(super) fn stop_subagent(&mut self, child: SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.current.clone() else { return };
+        if child.as_str().starts_with("pending:") {
+            return;
+        }
+        let _ = self.cmd_tx.unbounded_send(UiCmd::StopSubagent { session, child });
+        cx.notify();
     }
 
     fn clear_tool_diffs(&mut self) {
@@ -1976,6 +2018,35 @@ impl AppView {
             Ok(_) => (t("session-compact-empty").to_string(), false),
             Err(message) => (message, true),
         });
+    }
+
+    /// Repaint every second while a background shell job or subagent is running, so elapsed
+    /// times stay current even when no turn is active (K-213).
+    fn sync_task_ticker(&mut self, cx: &mut Context<Self>) {
+        let running = self.transcript.shell_jobs.iter().any(|item| item.job.status == ShellJobStatus::Running)
+            || self.transcript.subagents.iter().any(|run| run.status.is_running());
+        if !running {
+            self.task_ticker = None;
+            return;
+        }
+        if self.task_ticker.is_some() {
+            return;
+        }
+        self.task_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let still = this
+                    .update(cx, |view, cx| {
+                        cx.notify();
+                        view.transcript.shell_jobs.iter().any(|item| item.job.status == ShellJobStatus::Running)
+                            || view.transcript.subagents.iter().any(|run| run.status.is_running())
+                    })
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Advance the live process clock while a turn runs.
@@ -2401,6 +2472,55 @@ impl AppView {
             UiUpdate::SessionArtifacts(id, items) => {
                 if self.current.as_ref() == Some(&id) {
                     self.session_artifacts = items;
+                    self.conversation_inputs = None;
+                    self.chat_scroll.remeasure();
+                    cx.notify();
+                }
+                return;
+            }
+            UiUpdate::ShellJobs(id, views) => {
+                if self.current.as_ref() == Some(&id) && self.transcript.shell_jobs.is_empty() {
+                    self.transcript.shell_jobs = views.into_iter().map(super::tasks::ShellJobItem::from_view).collect();
+                    cx.notify();
+                }
+                return;
+            }
+            UiUpdate::ShellJobStopped { session, result } => {
+                if self.current.as_ref() == Some(&session)
+                    && let Err(error) = result
+                {
+                    error_ui::push_error(error, window, cx);
+                }
+                return;
+            }
+            UiUpdate::Subagents(id, tasks) => {
+                if self.current.as_ref() == Some(&id) {
+                    // Merge running tasks reported by the server without dropping local history.
+                    for task in tasks {
+                        if let Some(run) = self.transcript.subagents.iter_mut().find(|run| run.child == task.child) {
+                            if run.status == super::tasks::TaskStatus::Running {
+                                continue;
+                            }
+                            *run = super::tasks::SubagentRun::running(&task, 0);
+                        } else {
+                            self.transcript.subagents.push(super::tasks::SubagentRun::running(&task, 0));
+                        }
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+            UiUpdate::SubagentStopped { session, result } => {
+                if self.current.as_ref() == Some(&session)
+                    && let Err(error) = result
+                {
+                    error_ui::push_error(error, window, cx);
+                }
+                return;
+            }
+            UiUpdate::Subagent(detail) => {
+                if self.current.as_ref() == Some(&detail.parent) {
+                    self.transcript.subagent_details.insert(detail.child.clone(), *detail);
                     self.conversation_inputs = None;
                     self.chat_scroll.remeasure();
                     cx.notify();
@@ -3089,6 +3209,8 @@ impl AppView {
                 self.editing_message = None;
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(snap.id.clone()));
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListCheckpoints(snap.id.clone()));
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListShellJobs(snap.id.clone()));
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListSubagents(snap.id.clone()));
                 self.refresh_turn_files();
                 self.history = Default::default();
                 self.queued.clear();
@@ -3371,6 +3493,7 @@ impl AppView {
         self.sync_approval(window, cx);
         self.sync_question(window, cx);
         self.sync_run_ticker(cx);
+        self.sync_task_ticker(cx);
         cx.notify();
     }
 }

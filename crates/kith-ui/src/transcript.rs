@@ -4,16 +4,17 @@
 //! in the default build so `just test` covers reconnect behavior.
 #![cfg_attr(not(feature = "gpui"), allow(dead_code))]
 
+use super::tasks::{ShellJobItem, SubagentRun, TaskStatus, parse_subagent_result};
 use kith_client::{EntrySummary, SessionSnapshot};
 use kith_protocol::event::{
-    AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, PromptRecord, ResolvedBy, StopReason, TodoItem,
-    UserQuestion,
+    AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, PromptRecord, ResolvedBy, StopReason, SubagentDetail,
+    TodoItem, UserQuestion,
 };
 use kith_protocol::ids::ToolCallId;
 pub(super) use kith_protocol::message::ToolResultStatus;
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone)]
 pub(super) struct ToolLine {
@@ -239,6 +240,12 @@ pub(super) struct Transcript {
     pub pending_memory_proposals: Vec<kith_protocol::memory::MemoryProposal>,
     pub tools: Vec<ToolLine>,
     pub todos: Vec<TodoItem>,
+    /// Background shell jobs of the session (K-179), in creation order.
+    pub shell_jobs: Vec<ShellJobItem>,
+    /// Subagent tasks (`task` calls) tracked for the task panel (K-213).
+    pub subagents: Vec<SubagentRun>,
+    /// Process and result of subagent child sessions fetched for their detail view (K-213).
+    pub subagent_details: HashMap<kith_protocol::ids::SessionId, SubagentDetail>,
     /// Auto-classifier verdicts keyed by tool call id, kept across out-of-order events and snapshots.
     pub classifier_decisions: BTreeMap<ToolCallId, bool>,
     /// Approvals and questions in the order they were raised, answered ones included.
@@ -297,6 +304,9 @@ impl Transcript {
         self.thinking.clear();
         self.tools.clear();
         self.todos.clear();
+        self.shell_jobs = snap.shell_jobs.iter().cloned().map(ShellJobItem::from_view).collect();
+        self.subagents.clear();
+        self.subagent_details.clear();
         self.classifier_decisions = snap.classifier_decisions.clone();
         self.process_timings.clone_from(&snap.process_timings);
         for message in &snap.messages {
@@ -314,6 +324,12 @@ impl Transcript {
         }
         if let Some(items) = &snap.todo_items {
             self.todos.clone_from(items);
+        }
+        for line in self.tools.clone() {
+            if line.name != "task" {
+                continue;
+            }
+            apply_task_tool(&mut self.subagents, &line, 0);
         }
         self.notice.clear();
         self.stop_reason = None;
@@ -453,6 +469,41 @@ impl Transcript {
                 }
             }
             AgentEvent::TodoUpdated { items } => self.todos = items.clone(),
+            AgentEvent::ShellJobStarted { job } => {
+                match self.shell_jobs.iter_mut().find(|item| item.job.id == job.id) {
+                    Some(item) => item.job = job.clone(),
+                    None => self.shell_jobs.push(ShellJobItem { job: job.clone(), output: String::new() }),
+                }
+            }
+            AgentEvent::ShellJobOutput { job_id, chunk } => {
+                if let Some(item) = self.shell_jobs.iter_mut().find(|item| &item.job.id == job_id) {
+                    item.push_chunk(chunk);
+                }
+            }
+            AgentEvent::ShellJobFinished { job } => {
+                if let Some(item) = self.shell_jobs.iter_mut().find(|item| item.job.id == job.id) {
+                    item.finish(job);
+                }
+            }
+            AgentEvent::ItemStarted { item: ItemStart::Subagent { child, name, task, tool_call_id }, .. } => {
+                if !self.subagents.iter().any(|run| &run.child == child) {
+                    self.subagents.push(SubagentRun {
+                        child: child.clone(),
+                        tool_call_id: tool_call_id.clone(),
+                        name: name.clone(),
+                        task: task.clone(),
+                        started_at: env.ts,
+                        status: TaskStatus::Running,
+                        summary: None,
+                    });
+                }
+            }
+            AgentEvent::ItemCompleted { item: ItemDone::Subagent { child, summary, stop_reason, .. }, .. } => {
+                if let Some(run) = self.subagents.iter_mut().find(|run| &run.child == child) {
+                    run.status = SubagentRun::finished_status(*stop_reason, run.status == TaskStatus::Failed);
+                    run.summary = Some(summary.clone());
+                }
+            }
             AgentEvent::TurnFinished { reason } => self.stop_reason = Some(*reason),
             AgentEvent::Error { message } => self.notice = message.clone(),
             _ => {}
@@ -505,6 +556,17 @@ impl Transcript {
             status: None,
             classifier,
         });
+        if name == "task" && !self.subagents.iter().any(|run| run.tool_call_id.as_ref() == Some(id)) {
+            self.subagents.push(SubagentRun {
+                child: kith_protocol::ids::SessionId::new(format!("pending:{id}")),
+                tool_call_id: Some(id.clone()),
+                name: input.get("agent").and_then(serde_json::Value::as_str).unwrap_or("general").to_owned(),
+                task: input.get("prompt").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                started_at: 0,
+                status: TaskStatus::Running,
+                summary: None,
+            });
+        }
     }
 
     fn record_tools(&mut self, message: &Message) {
@@ -514,6 +576,7 @@ impl Transcript {
                     self.start_tool(id, name, input);
                 }
                 ContentBlock::ToolResult { tool_use_id, content, is_error, status } => {
+                    let mut finished_task = None;
                     if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_use_id) {
                         line.output = Some(content.clone());
                         // Snapshot and history messages predate the status field: fall back to the bit.
@@ -522,6 +585,12 @@ impl Transcript {
                         if !is_error && let Some(items) = parse_todo_write(&line.name, &line.input) {
                             self.todos = items;
                         }
+                        if line.name == "task" {
+                            finished_task = Some(line.clone());
+                        }
+                    }
+                    if let Some(line) = finished_task {
+                        apply_task_tool(&mut self.subagents, &line, 0);
                     }
                 }
                 _ => {}
@@ -550,6 +619,71 @@ impl Transcript {
             self.draft.clear();
             self.thinking.clear();
         }
+    }
+}
+
+/// Fold one `task` tool line into the subagent list: a running call shows as running, and a
+/// result payload fills in its child session, summary, and final status (K-213).
+fn apply_task_tool(subagents: &mut Vec<SubagentRun>, line: &ToolLine, started_at: i64) {
+    if line.name != "task" {
+        return;
+    }
+    let input = &line.input;
+    let prompt = input.get("prompt").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let agent_name = input.get("agent").and_then(serde_json::Value::as_str).unwrap_or("general");
+    let placeholder = kith_protocol::ids::SessionId::new(format!("pending:{}", line.id));
+    // Match an event-fed run by tool call id, or by child id from the result, or else the
+    // placeholder created when the tool started.
+    let mut index = subagents.iter().position(|run| run.tool_call_id.as_ref().is_some_and(|id| id == &line.id));
+    let payload = line.output.as_deref().and_then(parse_subagent_result);
+    if index.is_none()
+        && let Some(payload) = &payload
+    {
+        index = subagents.iter().position(|run| run.child == payload.child);
+    }
+    if index.is_none() {
+        index = subagents.iter().position(|run| run.child == placeholder);
+    }
+    let Some(index) = index else {
+        subagents.push(SubagentRun {
+            child: payload.as_ref().map_or(placeholder, |p| p.child.clone()),
+            tool_call_id: Some(line.id.clone()),
+            name: agent_name.to_owned(),
+            task: prompt.to_owned(),
+            started_at,
+            status: TaskStatus::Running,
+            summary: None,
+        });
+        return;
+    };
+    let run = &mut subagents[index];
+    if run.task.is_empty() && !prompt.is_empty() {
+        run.task = prompt.to_owned();
+    }
+    if run.name == "general" && !agent_name.is_empty() {
+        run.name = agent_name.to_owned();
+    }
+    if run.tool_call_id.is_none() {
+        run.tool_call_id = Some(line.id.clone());
+    }
+    match &payload {
+        Some(payload) => {
+            run.child = payload.child.clone();
+            run.summary = Some(payload.summary.clone());
+            run.status =
+                SubagentRun::finished_status(Some(payload.stop_reason), line.status == Some(ToolResultStatus::Error));
+        }
+        None if line.output.is_some() => {
+            run.status = if line.error() {
+                TaskStatus::Failed
+            } else if line.stopped() {
+                TaskStatus::Stopped
+            } else {
+                TaskStatus::Completed
+            };
+            run.summary = line.output.clone();
+        }
+        None => {}
     }
 }
 
@@ -967,6 +1101,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         for resync in [false, true] {
             if resync {
@@ -1023,6 +1158,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap(vec![call.clone(), stopped.clone()]));
         assert_eq!(transcript.tools[0].status, Some(ToolResultStatus::Interrupted));
@@ -1174,6 +1310,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert!(transcript.draft.is_empty());
@@ -1231,6 +1368,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 2);
@@ -1293,6 +1431,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.pending_questions, [q1]);
@@ -1338,6 +1477,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.entries.len(), 1);
@@ -1457,6 +1597,7 @@ mod tests {
             resolved_prompts: vec![PromptRecord::Question { question: ask("q1"), answer: None }],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         let mut transcript = Transcript::default();
         transcript.thinking.push_str("stale");
@@ -1630,6 +1771,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 1);
@@ -1721,6 +1863,7 @@ mod tests {
             resolved_prompts: vec![],
             classifier_decisions: BTreeMap::from([(c1.clone(), true)]),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.tool_by_id(&c1).and_then(|line| line.classifier), Some(true));

@@ -1,0 +1,671 @@
+//! In-memory registry of background shell jobs for one session (K-179).
+//!
+//! A job is a shell process started by [`crate::builtin::ShellTool`] with `background: true`, by
+//! a foreground `shell` call that exceeded its timeout, or managed through `shell_job`. Jobs are
+//! independent of the turn that started them: turn cancellation and client disconnects do not
+//! stop them; they end when the process exits, the owner stops them, or the session / daemon goes
+//! away.
+//!
+//! Each job keeps its most recent [`MAX_JOB_OUTPUT_CHARS`] characters in memory; output evicted
+//! from that window is appended to the session's output file so a slow reader can recover it.
+
+use crate::tool::ToolOutput;
+use kith_protocol::event::{ShellJob, ShellJobStatus, ShellJobView};
+use std::collections::VecDeque;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
+
+/// Characters of output kept in memory per job.
+pub const MAX_JOB_OUTPUT_CHARS: usize = 30_000;
+/// How long a stop request waits for the process to exit before forcing it (K-213).
+pub const JOB_STOP_GRACE: Duration = Duration::from_millis(2_000);
+
+/// Receives job lifecycle notices so the daemon can broadcast them on the session event stream.
+pub trait ShellJobNotifier: Send + Sync {
+    /// A job was registered with the session.
+    fn started(&self, job: &ShellJob);
+    /// A registered job produced output.
+    fn output(&self, job_id: &str, chunk: &str);
+    /// A registered job finished, failed, or was stopped.
+    fn finished(&self, job: &ShellJob);
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Shared handle to one session's background shell jobs. Cloning shares the same registry.
+#[derive(Clone)]
+pub struct ShellJobs {
+    inner: Arc<ShellJobsInner>,
+}
+
+/// Weak writer used by monitor tasks: appends output and records completion without keeping a
+/// dropped session's registry alive.
+#[derive(Clone)]
+pub struct JobSink {
+    inner: Weak<ShellJobsInner>,
+}
+
+struct ShellJobsInner {
+    state: Mutex<JobsState>,
+    /// Serializes appends to the session output file.
+    file_lock: Mutex<()>,
+    notifier: Mutex<Option<Arc<dyn ShellJobNotifier>>>,
+    output_file: Mutex<Option<PathBuf>>,
+}
+
+struct JobsState {
+    seq: u64,
+    /// Registered jobs in creation order.
+    jobs: Vec<Arc<JobSlot>>,
+}
+
+impl Default for ShellJobs {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(ShellJobsInner {
+                state: Mutex::new(JobsState { seq: 0, jobs: Vec::new() }),
+                file_lock: Mutex::new(()),
+                notifier: Mutex::new(None),
+                output_file: Mutex::new(None),
+            }),
+        }
+    }
+}
+
+impl ShellJobs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A sink that pushes output and completion into this registry while it is alive.
+    pub fn sink(&self) -> JobSink {
+        JobSink { inner: Arc::downgrade(&self.inner) }
+    }
+
+    /// Attach the notifier that receives output and finished events for registered jobs.
+    pub fn set_notifier(&self, notifier: Arc<dyn ShellJobNotifier>) {
+        *lock(&self.inner.notifier) = Some(notifier);
+    }
+
+    /// Attach `notifier` only when none is set yet (the turn's sink is rebound per turn).
+    pub fn set_notifier_if_missing(&self, notifier: Arc<dyn ShellJobNotifier>) {
+        let mut slot = lock(&self.inner.notifier);
+        if slot.is_none() {
+            *slot = Some(notifier);
+        }
+    }
+
+    /// Whether a lifecycle notifier is already attached.
+    pub fn has_notifier(&self) -> bool {
+        lock(&self.inner.notifier).is_some()
+    }
+
+    /// Set the per-session file that receives output evicted from the in-memory window.
+    pub fn set_output_file(&self, path: PathBuf) {
+        *lock(&self.inner.output_file) = Some(path.clone());
+        for slot in lock(&self.inner.state).jobs.clone() {
+            lock(&slot.state).output_file = Some(path.clone());
+        }
+    }
+
+    /// The session output file, if one was set.
+    pub fn output_file(&self) -> Option<PathBuf> {
+        lock(&self.inner.output_file).clone()
+    }
+
+    /// Register `slot` as a visible job and assign it the next `job-N` handle.
+    pub(crate) fn register(&self, slot: &Arc<JobSlot>, backgrounded: bool) -> String {
+        let mut state = lock(&self.inner.state);
+        state.seq += 1;
+        let id = format!("job-{}", state.seq);
+        let already_finished = {
+            let mut s = lock(&slot.state);
+            s.id = Some(id.clone());
+            s.backgrounded = backgrounded;
+            s.output_file = lock(&self.inner.output_file).clone();
+            s.status != ShellJobStatus::Running
+        };
+        state.jobs.push(Arc::clone(slot));
+        drop(state);
+        self.emit_started(slot);
+        if already_finished {
+            // A fast command exited before it could be registered.
+            self.emit_finished(slot);
+        }
+        id
+    }
+
+    /// All registered jobs in creation order, with the output currently kept in memory.
+    pub fn list(&self) -> Vec<ShellJobView> {
+        let jobs = lock(&self.inner.state).jobs.clone();
+        jobs.iter().map(|slot| slot.view()).collect()
+    }
+
+    /// The slot of a registered job, for reading or stopping it.
+    pub fn slot_of(&self, job_id: &str) -> Option<Arc<JobSlot>> {
+        lock(&self.inner.state).jobs.iter().find(|slot| slot.id().as_deref() == Some(job_id)).cloned()
+    }
+
+    pub fn get(&self, job_id: &str) -> Option<ShellJobView> {
+        self.slot_of(job_id).map(|slot| slot.view())
+    }
+
+    /// Stop a registered job: ask it to exit, then force the kill after the grace period.
+    /// Returns the job's final state, or `None` when the handle is unknown.
+    pub async fn stop(&self, job_id: &str) -> Option<ShellJob> {
+        let slot = self.slot_of(job_id)?;
+        self.stop_slot(&slot, JOB_STOP_GRACE).await;
+        Some(slot.meta())
+    }
+
+    /// Stop `slot` with the given grace period. Stopping a finished job is a no-op.
+    pub async fn stop_slot(&self, slot: &Arc<JobSlot>, grace: Duration) {
+        let Some(pid) = slot.mark_stopped() else {
+            return;
+        };
+        if stop_process::ask_exit(pid) {
+            if !wait_on(slot, grace).await {
+                stop_process::force_kill(pid);
+                wait_on(slot, Duration::from_secs(2)).await;
+            }
+        } else {
+            stop_process::force_kill(pid);
+            wait_on(slot, Duration::from_secs(2)).await;
+        }
+        // Make sure no descendant the job left behind survives it.
+        stop_process::force_kill(pid);
+    }
+
+    /// Read output appended since the previous read and advance the shared read cursor.
+    pub fn read_new(&self, slot: &Arc<JobSlot>) -> ToolOutput {
+        let (meta, text, gap, spill) = {
+            let mut s = lock(&slot.state);
+            let ring_len = s.ring.len() as u64;
+            let ring_start = s.produced.saturating_sub(ring_len);
+            let mut gap = 0u64;
+            let mut text = String::new();
+            if s.cursor < ring_start {
+                // The reader fell behind the in-memory window.
+                gap = ring_start - s.cursor;
+                text.extend(s.ring.iter());
+                s.cursor = s.produced;
+            } else if s.cursor < s.produced {
+                let offset = (s.cursor - ring_start) as usize;
+                let take = (s.produced - s.cursor) as usize;
+                text.extend(s.ring.iter().skip(offset).take(take));
+                s.cursor = s.produced;
+            }
+            (s.meta(), text, gap, s.output_file.clone())
+        };
+        let mut out = job_header(&meta);
+        if gap > 0 {
+            match spill {
+                Some(path) => out.push_str(&format!(
+                    "\n[{gap} earlier characters are no longer in memory; full output is in {}]",
+                    path.display()
+                )),
+                None => out.push_str(&format!("\n[{gap} earlier characters are no longer available]")),
+            }
+        }
+        if text.is_empty() {
+            out.push_str("\n(no new output)");
+        } else {
+            out.push('\n');
+            out.push_str(&text);
+        }
+        if meta.status == ShellJobStatus::Running {
+            out.push_str("\n(finish with action \"status\" to check again, or \"stop\" to end it)");
+        }
+        ToolOutput::ok(out)
+    }
+
+    fn emit_started(&self, slot: &Arc<JobSlot>) {
+        if slot.id().is_some()
+            && let Some(notifier) = lock(&self.inner.notifier).clone()
+        {
+            notifier.started(&slot.meta());
+        }
+    }
+
+    fn emit_finished(&self, slot: &Arc<JobSlot>) {
+        if slot.id().is_some()
+            && let Some(notifier) = lock(&self.inner.notifier).clone()
+        {
+            notifier.finished(&slot.meta());
+        }
+    }
+}
+
+impl JobSink {
+    /// Append a chunk read from one pipe of `slot`; notifies when the job is registered.
+    pub fn push(&self, slot: &Arc<JobSlot>, chunk: &str, stderr: bool) {
+        if chunk.is_empty() {
+            return;
+        }
+        let mut text = chunk.to_owned();
+        let (job_id, overflow, path) = {
+            let mut s = lock(&slot.state);
+            if stderr {
+                if let Some(captured) = &mut s.captured {
+                    captured.stderr.push_str(chunk);
+                }
+                if !s.stderr_marker {
+                    s.stderr_marker = true;
+                    text.insert_str(0, "\n[stderr]\n");
+                }
+            } else if let Some(captured) = &mut s.captured {
+                captured.stdout.push_str(chunk);
+            }
+            s.produced = s.produced.saturating_add(text.chars().count() as u64);
+            s.ring.extend(text.chars());
+            let mut overflow = String::new();
+            while s.ring.len() > MAX_JOB_OUTPUT_CHARS {
+                overflow.push(s.ring.pop_front().unwrap_or_default());
+            }
+            (s.id.clone(), overflow, s.output_file.clone())
+        };
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        if !overflow.is_empty()
+            && let Some(path) = path
+        {
+            spill(&inner.file_lock, &path, &overflow);
+        }
+        if let Some(id) = job_id
+            && let Some(notifier) = lock(&inner.notifier).clone()
+        {
+            notifier.output(&id, chunk);
+        }
+    }
+
+    /// Record the process exit status and notify once for a registered job.
+    pub fn finish(&self, slot: &Arc<JobSlot>, exit_code: Option<i32>) {
+        if !slot.finish_state(exit_code) {
+            return;
+        }
+        slot.finished.notify_waiters();
+        if let Some(inner) = self.inner.upgrade() {
+            ShellJobs { inner }.emit_finished(slot);
+        }
+    }
+}
+
+fn spill(file_lock: &Mutex<()>, path: &Path, text: &str) {
+    let _guard = lock(file_lock);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(text.as_bytes());
+    }
+}
+
+impl Drop for ShellJobsInner {
+    fn drop(&mut self) {
+        let jobs = self.state.lock().unwrap_or_else(PoisonError::into_inner).jobs.clone();
+        for slot in jobs {
+            if !slot.is_finished()
+                && let Some(pid) = slot.pid()
+            {
+                stop_process::force_kill(pid);
+            }
+        }
+    }
+}
+
+pub(crate) fn job_header(job: &ShellJob) -> String {
+    match job.status {
+        ShellJobStatus::Running => format!("[job {}: running]", job.id),
+        ShellJobStatus::Stopped => format!("[job {}: stopped by user]", job.id),
+        ShellJobStatus::Completed => {
+            format!("[job {}: completed, exit {}]", job.id, job.exit_code.unwrap_or(0))
+        }
+        ShellJobStatus::Failed => match job.exit_code {
+            Some(code) => format!("[job {}: failed, exit {code}]", job.id),
+            None => format!("[job {}: failed, killed]", job.id),
+        },
+    }
+}
+
+/// Wait until `slot` finishes or `timeout` elapses. Returns whether it finished.
+pub(crate) async fn wait_on(slot: &Arc<JobSlot>, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if slot.is_finished() {
+            return true;
+        }
+        let notified = slot.finished.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if slot.is_finished() {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return slot.is_finished();
+        }
+        if tokio::time::timeout(remaining, notified).await.is_err() {
+            return slot.is_finished();
+        }
+    }
+}
+
+/// Full pipe output held for a foreground call until it returns or is promoted.
+#[derive(Default)]
+struct Captured {
+    stdout: String,
+    stderr: String,
+}
+
+struct SlotState {
+    id: Option<String>,
+    command: String,
+    status: ShellJobStatus,
+    exit_code: Option<i32>,
+    started_at: i64,
+    finished_at: Option<i64>,
+    backgrounded: bool,
+    stopped: bool,
+    pid: Option<u32>,
+    /// Most recent output (at most [`MAX_JOB_OUTPUT_CHARS`] characters), streams merged
+    /// with a one-time `[stderr]` marker.
+    ring: VecDeque<char>,
+    /// Total characters ever produced into the ring (including evicted ones).
+    produced: u64,
+    /// Characters already returned to the model by `shell_job` reads.
+    cursor: u64,
+    /// Whether a stderr marker has been written into the ring yet.
+    stderr_marker: bool,
+    /// Session output file that receives evicted output (set once registered).
+    output_file: Option<PathBuf>,
+    /// Complete stdout/stderr of a foreground call until it returns or is promoted.
+    captured: Option<Captured>,
+}
+
+impl SlotState {
+    fn meta(&self) -> ShellJob {
+        ShellJob {
+            id: self.id.clone().unwrap_or_default(),
+            command: self.command.clone(),
+            status: self.status,
+            exit_code: self.exit_code,
+            started_at: self.started_at,
+            finished_at: self.finished_at,
+            backgrounded: self.backgrounded,
+        }
+    }
+}
+
+/// One shell process with its output buffer and lifecycle state.
+pub struct JobSlot {
+    state: Mutex<SlotState>,
+    finished: Notify,
+    /// Set once the stop path has signalled the process.
+    stopping: AtomicBool,
+}
+
+impl JobSlot {
+    /// Create a slot. `capture_full` keeps complete stdout and stderr for a foreground call
+    /// until it returns or is promoted to the background.
+    pub(crate) fn new(command: String, capture_full: bool) -> Self {
+        Self {
+            state: Mutex::new(SlotState {
+                id: None,
+                command,
+                status: ShellJobStatus::Running,
+                exit_code: None,
+                started_at: now_ms(),
+                finished_at: None,
+                backgrounded: false,
+                stopped: false,
+                pid: None,
+                ring: VecDeque::new(),
+                produced: 0,
+                cursor: 0,
+                stderr_marker: false,
+                output_file: None,
+                captured: capture_full.then(Captured::default),
+            }),
+            finished: Notify::new(),
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn set_pid(&self, pid: Option<u32>) {
+        lock(&self.state).pid = pid;
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        lock(&self.state).pid
+    }
+
+    /// The handle assigned once registered.
+    pub fn id(&self) -> Option<String> {
+        lock(&self.state).id.clone()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        lock(&self.state).status != ShellJobStatus::Running
+    }
+
+    pub fn status(&self) -> ShellJobStatus {
+        lock(&self.state).status
+    }
+
+    pub fn meta(&self) -> ShellJob {
+        lock(&self.state).meta()
+    }
+
+    pub fn view(&self) -> ShellJobView {
+        let s = lock(&self.state);
+        ShellJobView { job: s.meta(), output: s.ring.iter().collect() }
+    }
+
+    /// Whether the owner asked this job to stop.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    /// Mark the job as owner-stopped and return its process id to signal.
+    fn mark_stopped(&self) -> Option<u32> {
+        let mut s = lock(&self.state);
+        if s.status != ShellJobStatus::Running {
+            return None;
+        }
+        s.stopped = true;
+        self.stopping.store(true, Ordering::Release);
+        s.pid
+    }
+
+    /// Take the captured stdout and stderr of a foreground call.
+    pub(crate) fn take_captured(&self) -> (String, String) {
+        let mut s = lock(&self.state);
+        let captured = s.captured.take().unwrap_or_default();
+        (captured.stdout, captured.stderr)
+    }
+
+    /// The foreground call's merged output so far, for the promotion reply: captured
+    /// stdout/stderr when still capturing, otherwise the merged in-memory window.
+    pub(crate) fn seen_output(&self) -> String {
+        let s = lock(&self.state);
+        match &s.captured {
+            Some(c) => {
+                let mut text = c.stdout.clone();
+                if !c.stderr.is_empty() {
+                    text.push_str("\n[stderr]\n");
+                    text.push_str(&c.stderr);
+                }
+                text
+            }
+            None => s.ring.iter().collect(),
+        }
+    }
+
+    /// Move a foreground slot into the background: keep the buffered window as the job's unread
+    /// history and stop keeping a full in-memory copy.
+    pub(crate) fn promote(&self) {
+        let mut s = lock(&self.state);
+        s.captured = None;
+        let window_len = s.ring.len() as u64;
+        s.cursor = s.produced.saturating_sub(window_len);
+    }
+
+    /// Record the exit status. Returns `false` when the slot had already finished.
+    fn finish_state(&self, exit_code: Option<i32>) -> bool {
+        let mut s = lock(&self.state);
+        if s.status != ShellJobStatus::Running {
+            return false;
+        }
+        s.exit_code = exit_code;
+        s.finished_at = Some(now_ms());
+        s.status = if s.stopped {
+            ShellJobStatus::Stopped
+        } else if exit_code == Some(0) {
+            ShellJobStatus::Completed
+        } else {
+            ShellJobStatus::Failed
+        };
+        true
+    }
+}
+
+/// Kill the process group or tree rooted at `pid` immediately.
+pub(crate) fn force_stop_group(pid: u32) {
+    stop_process::force_kill(pid);
+}
+
+/// Process signalling used to stop a job together with the children it started.
+mod stop_process {
+    /// Ask the job's process group to exit gracefully. Returns `false` where no graceful stop
+    /// exists (Windows), so the caller kills immediately.
+    #[cfg(unix)]
+    pub fn ask_exit(pid: u32) -> bool {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        killpg(Pid::from_raw(pid as i32), Signal::SIGTERM).is_ok()
+    }
+
+    #[cfg(unix)]
+    pub fn force_kill(pid: u32) {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+    }
+
+    #[cfg(not(unix))]
+    pub fn ask_exit(_pid: u32) -> bool {
+        false
+    }
+
+    #[cfg(not(unix))]
+    pub fn force_kill(pid: u32) {
+        // `taskkill /T` ends the child processes the shell started as well.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_keeps_the_latest_window_and_spills_the_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.log");
+        let jobs = ShellJobs::new();
+        jobs.set_output_file(file.clone());
+        let slot = Arc::new(JobSlot::new("cmd".into(), false));
+        jobs.register(&slot, false);
+        let sink = jobs.sink();
+        sink.push(&slot, &"a".repeat(MAX_JOB_OUTPUT_CHARS + 4), false);
+        sink.push(&slot, "tail", false);
+        let view = jobs.get("job-1").unwrap();
+        assert_eq!(view.output.chars().count(), MAX_JOB_OUTPUT_CHARS);
+        assert!(view.output.ends_with("tail"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "aaaaaaaa");
+    }
+
+    #[test]
+    fn read_returns_only_new_output_since_the_last_read() {
+        let jobs = ShellJobs::new();
+        let slot = Arc::new(JobSlot::new("cmd".into(), false));
+        jobs.register(&slot, true);
+        let sink = jobs.sink();
+        sink.push(&slot, "one\n", false);
+        let first = jobs.read_new(&slot);
+        assert!(first.content.contains("[job job-1: running]"));
+        assert!(first.content.contains("one"));
+        assert!(first.content.contains("check again"));
+        sink.push(&slot, "two\n", false);
+        let second = jobs.read_new(&slot);
+        assert!(second.content.contains("two") && !second.content.contains("one"));
+        assert!(jobs.read_new(&slot).content.contains("(no new output)"));
+    }
+
+    #[test]
+    fn read_reports_dropped_history_with_the_output_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.log");
+        let jobs = ShellJobs::new();
+        jobs.set_output_file(file.clone());
+        let slot = Arc::new(JobSlot::new("cmd".into(), false));
+        jobs.register(&slot, true);
+        let sink = jobs.sink();
+        sink.push(&slot, &"x".repeat(MAX_JOB_OUTPUT_CHARS + 100), false);
+        let read = jobs.read_new(&slot);
+        assert!(read.content.contains("100 earlier characters are no longer in memory"));
+        assert!(read.content.contains(&file.display().to_string()));
+    }
+
+    #[test]
+    fn finished_status_is_completed_failed_or_stopped() {
+        let jobs = ShellJobs::new();
+        let sink = jobs.sink();
+        let ok = Arc::new(JobSlot::new("ok".into(), false));
+        jobs.register(&ok, true);
+        sink.finish(&ok, Some(0));
+        assert_eq!(jobs.get("job-1").unwrap().job.status, ShellJobStatus::Completed);
+        let bad = Arc::new(JobSlot::new("bad".into(), false));
+        jobs.register(&bad, true);
+        sink.finish(&bad, Some(3));
+        assert_eq!(jobs.get("job-2").unwrap().job.status, ShellJobStatus::Failed);
+        let stopped = Arc::new(JobSlot::new("stop".into(), false));
+        jobs.register(&stopped, true);
+        let _ = stopped.mark_stopped();
+        sink.finish(&stopped, None);
+        assert_eq!(jobs.get("job-3").unwrap().job.status, ShellJobStatus::Stopped);
+        assert!(jobs.read_new(&stopped).content.contains("stopped by user"));
+    }
+
+    #[test]
+    fn foreground_capture_keeps_streams_apart_until_promoted() {
+        let jobs = ShellJobs::new();
+        let slot = Arc::new(JobSlot::new("cmd".into(), true));
+        let sink = jobs.sink();
+        sink.push(&slot, "out", false);
+        sink.push(&slot, "err", true);
+        assert_eq!(slot.seen_output(), "out\n[stderr]\nerr");
+        slot.promote();
+        let (stdout, stderr) = slot.take_captured();
+        assert!(stdout.is_empty() && stderr.is_empty());
+        let read = jobs.read_new(&slot);
+        assert!(read.content.contains("out") && read.content.contains("err"));
+    }
+}

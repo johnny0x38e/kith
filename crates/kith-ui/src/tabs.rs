@@ -2,7 +2,7 @@
 #![cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 
 use kith_protocol::config::PreviewLayout;
-use kith_protocol::ids::{ArtifactId, ToolCallId};
+use kith_protocol::ids::{ArtifactId, SessionId, ToolCallId};
 
 /// What a closable tab shows. Equal kinds are the same tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +29,10 @@ pub(super) enum TabKind {
         artifact_id: Option<ArtifactId>,
         rel_path: String,
     },
-    Task(ToolCallId),
+    /// A background shell job of this session (K-179 / K-213).
+    ShellJob(String),
+    /// A subagent child session of this session (K-213).
+    Subagent(SessionId),
     Todo(String),
     Terminal,
 }
@@ -42,7 +45,8 @@ impl TabKind {
             | Self::TurnDiff { rel_path, .. }
             | Self::File { rel_path }
             | Self::Artifact { rel_path, .. } => rel_path,
-            Self::Task(id) => return id.as_str().to_owned(),
+            Self::ShellJob(id) => return id.clone(),
+            Self::Subagent(id) => return id.as_str().to_owned(),
             Self::Todo(id) => return id.clone(),
             Self::Terminal => return String::new(),
         };

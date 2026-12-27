@@ -951,6 +951,7 @@ mod tests {
             resolved_prompts: resolved,
             classifier_decisions: Default::default(),
             process_timings: Default::default(),
+            shell_jobs: vec![],
         }
     }
 

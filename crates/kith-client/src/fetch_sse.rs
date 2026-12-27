@@ -824,6 +824,48 @@ impl FetchSse {
         Ok(resp.checkpoints)
     }
 
+    pub async fn list_shell_jobs(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::event::ShellJobView>, ClientError> {
+        let body: kith_protocol::event::ShellJobList =
+            self.json("GET", &format!("/v1/sessions/{session}/jobs"), None).await?;
+        Ok(body.jobs)
+    }
+
+    pub async fn stop_shell_job(
+        &self,
+        session: &SessionId,
+        job: &str,
+    ) -> Result<kith_protocol::event::ShellJob, ClientError> {
+        self.json("POST", &format!("/v1/sessions/{session}/jobs/{job}/stop"), None).await
+    }
+
+    pub async fn list_subagents(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::event::SubagentTask>, ClientError> {
+        let body: kith_protocol::event::SubagentTaskList =
+            self.json("GET", &format!("/v1/sessions/{session}/subagents"), None).await?;
+        Ok(body.tasks)
+    }
+
+    pub async fn stop_subagent(
+        &self,
+        session: &SessionId,
+        child: &SessionId,
+    ) -> Result<kith_protocol::event::SubagentStopResult, ClientError> {
+        self.json("POST", &format!("/v1/sessions/{session}/subagents/{child}/stop"), None).await
+    }
+
+    pub async fn subagent_detail(
+        &self,
+        session: &SessionId,
+        child: &SessionId,
+    ) -> Result<kith_protocol::event::SubagentDetail, ClientError> {
+        self.json("GET", &format!("/v1/sessions/{session}/subagents/{child}"), None).await
+    }
+
     pub async fn restore_checkpoint(
         &self,
         session: &SessionId,

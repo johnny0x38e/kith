@@ -36,6 +36,7 @@ use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin, ToolRe
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolRegistry, ToolSpec, UserQuestionBroker};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -267,6 +268,9 @@ pub struct Agent {
     pub environment_prompt: String,
     /// OS sandbox copied into each shell invocation. Off until the service fills it from settings.
     pub sandbox: Arc<Mutex<kith_tools::SandboxRuntime>>,
+    /// Running child sessions by child id, so the owner can stop one (K-213). Shared with
+    /// subagents spawned by this agent.
+    pub subagent_cancels: SubagentCancels,
 }
 
 impl Agent {
@@ -300,6 +304,7 @@ impl Agent {
             plugin_prompt: String::new(),
             environment_prompt: String::new(),
             sandbox: Arc::new(Mutex::new(kith_tools::SandboxRuntime::off())),
+            subagent_cancels: SubagentCancels::default(),
         }
     }
 
@@ -404,6 +409,7 @@ impl Agent {
         prompt: Message,
         cancel: CancellationToken,
     ) -> Result<StopReason, AgentError> {
+        self.attach_job_notifier(session);
         session.turn += 1;
         session.last_turn_steps = 0;
         session.turn_usage = Usage::default();
@@ -1214,6 +1220,7 @@ impl Agent {
                         .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
                         .with_read_tracker(session.read_tracker.clone())
                         .with_todo_list(session.todo_list.clone())
+                        .with_jobs(session.shell_jobs.clone())
                         .with_sandbox(self.sandbox_runtime());
                     if let Some(broker) = self.wrapped_question_broker() {
                         ctx = ctx.with_question_broker(broker);
@@ -1677,12 +1684,18 @@ impl Agent {
                                             child: sub.session.id.clone(),
                                             name: sub.spec_name.clone(),
                                             task: sub.prompt.clone(),
+                                            tool_call_id: Some(sub.id.clone()),
                                         },
                                     });
                                     let run_res = match ensure_persisted_child(&sub).await {
                                         Ok(()) => {
-                                            let prompt = sub.prompt.clone();
-                                            sub.child.run_turn(&mut sub.session, prompt, cancel).await
+                                            let guard = begin_child_turn(&sub.child, &sub.session.id, &cancel);
+                                            let result = sub
+                                                .child
+                                                .run_turn(&mut sub.session, sub.prompt.clone(), guard.token())
+                                                .await;
+                                            drop(guard);
+                                            result
                                         }
                                         Err(err) => Err(AgentError::Store(err)),
                                     };
@@ -1694,11 +1707,14 @@ impl Agent {
                                         .find(|m| m.role == Role::Assistant && !m.text().is_empty())
                                         .map(|m| m.text())
                                         .unwrap_or_else(|| "(subagent produced no final message)".into());
+                                    let stop = run_res.as_ref().ok().copied();
                                     sink.emit(AgentEvent::ItemCompleted {
                                         item_id: sub.subagent_item_id,
                                         item: ItemDone::Subagent {
                                             child: sub.session.id.clone(),
                                             summary: summary.clone(),
+                                            tool_call_id: Some(sub.id.clone()),
+                                            stop_reason: stop,
                                         },
                                     });
                                     (summary, run_res)
@@ -1868,6 +1884,7 @@ impl Agent {
             .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
             .with_read_tracker(session.read_tracker.clone())
             .with_todo_list(session.todo_list.clone())
+            .with_jobs(session.shell_jobs.clone())
             .with_sandbox(self.sandbox_runtime());
         if let Some(broker) = self.wrapped_question_broker() {
             ctx = ctx.with_question_broker(broker);
@@ -2347,6 +2364,7 @@ impl Agent {
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
         cs.config = parent.config.clone();
         cs.active_checkpoint = parent.active_checkpoint.clone();
+        child.subagent_cancels = self.subagent_cancels.clone();
 
         let subagent_item_id = ItemId::new(parent.fresh_id("item"));
         Ok(PreparedSubagent {
@@ -2376,10 +2394,16 @@ impl Agent {
                     child: sub.session.id.clone(),
                     name: sub.spec_name.clone(),
                     task: sub.prompt.clone(),
+                    tool_call_id: None,
                 },
             });
             let result = match ensure_persisted_child(&sub).await {
-                Ok(()) => sub.child.run_turn(&mut sub.session, sub.prompt.clone(), cancel.clone()).await,
+                Ok(()) => {
+                    let guard = begin_child_turn(&sub.child, &sub.session.id, cancel);
+                    let result = sub.child.run_turn(&mut sub.session, sub.prompt.clone(), guard.token()).await;
+                    drop(guard);
+                    result
+                }
                 Err(err) => Err(AgentError::Store(err)),
             };
             parent.turn_usage.add(&sub.session.turn_usage);
@@ -2394,11 +2418,16 @@ impl Agent {
                 .find(|m| m.role == Role::Assistant && !m.text().is_empty())
                 .map(|m| m.text())
                 .unwrap_or_else(|| "(subagent produced no final message)".into());
+            let stop_reason = result.map_err(|e| e.to_string())?;
             self.sink.emit(AgentEvent::ItemCompleted {
                 item_id: sub.subagent_item_id,
-                item: ItemDone::Subagent { child: sub.session.id.clone(), summary: summary.clone() },
+                item: ItemDone::Subagent {
+                    child: sub.session.id.clone(),
+                    summary: summary.clone(),
+                    tool_call_id: None,
+                    stop_reason: Some(stop_reason),
+                },
             });
-            let stop_reason = result.map_err(|e| e.to_string())?;
             let check = return_check(parent, &sub.spec_name, &sub.prompt, &summary);
             let warning = self.check_subagent_return(parent, &check).await;
             let payload = SubagentResult {
@@ -2411,6 +2440,109 @@ impl Agent {
             };
             serde_json::to_string(&payload).map_err(|e| e.to_string())
         })
+    }
+}
+
+/// Registry of running child-session cancellation tokens (K-213). Stopping a subagent cancels
+/// its own token without touching other children or the parent turn.
+#[derive(Clone, Default)]
+pub struct SubagentCancels {
+    inner: Arc<Mutex<HashMap<SessionId, CancellationToken>>>,
+}
+
+impl SubagentCancels {
+    fn insert(&self, child: SessionId, token: CancellationToken) {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(child, token);
+    }
+
+    fn remove(&self, child: &SessionId) {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(child);
+    }
+
+    /// Cancel one running child session. Returns whether such a child was running.
+    pub fn stop(&self, child: &SessionId) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.get(child) {
+            Some(token) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Running child ids.
+    pub fn running(&self) -> Vec<SessionId> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect()
+    }
+}
+
+/// Register a running child with its own stop token linked to the parent turn's cancel token.
+/// Dropping the returned guard removes the child and cancels its stop token.
+struct ChildTurnGuard {
+    cancels: SubagentCancels,
+    child: SessionId,
+    stop: CancellationToken,
+    linked: CancellationToken,
+    forwarder: tokio::task::JoinHandle<()>,
+}
+
+impl ChildTurnGuard {
+    /// The token to run the child's turn with: cancels on turn stop or owner stop.
+    fn token(&self) -> CancellationToken {
+        self.linked.clone()
+    }
+}
+
+impl Drop for ChildTurnGuard {
+    fn drop(&mut self) {
+        self.forwarder.abort();
+        self.stop.cancel();
+        self.cancels.remove(&self.child);
+    }
+}
+
+fn begin_child_turn(child: &Agent, child_id: &SessionId, parent: &CancellationToken) -> ChildTurnGuard {
+    let stop = CancellationToken::new();
+    let linked = CancellationToken::new();
+    child.subagent_cancels.insert(child_id.clone(), stop.clone());
+    let forward_parent = linked.clone();
+    let parent = parent.clone();
+    let stop_watch = stop.clone();
+    let forwarder = tokio::spawn(async move {
+        tokio::select! {
+            _ = parent.cancelled() => forward_parent.cancel(),
+            _ = stop_watch.cancelled() => forward_parent.cancel(),
+        }
+    });
+    ChildTurnGuard { cancels: child.subagent_cancels.clone(), child: child_id.clone(), stop, linked, forwarder }
+}
+
+/// Bridges background shell job lifecycle notices to the turn's event sink (K-179).
+struct SinkJobNotifier {
+    sink: Arc<dyn EventSink>,
+}
+
+impl kith_tools::ShellJobNotifier for SinkJobNotifier {
+    fn started(&self, job: &kith_protocol::event::ShellJob) {
+        self.sink.emit(AgentEvent::ShellJobStarted { job: job.clone() });
+    }
+
+    fn output(&self, job_id: &str, chunk: &str) {
+        self.sink.emit(AgentEvent::ShellJobOutput { job_id: job_id.to_owned(), chunk: chunk.to_owned() });
+    }
+
+    fn finished(&self, job: &kith_protocol::event::ShellJob) {
+        self.sink.emit(AgentEvent::ShellJobFinished { job: job.clone() });
+    }
+}
+
+impl Agent {
+    /// Route the session's background shell job events through this agent's sink once.
+    fn attach_job_notifier(&self, session: &SessionState) {
+        if !session.shell_jobs.has_notifier() {
+            session.shell_jobs.set_notifier_if_missing(Arc::new(SinkJobNotifier { sink: Arc::clone(&self.sink) }));
+        }
     }
 }
 
