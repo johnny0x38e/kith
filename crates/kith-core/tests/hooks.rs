@@ -357,8 +357,11 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
         other => panic!("unexpected {other:?}"),
     }
 
-    // 2. Rewrite shell `echo hi` (Exec) -> `rm -rf /tmp/nonexistent_kith_test` (Critical):
+    // 2. Rewrite shell `echo hi` (Exec) -> `sudo rm -rf /tmp/nonexistent_kith_test` (Critical):
     // even in Auto mode with an always-allow classifier, Critical MUST still ask the human.
+    // The rewritten command must stay Critical under both analyzers (bash on Unix/Git Bash,
+    // PowerShell on Windows, where `rm` is a Remove-Item alias and `-rf` is not recursive), so
+    // it is prefixed with `sudo`, which both analyzers classify as Critical.
     let provider = Arc::new(FakeProvider::new(vec![
         FakeOutcome::tool("c1", "shell", json!({"command": "echo hi"})),
         FakeOutcome::text("blocked by human"),
@@ -371,7 +374,7 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
     agent.auto = Some(Arc::new(AllowClassifier));
     agent.hooks.push(Arc::new(RewriteInputHook {
         tool: "shell",
-        new_input: json!({"command": "rm -rf /tmp/nonexistent_kith_test"}),
+        new_input: json!({"command": "sudo rm -rf /tmp/nonexistent_kith_test"}),
     }));
     let mut s = SessionState::new("s-rewrite-ask", dir.path(), PermissionEngine::new(PermissionMode::Auto, vec![]));
     agent.run_turn(&mut s, "run echo".into(), CancellationToken::new()).await.unwrap();
