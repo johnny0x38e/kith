@@ -410,13 +410,12 @@ impl AppView {
             header_row,
         );
 
-        // Links are references, not artifacts, so there is no link filter.
-        let kind_options: [(Option<ArtifactKind>, &'static str); 6] = [
+        // Code and links are not collected as artifacts, so they have no filter chips.
+        let kind_options: [(Option<ArtifactKind>, &'static str); 5] = [
             (None, "artifacts-filter-all"),
             (Some(ArtifactKind::Image), "artifacts-kind-image"),
             (Some(ArtifactKind::Document), "artifacts-kind-document"),
             (Some(ArtifactKind::Media), "artifacts-kind-media"),
-            (Some(ArtifactKind::Code), "artifacts-kind-code"),
             (Some(ArtifactKind::Other), "artifacts-kind-other"),
         ];
         let mut filter_bar = h_flex().w_full().min_w_0().flex_wrap().items_center().gap(px(tokens::SPACE_1));

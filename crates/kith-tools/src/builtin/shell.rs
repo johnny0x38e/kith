@@ -606,12 +606,7 @@ mod tests {
         drop(ctx);
         tokio::time::sleep(Duration::from_millis(300)).await;
         // The process group is gone; signalling it reports no such process.
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &format!("-{pid}")])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        let alive = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), None).is_ok();
         assert!(!alive, "job process group {pid} still alive");
     }
 

@@ -968,9 +968,23 @@ impl HttpSseTransport {
     }
 
     pub async fn edit_message(&self, session: &SessionId, entry_id: &EntryId, text: String) -> Result<(), ClientError> {
+        self.edit_message_with_restore(session, entry_id, text, None).await
+    }
+
+    pub async fn edit_message_with_restore(
+        &self,
+        session: &SessionId,
+        entry_id: &EntryId,
+        text: String,
+        restore_checkpoint: Option<&CheckpointId>,
+    ) -> Result<(), ClientError> {
+        let body = match restore_checkpoint {
+            Some(cid) => json!({ "entry_id": entry_id, "text": text, "restore_checkpoint": cid }),
+            None => json!({ "entry_id": entry_id, "text": text }),
+        };
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/edit"))))
-            .json(&json!({ "entry_id": entry_id, "text": text }))
+            .json(&body)
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

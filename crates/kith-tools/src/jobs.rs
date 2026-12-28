@@ -212,6 +212,8 @@ impl ShellJobs {
 
     /// Set the per-session file that receives output evicted from the in-memory window.
     pub fn set_output_file(&self, path: PathBuf) {
+        let existing = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        *lock(&self.inner.spilled_bytes) = existing;
         *lock(&self.inner.output_file) = Some(path.clone());
         for slot in lock(&self.inner.state).jobs.clone() {
             lock(&slot.state).output_file = Some(path.clone());
@@ -225,23 +227,31 @@ impl ShellJobs {
 
     /// Register `slot` as a visible job and assign it the next `job-N` handle.
     pub(crate) fn register(&self, slot: &Arc<JobSlot>, backgrounded: bool) -> String {
+        let _notify = lock(&slot.notify_lock);
         let mut state = lock(&self.inner.state);
         state.seq += 1;
         let id = format!("job-{}", state.seq);
-        let already_finished = {
+        let (meta, backlog, already_finished) = {
             let mut s = lock(&slot.state);
             s.id = Some(id.clone());
             s.backgrounded = backgrounded;
             s.output_file = lock(&self.inner.output_file).clone();
-            s.status != ShellJobStatus::Running
+            let backlog: String = s.ring.iter().collect();
+            let already_finished = s.status != ShellJobStatus::Running;
+            (s.meta(), backlog, already_finished)
         };
         state.jobs.push(Arc::clone(slot));
         prune_finished(&mut state.jobs);
         drop(state);
-        self.emit_started(slot);
-        if already_finished {
-            // A fast command exited before it could be registered.
-            self.emit_finished(slot);
+        if let Some(notifier) = lock(&self.inner.notifier).clone() {
+            notifier.started(&meta);
+            if !backlog.is_empty() {
+                notifier.output(&id, &backlog);
+            }
+            if already_finished {
+                // A fast command exited before it could be registered.
+                notifier.finished(&meta);
+            }
         }
         id
     }
@@ -333,14 +343,6 @@ impl ShellJobs {
         ToolOutput::ok(out)
     }
 
-    fn emit_started(&self, slot: &Arc<JobSlot>) {
-        if slot.id().is_some()
-            && let Some(notifier) = lock(&self.inner.notifier).clone()
-        {
-            notifier.started(&slot.meta());
-        }
-    }
-
     fn emit_finished(&self, slot: &Arc<JobSlot>) {
         if slot.id().is_some()
             && let Some(notifier) = lock(&self.inner.notifier).clone()
@@ -361,44 +363,48 @@ impl JobSink {
         let chunk_owned = redact_job_secrets(chunk);
         let chunk = chunk_owned.as_str();
         let mut text = chunk.to_owned();
-        let (job_id, overflow, path) = {
-            let mut s = lock(&slot.state);
-            if stderr {
-                if let Some(captured) = &mut s.captured {
-                    captured.push_stderr(chunk);
+        let (overflow, path) = {
+            let _notify = lock(&slot.notify_lock);
+            let (job_id, overflow, path) = {
+                let mut s = lock(&slot.state);
+                if stderr {
+                    if let Some(captured) = &mut s.captured {
+                        captured.push_stderr(chunk);
+                    }
+                    if !s.stderr_marker {
+                        s.stderr_marker = true;
+                        text.insert_str(0, "\n[stderr]\n");
+                    }
+                } else if let Some(captured) = &mut s.captured {
+                    captured.push_stdout(chunk);
                 }
-                if !s.stderr_marker {
-                    s.stderr_marker = true;
-                    text.insert_str(0, "\n[stderr]\n");
+                s.produced = s.produced.saturating_add(text.chars().count() as u64);
+                s.ring.extend(text.chars());
+                let mut overflow = String::new();
+                while s.ring.len() > MAX_JOB_OUTPUT_CHARS {
+                    overflow.push(s.ring.pop_front().unwrap_or_default());
                 }
-            } else if let Some(captured) = &mut s.captured {
-                captured.push_stdout(chunk);
+                (s.id.clone(), overflow, s.output_file.clone())
+            };
+            if let Some(id) = job_id
+                && let Some(inner) = self.inner.upgrade()
+                && let Some(notifier) = lock(&inner.notifier).clone()
+            {
+                notifier.output(&id, &text);
             }
-            s.produced = s.produced.saturating_add(text.chars().count() as u64);
-            s.ring.extend(text.chars());
-            let mut overflow = String::new();
-            while s.ring.len() > MAX_JOB_OUTPUT_CHARS {
-                overflow.push(s.ring.pop_front().unwrap_or_default());
-            }
-            (s.id.clone(), overflow, s.output_file.clone())
-        };
-        let Some(inner) = self.inner.upgrade() else {
-            return;
+            (overflow, path)
         };
         if !overflow.is_empty()
             && let Some(path) = path
+            && let Some(inner) = self.inner.upgrade()
         {
             spill(&inner.file_lock, &inner.spilled_bytes, &path, &overflow);
-        }
-        if let Some(id) = job_id
-            && let Some(notifier) = lock(&inner.notifier).clone()
-        {
-            notifier.output(&id, chunk);
         }
     }
 
     /// Record the process exit status and notify once for a registered job.
     pub fn finish(&self, slot: &Arc<JobSlot>, exit_code: Option<i32>) {
+        let _notify = lock(&slot.notify_lock);
         if !slot.finish_state(exit_code) {
             return;
         }
@@ -414,6 +420,10 @@ impl JobSink {
 fn spill(file_lock: &Mutex<()>, spilled_bytes: &Mutex<u64>, path: &Path, text: &str) {
     let _guard = lock(file_lock);
     let mut total = lock(spilled_bytes);
+    let existing = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    if existing > *total {
+        *total = existing;
+    }
     if *total >= MAX_SPILL_BYTES {
         return;
     }
@@ -601,6 +611,9 @@ impl SlotState {
 /// One shell process with its output buffer and lifecycle state.
 pub struct JobSlot {
     state: Mutex<SlotState>,
+    /// Serializes `register`/`push`/`finish` notifications for this slot so pre-registration
+    /// output is emitted once after `started` and before any subsequent live output or `finished`.
+    notify_lock: Mutex<()>,
     finished: Notify,
     /// Set once the stop path has signalled the process.
     stopping: AtomicBool,
@@ -629,6 +642,7 @@ impl JobSlot {
                 output_file: None,
                 captured: capture_full.then(Captured::default),
             }),
+            notify_lock: Mutex::new(()),
             finished: Notify::new(),
             stopping: AtomicBool::new(false),
         }
@@ -933,5 +947,65 @@ mod tests {
         assert!(stdout.is_empty() && stderr.is_empty());
         let read = jobs.read_new(&slot);
         assert!(read.content.contains("out") && read.content.contains("err"));
+    }
+
+    #[test]
+    fn register_flushes_pre_registration_output_once_in_order() {
+        #[derive(Default)]
+        struct RecordingNotifier {
+            events: Mutex<Vec<String>>,
+        }
+        impl ShellJobNotifier for RecordingNotifier {
+            fn started(&self, job: &ShellJob) {
+                lock(&self.events).push(format!("started:{}", job.id));
+            }
+            fn output(&self, job_id: &str, chunk: &str) {
+                lock(&self.events).push(format!("output:{job_id}:{chunk}"));
+            }
+            fn finished(&self, job: &ShellJob) {
+                lock(&self.events).push(format!("finished:{}", job.id));
+            }
+        }
+
+        let notifier = Arc::new(RecordingNotifier::default());
+        let jobs = ShellJobs::new();
+        jobs.set_notifier(notifier.clone());
+        let sink = jobs.sink();
+
+        let slot = Arc::new(JobSlot::new("fast-cmd".into(), true));
+        sink.push(&slot, "early-1 ", false);
+        sink.push(&slot, "early-2", false);
+        let id = jobs.register(&slot, true);
+        sink.push(&slot, " late", false);
+        sink.finish(&slot, Some(0));
+
+        let events = lock(&notifier.events).clone();
+        assert_eq!(
+            events,
+            vec![
+                format!("started:{id}"),
+                format!("output:{id}:early-1 early-2"),
+                format!("output:{id}: late"),
+                format!("finished:{id}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn spill_cap_accounts_for_existing_file_size_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell.log");
+        let existing_len = MAX_SPILL_BYTES - 10;
+        std::fs::write(&path, vec![b'x'; existing_len as usize]).unwrap();
+
+        let jobs = ShellJobs::new();
+        jobs.set_output_file(path.clone());
+        let slot = Arc::new(JobSlot::new("noisy".into(), false));
+        jobs.register(&slot, true);
+        let sink = jobs.sink();
+        sink.push(&slot, &"y".repeat(MAX_JOB_OUTPUT_CHARS + 100), false);
+
+        let final_len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(final_len, MAX_SPILL_BYTES);
     }
 }

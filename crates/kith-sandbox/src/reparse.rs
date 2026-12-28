@@ -18,9 +18,8 @@
 //! already-privileged concurrent process). ACEs granted by older builds are never
 //! revoked, so links planted before this scan existed may already hold ACEs outside.
 //!
-//! The platform temp directories are excluded by the caller: `%TEMP%` is shared by every
-//! application and routinely contains junctions to outside locations, so scanning it
-//! would block every sandboxed command and re-walk the whole temp tree on each run.
+//! On Windows the sandbox uses a Kith-private temp directory (`<KITH_HOME>/tmp`) instead
+//! of the shared `%TEMP%`, so every writable root including temp is scanned before granting.
 //!
 //! The scan fails closed: an unreadable directory, a metadata error other than a vanished
 //! entry, or a root that cannot be canonicalized is reported as an `Err` (the helper

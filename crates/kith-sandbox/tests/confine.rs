@@ -20,6 +20,7 @@ fn policy(project: PathBuf, network_restricted: bool, backend: BackendChoice) ->
         allow_subpaths: Vec::new(),
         mask_paths: Vec::new(),
         network_restricted,
+        private_temp_dir: None,
     }
 }
 

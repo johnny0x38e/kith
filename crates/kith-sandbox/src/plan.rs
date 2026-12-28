@@ -2,7 +2,8 @@
 
 use crate::policy::{
     BackendChoice, HelperPolicy, HelperStage, SandboxRuntime, allowed_inside_masks, dedup_paths, mask_paths,
-    masks_that_keep_writable, plugin_writable_roots, read_only_subpaths, user_home, writable_roots,
+    masks_that_keep_writable, plugin_writable_roots, read_only_subpaths, user_home, windows_private_temp_dir,
+    writable_roots,
 };
 use crate::status::{NetworkReport, StatusKind, status_line};
 use kith_protocol::config::SandboxNetwork;
@@ -157,7 +158,8 @@ fn plugin_status_line(backend: BackendChoice, runtime: &SandboxRuntime, plugin: 
 fn build_plugin_policy(runtime: &SandboxRuntime, backend: BackendChoice, plugin: &PluginSandbox) -> HelperPolicy {
     let roots: Vec<PathBuf> = plugin.project_roots.iter().map(|root| kith_paths::strip_verbatim_prefix(root)).collect();
     let plugin_dir = plugin.plugin_dir.as_deref().map(kith_paths::strip_verbatim_prefix);
-    let writable = plugin_writable_roots(&roots, plugin_dir.as_deref());
+    let writable = plugin_writable_roots(&roots, plugin_dir.as_deref(), runtime.kith_home.as_deref());
+    let private_temp_dir = cfg!(windows).then(|| windows_private_temp_dir(runtime.kith_home.as_deref()));
     let masks = plugin_masks(runtime.kith_home.as_deref());
     let allow_subpaths = allowed_inside_masks(&masks, &writable);
     let cwd = plugin
@@ -180,6 +182,7 @@ fn build_plugin_policy(runtime: &SandboxRuntime, backend: BackendChoice, plugin:
         mask_paths: masks,
         allow_subpaths,
         network_restricted: runtime.network == SandboxNetwork::Restricted && !plugin.allow_network,
+        private_temp_dir,
     }
 }
 
@@ -210,7 +213,8 @@ fn plugin_masks(kith_home: Option<&Path>) -> Vec<PathBuf> {
 fn build_policy(runtime: &SandboxRuntime, backend: BackendChoice, project_root: &Path, cwd: &Path) -> HelperPolicy {
     let project_root = kith_paths::strip_verbatim_prefix(project_root);
     let cwd = kith_paths::strip_verbatim_prefix(cwd);
-    let writable = writable_roots(&project_root, &cwd);
+    let writable = writable_roots(&project_root, &cwd, runtime.kith_home.as_deref());
+    let private_temp_dir = cfg!(windows).then(|| windows_private_temp_dir(runtime.kith_home.as_deref()));
     let mut masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
     if let Some(home) = runtime.kith_home.as_ref().and_then(|p| p.canonicalize().ok())
         && crate::is_workspace(&home, &project_root)
@@ -231,6 +235,7 @@ fn build_policy(runtime: &SandboxRuntime, backend: BackendChoice, project_root: 
         mask_paths: masks,
         allow_subpaths,
         network_restricted: runtime.network == SandboxNetwork::Restricted,
+        private_temp_dir,
     }
 }
 
@@ -582,5 +587,13 @@ mod tests {
         });
         assert!(line.contains("read-all write-limited"), "{line}");
         assert!(status_line(&StatusKind::PluginUnavailable { reason: "no landlock".into() }).contains("plugin"));
+    }
+
+    #[test]
+    fn windows_private_temp_dir_prefers_kith_home_tmp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("kith-home");
+        assert_eq!(windows_private_temp_dir(Some(&home)), home.join("tmp"));
+        assert_eq!(windows_private_temp_dir(None), std::env::temp_dir().join("kith-sandbox-tmp"));
     }
 }

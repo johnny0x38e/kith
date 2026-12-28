@@ -20,8 +20,8 @@ pub const MCP_HTTP_BRIDGE_ARG: &str = "--kith-mcp-http-adapter";
 #[derive(Serialize, Deserialize)]
 pub(super) struct BridgeInit {
     pub manifest: PluginManifest,
-    pub plugin_dir: PathBuf,
-    pub data_home: Option<PathBuf>,
+    pub headers: Vec<(String, String)>,
+    pub proxy_url: Option<String>,
     pub timeout_ms: u64,
 }
 
@@ -43,8 +43,8 @@ pub async fn run_mcp_http_bridge() -> anyhow::Result<()> {
                 Ok(config) => {
                     match HttpConnection::connect(
                         &config.manifest,
-                        &config.plugin_dir,
-                        config.data_home.as_deref(),
+                        &config.headers,
+                        config.proxy_url.as_deref(),
                         Duration::from_millis(config.timeout_ms),
                     )
                     .await

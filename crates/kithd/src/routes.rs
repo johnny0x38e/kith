@@ -143,6 +143,9 @@ pub struct ForkSessionRequest {
 pub struct EditMessageRequest {
     pub entry_id: EntryId,
     pub text: String,
+    /// Optional checkpoint to restore atomically alongside the rewind-and-edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_checkpoint: Option<CheckpointId>,
 }
 
 /// Response body for `POST /v1/sessions/{id}/interrupt`.
@@ -1188,7 +1191,8 @@ async fn edit_message(
     Json(req): Json<EditMessageRequest>,
 ) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
     let session_id = SessionId::new(id);
-    let status = state.sessions.edit_message(&session_id, req.entry_id, req.text).await?;
+    let status =
+        state.sessions.edit_message_with_restore(&session_id, req.entry_id, req.text, req.restore_checkpoint).await?;
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
 }
 

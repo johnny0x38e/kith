@@ -4,7 +4,7 @@ use crate::{Store, StoreError};
 use kith_core::session::{Entry, EntryKind, QueuedMessage};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
-use kith_protocol::ids::{EntryId, SessionId};
+use kith_protocol::ids::{CheckpointId, EntryId, SessionId};
 use kith_protocol::message::{ContentBlock, ImageAttachment, Message, Role};
 use kith_protocol::permission::PermissionMode;
 use rusqlite::{OptionalExtension, params};
@@ -264,12 +264,11 @@ impl Store {
     ///
     /// When `require_images_if_empty` is true, rejects rewinding if `entry_id` carries no images so
     /// an empty edit cannot leave the session modified.
-    pub fn rewind_session_before(
+    fn prepare_rewind_before(
         &self,
         session: &SessionId,
         entry_id: &EntryId,
         require_images_if_empty: bool,
-        now: i64,
     ) -> Result<(Option<EntryId>, Vec<Message>, Vec<ImageAttachment>)> {
         let source = crate::session_repo::SessionRepository::new(&self.conn)
             .get(session)?
@@ -301,16 +300,58 @@ impl Store {
             return Err(StoreError::Invalid("message cannot be empty".into()));
         }
         let new_leaf = target.parent.clone();
+        let messages = match &new_leaf {
+            Some(parent) => self.load_branch(session, parent)?,
+            None => Vec::new(),
+        };
+        Ok((new_leaf, messages, original_images))
+    }
+
+    /// Validate that `entry_id` on `session`'s active branch can be rewound and rebuilt without
+    /// modifying SQLite. Used when an edit is combined with a checkpoint restore so both sides are
+    /// checked before touching disk.
+    pub fn validate_rewind_before(
+        &self,
+        session: &SessionId,
+        entry_id: &EntryId,
+        require_images_if_empty: bool,
+    ) -> Result<(Option<EntryId>, Vec<ImageAttachment>)> {
+        let (new_leaf, _, original_images) = self.prepare_rewind_before(session, entry_id, require_images_if_empty)?;
+        Ok((new_leaf, original_images))
+    }
+
+    pub fn rewind_session_before(
+        &self,
+        session: &SessionId,
+        entry_id: &EntryId,
+        require_images_if_empty: bool,
+        now: i64,
+    ) -> Result<(Option<EntryId>, Vec<Message>, Vec<ImageAttachment>)> {
+        self.rewind_session_before_with_restore(session, entry_id, require_images_if_empty, None, now)
+    }
+
+    /// Rewind `session`'s active branch to before `entry_id` and, when `restore_checkpoint` is
+    /// `Some`, mark that checkpoint and newer active checkpoints as restored in the same SQLite
+    /// transaction.
+    pub fn rewind_session_before_with_restore(
+        &self,
+        session: &SessionId,
+        entry_id: &EntryId,
+        require_images_if_empty: bool,
+        restore_checkpoint: Option<&CheckpointId>,
+        now: i64,
+    ) -> Result<(Option<EntryId>, Vec<Message>, Vec<ImageAttachment>)> {
         let tx = self.conn.unchecked_transaction()?;
+        let (new_leaf, messages, original_images) =
+            self.prepare_rewind_before(session, entry_id, require_images_if_empty)?;
+        if let Some(cid) = restore_checkpoint {
+            crate::checkpoint_repo::CheckpointRepository::new(&tx).mark_restored_from(session, cid, now)?;
+        }
         tx.execute(
             "UPDATE sessions SET leaf_entry_id = ?2, status = 'idle', updated_at = ?3 WHERE id = ?1",
             params![session.as_str(), new_leaf.as_ref().map(EntryId::as_str), now],
         )?;
         tx.commit()?;
-        let messages = match &new_leaf {
-            Some(leaf) => self.load_branch(session, leaf)?,
-            None => Vec::new(),
-        };
         Ok((new_leaf, messages, original_images))
     }
 

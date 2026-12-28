@@ -74,6 +74,7 @@ mod tests {
             allow_subpaths: Vec::new(),
             mask_paths: vec![PathBuf::from("/Users/me/.ssh")],
             network_restricted: true,
+            private_temp_dir: None,
         };
         let text = profile(&policy);
         assert!(text.contains("(deny default)"));
@@ -99,6 +100,7 @@ mod tests {
             allow_subpaths: Vec::new(),
             mask_paths: Vec::new(),
             network_restricted: false,
+            private_temp_dir: None,
         };
         let text = profile(&policy);
         assert!(text.contains("(allow network*)"));

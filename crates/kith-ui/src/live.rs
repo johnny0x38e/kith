@@ -242,6 +242,8 @@ pub(super) enum UiCmd {
         id: SessionId,
         entry_id: EntryId,
         text: String,
+        restore_checkpoint: Option<kith_protocol::ids::CheckpointId>,
+        reply: Option<UnboundedSender<Result<(), String>>>,
     },
     ListCheckpoints(SessionId),
     SessionDetails {
@@ -1210,19 +1212,29 @@ async fn apply_cmd(
                 }
             }
         }
-        UiCmd::EditMessage { id, entry_id, text } => match client.edit_message(&id, &entry_id, text).await {
-            Ok(()) => {
-                if let Err(err) = publish_sessions(client, out).await {
-                    out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
+        UiCmd::EditMessage { id, entry_id, text, restore_checkpoint, reply } => {
+            match client.edit_message_with_restore(&id, &entry_id, text, restore_checkpoint.as_ref()).await {
+                Ok(()) => {
+                    if let Some(reply) = reply {
+                        let _ = reply.unbounded_send(Ok(()));
+                    }
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
+                    }
+                    *current = Some(id);
+                    CmdEffect::Reopen(None)
                 }
-                *current = Some(id);
-                CmdEffect::Reopen(None)
+                Err(err) => {
+                    let msg = super::i18n::localize_client_error(&err);
+                    if let Some(reply) = reply {
+                        let _ = reply.unbounded_send(Err(msg));
+                    } else {
+                        out.send(UiUpdate::Error(msg));
+                    }
+                    CmdEffect::Stay
+                }
             }
-            Err(err) => {
-                out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
-                CmdEffect::Stay
-            }
-        },
+        }
         UiCmd::SessionDetails { id, request, reply } => {
             let result = request.load(client, &id).await;
             let _ = reply.unbounded_send(result.map_err(|err| super::i18n::localize_client_error(&err)));
@@ -1550,9 +1562,13 @@ async fn follow(
                             if env.event.is_durable() && env.seq > 0 && let Some(resume) = &mut cursor {
                                 resume.seq = env.seq;
                             }
-                            if matches!(env.event, kith_protocol::event::AgentEvent::ItemCompleted {
-                                item: kith_protocol::event::ItemDone::Compaction { .. }, ..
-                            }) {
+                            if matches!(
+                                env.event,
+                                kith_protocol::event::AgentEvent::ItemCompleted {
+                                    item: kith_protocol::event::ItemDone::Compaction { .. },
+                                    ..
+                                } | kith_protocol::event::AgentEvent::SessionRewound
+                            ) {
                                 cursor = None;
                                 break;
                             }

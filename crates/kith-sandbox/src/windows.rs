@@ -36,6 +36,8 @@ use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Security::ACL;
 use windows_sys::Win32::Security::AdjustTokenPrivileges;
 use windows_sys::Win32::Security::AllocateAndInitializeSid;
+use windows_sys::Win32::Security::Authorization::ACCESS_MODE;
+use windows_sys::Win32::Security::Authorization::DENY_ACCESS;
 use windows_sys::Win32::Security::Authorization::EXPLICIT_ACCESS_W;
 use windows_sys::Win32::Security::Authorization::GRANT_ACCESS;
 use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
@@ -109,6 +111,8 @@ const WRITE_RESTRICTED: u32 = 0x8;
 const DELETE_ACCESS: u32 = 0x0001_0000;
 const READ_CONTROL: u32 = 0x0002_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
+const WRITE_OWNER: u32 = 0x0008_0000;
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 const GENERIC_ALL: u32 = 0x1000_0000;
 const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
 const WIN_WORLD_SID: i32 = 1;
@@ -123,7 +127,7 @@ pub fn probe() -> io::Result<()> {
     let helper = std::env::current_exe()?;
     let cwd = std::env::current_dir()?;
     let command = [helper.into_os_string(), "--kith-sandbox-helper".into(), "--check-restricted-token".into()];
-    match run_restricted(&[], &cwd, &command)? {
+    match run_restricted(&[], &[], None, &cwd, &command)? {
         0 => Ok(()),
         code => Err(io::Error::other(format!("restricted probe child exited with {code}"))),
     }
@@ -149,18 +153,50 @@ pub fn check_restricted_token() -> io::Result<()> {
 }
 
 pub fn run(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> {
-    run_restricted(&policy.writable_roots, &policy.cwd, command)
+    run_restricted(
+        &policy.writable_roots,
+        &policy.read_only_subpaths,
+        policy.private_temp_dir.as_deref(),
+        &policy.cwd,
+        command,
+    )
 }
 
-fn run_restricted(roots: &[std::path::PathBuf], cwd: &Path, command: &[OsString]) -> io::Result<i32> {
+fn run_restricted(
+    roots: &[std::path::PathBuf],
+    read_only_subpaths: &[std::path::PathBuf],
+    private_temp_dir: Option<&Path>,
+    cwd: &Path,
+    command: &[OsString],
+) -> io::Result<i32> {
+    // Ensure the Kith-private temp directory exists before scanning so the first run creates it,
+    // and refuse to grant writes if the temp directory itself was replaced by a symlink, junction,
+    // or non-directory.
+    if let Some(temp_dir) = private_temp_dir {
+        match temp_dir.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(io::Error::other(format!(
+                    "private temp directory must not be a symlink or junction: {}",
+                    temp_dir.display()
+                )));
+            }
+            Ok(meta) if !meta.file_type().is_dir() => {
+                return Err(io::Error::other(format!(
+                    "private temp directory is not a directory: {}",
+                    temp_dir.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                std::fs::create_dir_all(temp_dir)?;
+            }
+        }
+    }
     // Granting the ACE with inheritable entries propagates it to existing children, and
-    // the propagation follows symlinks and directory junctions. A link inside a writable
-    // root that resolves outside every root would hand the write ACE to its target, so
-    // refuse to start while such a link exists. The platform temp directories are excluded:
-    // they are shared with every application and routinely hold junctions elsewhere, so
-    // scanning them would block every sandboxed command (and is not project-controlled).
-    let scan_roots: Vec<std::path::PathBuf> = roots.iter().filter(|root| !is_temp_root(root)).cloned().collect();
-    if let Some(path) = crate::reparse::find_escaping_link(&scan_roots)? {
+    // the propagation follows symlinks and directory junctions. A link inside any writable
+    // root (including the Kith-private temp directory) that resolves outside every root
+    // would hand the write ACE to its target, so refuse to start while such a link exists.
+    if let Some(path) = crate::reparse::find_escaping_link(roots)? {
         return Err(io::Error::other(format!(
             "writable root contains a symlink or junction that leaves it: {}",
             path.display()
@@ -173,39 +209,35 @@ fn run_restricted(roots: &[std::path::PathBuf], cwd: &Path, command: &[OsString]
                 grant_write(token.sid, root)?;
             }
         }
+        // Apply explicit DENY ACEs for read-only subpaths (e.g. `.git/hooks`, `.git/config`)
+        // after granting writes to the enclosing roots so explicit denies override inherited
+        // allow entries for the restricting SID.
+        for subpath in read_only_subpaths {
+            if subpath.symlink_metadata().is_ok() {
+                deny_write(token.sid, subpath)?;
+                if let Some(parent) = subpath.parent()
+                    && parent.symlink_metadata().is_ok()
+                    && !roots.iter().any(|root| same_path(root, parent))
+                {
+                    deny_delete_child_and_self(token.sid, parent)?;
+                }
+            }
+        }
         if !roots.is_empty() {
             let _ = grant_write(token.sid, Path::new(r"\\.\NUL"));
         }
         grant_stdio(token.sid);
-        spawn_restricted(token.handle, command, cwd)
+        spawn_restricted(token.handle, command, cwd, private_temp_dir)
     })();
     close_token(token);
     result
 }
 
-/// Whether `root` is one of the platform temp roots the caller adds to every writable set
-/// (`std::env::temp_dir()` plus `/tmp`, `/dev/shm`, `/private/tmp`, `/private/var/folders`).
-/// Path comparison goes through canonicalization so `C:\Users\…\AppData\Local\Temp` matches
-/// however `TEMP` spells it.
-fn is_temp_root(root: &Path) -> bool {
-    let Some(target) = root.canonicalize().ok() else { return false };
-    let target = kith_paths::strip_verbatim_prefix(&target);
-    temp_roots().iter().any(|temp| temp.canonicalize().is_ok_and(|c| kith_paths::strip_verbatim_prefix(&c) == target))
-}
-
-fn temp_roots() -> Vec<std::path::PathBuf> {
-    let mut roots = vec![std::env::temp_dir()];
-    if cfg!(unix) {
-        roots.push(std::path::PathBuf::from("/tmp"));
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => kith_paths::strip_verbatim_prefix(&ca) == kith_paths::strip_verbatim_prefix(&cb),
+        _ => a == b,
     }
-    if cfg!(target_os = "linux") {
-        roots.push(std::path::PathBuf::from("/dev/shm"));
-    }
-    if cfg!(target_os = "macos") {
-        roots.push(std::path::PathBuf::from("/private/tmp"));
-        roots.push(std::path::PathBuf::from("/private/var/folders"));
-    }
-    roots
 }
 
 fn close_token(token: RestrictedToken) {
@@ -283,13 +315,15 @@ fn create_token() -> io::Result<RestrictedToken> {
 }
 
 fn allocate_cap_sid() -> io::Result<PSID> {
-    // S-1-5-21-19841984-1-1-1. Domain-shaped, not a real account, and not an
+    // S-1-5-21-19841984-1-1-2. Domain-shaped, not a real account, and not an
     // AppContainer capability SID. Only the ACEs we add grant it access.
+    // The final sub-authority was bumped from 1 to 2 when the sandbox moved off the shared
+    // `%TEMP%` directory so leftover write ACEs from older versions no longer grant access.
     // SAFETY: the SID is freed with FreeSid by the caller.
     unsafe {
         let authority = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 5] };
         let mut sid: PSID = ptr::null_mut();
-        if AllocateAndInitializeSid(&authority, 5, 21, 19_841_984, 1, 1, 1, 0, 0, 0, &mut sid) == 0 {
+        if AllocateAndInitializeSid(&authority, 5, 21, 19_841_984, 1, 1, 2, 0, 0, 0, &mut sid) == 0 {
             return Err(win_err("AllocateAndInitializeSid"));
         }
         Ok(sid)
@@ -497,9 +531,15 @@ fn grant_handle(sid: PSID, handle: HANDLE) -> io::Result<()> {
     }
 }
 
-fn start_suspended(token: HANDLE, cmdline: &mut [u16], cwd: &[u16]) -> io::Result<PROCESS_INFORMATION> {
+fn start_suspended(
+    token: HANDLE,
+    cmdline: &mut [u16],
+    cwd: &[u16],
+    env_block: Option<&[u16]>,
+) -> io::Result<PROCESS_INFORMATION> {
     // SAFETY: the token and standard handles remain open for the call. Both strings
-    // are NUL-terminated and CreateProcessAsUserW may modify the command buffer.
+    // and the optional Unicode environment block are NUL-terminated, and
+    // CreateProcessAsUserW may modify the command buffer.
     unsafe {
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -508,6 +548,10 @@ fn start_suspended(token: HANDLE, cmdline: &mut [u16], cwd: &[u16]) -> io::Resul
         si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
         si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let (flags, env_ptr) = match env_block {
+            Some(block) => (CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, block.as_ptr().cast()),
+            None => (CREATE_SUSPENDED | CREATE_NO_WINDOW, ptr::null()),
+        };
         if CreateProcessAsUserW(
             token,
             ptr::null(),
@@ -515,8 +559,8 @@ fn start_suspended(token: HANDLE, cmdline: &mut [u16], cwd: &[u16]) -> io::Resul
             ptr::null(),
             ptr::null(),
             1,
-            CREATE_SUSPENDED | CREATE_NO_WINDOW,
-            ptr::null(),
+            flags,
+            env_ptr,
             cwd.as_ptr(),
             &si,
             &mut pi,
@@ -624,12 +668,36 @@ fn enable_traverse(token: HANDLE) -> io::Result<()> {
 }
 
 fn grant_write(sid: PSID, path: &Path) -> io::Result<()> {
-    let wide = wide_path(path);
-    let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE_ACCESS | FILE_DELETE_CHILD;
+    // Omit FILE_DELETE_CHILD: normal children inherit DELETE directly, while protected
+    // subdirectories such as `.git` cannot be deleted or renamed away via the enclosing root.
+    let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE_ACCESS;
     let mut entries = vec![explicit(sid, access, 0)];
     if path.is_dir() {
         entries.push(explicit(sid, access, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE));
     }
+    apply_dacl_entries(path, &mut entries)
+}
+
+fn deny_write(sid: PSID, path: &Path) -> io::Result<()> {
+    let access = FILE_GENERIC_WRITE | DELETE_ACCESS | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER;
+    let mut entries = vec![explicit_with_mode(sid, DENY_ACCESS, access, 0)];
+    if path.is_dir() {
+        entries.push(explicit_with_mode(sid, DENY_ACCESS, access, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE));
+    }
+    apply_dacl_entries(path, &mut entries)
+}
+
+fn deny_delete_child_and_self(sid: PSID, parent: &Path) -> io::Result<()> {
+    // Non-inheritable: blocks deleting or renaming protected children via the parent directory
+    // and blocks deleting/renaming the parent directory itself, while normal sibling files
+    // (e.g. `.git/index.lock`) keep their own inherited DELETE right.
+    let access = FILE_DELETE_CHILD | DELETE_ACCESS | WRITE_DAC | WRITE_OWNER;
+    let mut entries = [explicit_with_mode(sid, DENY_ACCESS, access, 0)];
+    apply_dacl_entries(parent, &mut entries)
+}
+
+fn apply_dacl_entries(path: &Path, entries: &mut [EXPLICIT_ACCESS_W]) -> io::Result<()> {
+    let wide = wide_path(path);
     // SAFETY: `wide` and `entries` outlive the security calls. The returned descriptor is
     // freed with LocalFree before this function returns.
     unsafe {
@@ -679,9 +747,13 @@ fn grant_write(sid: PSID, path: &Path) -> io::Result<()> {
 }
 
 fn explicit(sid: PSID, access: u32, inheritance: u32) -> EXPLICIT_ACCESS_W {
+    explicit_with_mode(sid, GRANT_ACCESS, access, inheritance)
+}
+
+fn explicit_with_mode(sid: PSID, mode: ACCESS_MODE, access: u32, inheritance: u32) -> EXPLICIT_ACCESS_W {
     EXPLICIT_ACCESS_W {
         grfAccessPermissions: access,
-        grfAccessMode: GRANT_ACCESS,
+        grfAccessMode: mode,
         grfInheritance: inheritance,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: ptr::null_mut(),
@@ -693,7 +765,37 @@ fn explicit(sid: PSID, access: u32, inheritance: u32) -> EXPLICIT_ACCESS_W {
     }
 }
 
-fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Result<i32> {
+fn build_env_block_with_temp(temp_dir: &Path) -> Vec<u16> {
+    let clean = kith_paths::strip_verbatim_prefix(temp_dir);
+    let temp_val = clean.into_os_string();
+    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let Some(name) = k.to_str() else { return true };
+            !name.eq_ignore_ascii_case("TEMP") && !name.eq_ignore_ascii_case("TMP")
+        })
+        .collect();
+    vars.push((OsString::from("TEMP"), temp_val.clone()));
+    vars.push((OsString::from("TMP"), temp_val));
+    vars.sort_by(|(a, _), (b, _)| {
+        a.to_string_lossy().to_ascii_uppercase().cmp(&b.to_string_lossy().to_ascii_uppercase())
+    });
+    let mut block: Vec<u16> = Vec::new();
+    for (k, v) in vars {
+        block.extend(k.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn spawn_restricted(
+    token: HANDLE,
+    command: &[OsString],
+    cwd: &Path,
+    private_temp_dir: Option<&Path>,
+) -> io::Result<i32> {
     let mut parts = Vec::with_capacity(command.len());
     for arg in command {
         let text = arg.to_str().ok_or_else(|| io::Error::other("command argument is not UTF-8"))?;
@@ -702,8 +804,9 @@ fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Resu
     let mut cmdline = wide(&parts.join(" "));
     let cwd_clean = kith_paths::strip_verbatim_prefix(cwd);
     let cwd_wide = wide_path(&cwd_clean);
+    let env_block = private_temp_dir.map(build_env_block_with_temp);
     mark_stdio_inheritable()?;
-    let pi = start_suspended(token, &mut cmdline, &cwd_wide)?;
+    let pi = start_suspended(token, &mut cmdline, &cwd_wide, env_block.as_deref())?;
     // SAFETY: a successful suspended launch transfers the process and thread handles
     // to us. The job handle, when assigned, stays live until the child exits.
     unsafe {
@@ -772,5 +875,18 @@ mod tests {
         for name in ["SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"] {
             assert!(detail.contains(&format!("{name}=")), "{detail}");
         }
+    }
+
+    #[test]
+    fn env_block_overrides_temp_and_tmp_to_private_dir() {
+        let dir = std::path::Path::new(r"C:\kith-private-tmp");
+        let block = super::build_env_block_with_temp(dir);
+        assert!(block.ends_with(&[0, 0]));
+        let decoded = String::from_utf16(&block).unwrap();
+        let entries: Vec<&str> = decoded.split('\0').filter(|s| !s.is_empty()).collect();
+        assert!(entries.iter().any(|e| *e == r"TEMP=C:\kith-private-tmp"), "{entries:?}");
+        assert!(entries.iter().any(|e| *e == r"TMP=C:\kith-private-tmp"), "{entries:?}");
+        assert_eq!(entries.iter().filter(|e| e.to_ascii_uppercase().starts_with("TEMP=")).count(), 1);
+        assert_eq!(entries.iter().filter(|e| e.to_ascii_uppercase().starts_with("TMP=")).count(), 1);
     }
 }

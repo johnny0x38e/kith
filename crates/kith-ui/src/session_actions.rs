@@ -367,22 +367,7 @@ impl DetailDialog {
                 match result {
                     Ok(SessionDetails::Restore(result)) if result.applied => {
                         let _ = this.app.update(cx, |app, _| app.refresh_checkpoints());
-                        if let Some(edit) = this.after_restore.take() {
-                            let cmd = UiCmd::EditMessage {
-                                id: this.session.clone(),
-                                entry_id: edit.entry_id,
-                                text: edit.text,
-                            };
-                            if this.tx.unbounded_send(cmd).is_ok() {
-                                let _ = this.app.update(cx, |app, cx| {
-                                    app.editing_message = None;
-                                    cx.notify();
-                                });
-                                window.close_dialog(cx);
-                            } else {
-                                this.error = Some(t("settings-link-closed").to_string());
-                            }
-                        } else if this.direct_restore {
+                        if this.direct_restore {
                             error_ui::push_success_toast(t("session-checkpoint-restored"), None, window, cx);
                             window.close_dialog(cx);
                         } else {
@@ -408,6 +393,50 @@ impl DetailDialog {
         cx: &mut Context<Self>,
     ) {
         self.status = None;
+        if !dry_run && let Some(edit) = self.after_restore.as_ref() {
+            if self.loading {
+                return;
+            }
+            let (reply, mut rx) = unbounded();
+            let cmd = UiCmd::EditMessage {
+                id: self.session.clone(),
+                entry_id: edit.entry_id.clone(),
+                text: edit.text.clone(),
+                restore_checkpoint: Some(checkpoint),
+                reply: Some(reply),
+            };
+            if self.tx.unbounded_send(cmd).is_err() {
+                self.error = Some(t("settings-link-closed").to_string());
+                cx.notify();
+                return;
+            }
+            self.loading = true;
+            self.error = None;
+            cx.notify();
+            cx.spawn_in(window, async move |view, cx| {
+                let result = rx.next().await.unwrap_or_else(|| Err(t("settings-link-closed").to_string()));
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.loading = false;
+                    match result {
+                        Ok(()) => {
+                            this.after_restore = None;
+                            let _ = this.app.update(cx, |app, cx| {
+                                app.editing_message = None;
+                                app.refresh_checkpoints();
+                                cx.notify();
+                            });
+                            window.close_dialog(cx);
+                        }
+                        Err(message) => {
+                            this.error = Some(message);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         self.request(DetailRequest::Restore { checkpoint, dry_run }, window, cx);
     }
 
@@ -735,6 +764,8 @@ impl Render for DetailDialog {
                                                         id: this.session.clone(),
                                                         entry_id: edit.entry_id,
                                                         text: edit.text,
+                                                        restore_checkpoint: None,
+                                                        reply: None,
                                                     };
                                                     if this.tx.unbounded_send(cmd).is_ok() {
                                                         let _ = this.app.update(cx, |app, cx| {

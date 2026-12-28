@@ -38,9 +38,11 @@ K-099 用 `WRITE_RESTRICTED` 令牌限制写入，只给可写根授予合成 SI
 - 扫描 fail-closed：读不了某个子目录、条目 `symlink_metadata` 出错（条目在扫描中途消失
   除外）、超过 64 层嵌套、或没有任何根能规范化时都返回错误、拒绝启动；错误保留原始
   `ErrorKind` 以便定位。根自身先解析再判包含，故根自身是 junction 时按解析后目标判断。
-- 平台临时目录（`%TEMP%`、`/tmp`、`/dev/shm`、`/private/tmp`、`/private/var/folders`）不扫描：
-  它们被每个应用共享、常含指向别处的 junction（安装器、MSYS2、Docker）和读不了的子目录，
-  全量扫描会在每次调用时重复遍历且误杀全部沙箱命令。临时目录里的逃逸因此不在覆盖内。
+- Windows 不再把共享的 `%TEMP%` 加入可写根，也不再跳过临时目录扫描。改为使用 Kith 私有临时目录（`<KITH_HOME>/tmp`，无 `KITH_HOME` 时回退到 `%TEMP%\kith-sandbox-tmp`）：
+    - 该目录作为唯一可写临时目录纳入 `writable_roots`，与其他可写根一起接受 `find_escaping_link` 全量扫描；
+    - `windows.rs` 在启动子进程时通过 `CREATE_UNICODE_ENVIRONMENT` 将子进程的 `TEMP` 与 `TMP` 指向该私有目录；
+    - 受限令牌的合成 SID 从 `S-1-5-21-19841984-1-1-1` 升至 `S-1-5-21-19841984-1-1-2`，旧版本留在共享 `%TEMP%` 或其它路径上的旧 ACE 自动失效，无需递归清理共享 `%TEMP%` 的 ACL。
+- 只读子路径（`.git/hooks`、`.git/config`）：`windows.rs` 在给可写根授予写 ACE 之后，对存在的 `read_only_subpaths` 添加显式 `DENY_ACCESS` ACE（覆盖从项目根继承的写/删权限；目录同时附带 `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`），并对直接父目录（如 `.git`，且不是可写根本身）添加非继承的 `FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER` 拒绝 ACE，防止通过父目录删除或重命名只读子路径，同时不影响 `.git/index.lock` 等普通文件的创建与删除。
 - `windows.rs` 的 `run_restricted` 在 `create_token` 和 `grant_write` 之前调用它；发现逃逸链接
   就返回包含该路径的错误，命令不启动。Windows 沙箱失败即阻止命令（K-224），不会改用无沙箱。
 - 沙箱的探测（`--probe` / `--check-restricted-token`）不扫描可写根，探测只确认受限令牌能启动。
@@ -60,8 +62,8 @@ K-099 用 `WRITE_RESTRICTED` 令牌限制写入，只给可写根授予合成 SI
   写不进去）。`write`/`edit` 不走这个 helper，不重新扫描。
 - 扫描与授予之间存在 TOCTOU 窗口：并发者若在扫描后、授予前把已扫目录换成 junction，
   利用者需要已有特权并发进程。范围小但非零，不做原子化处理。
-- 旧版本已经授予并传播出去的 ACE 不回收：K-181 只拒绝未来的授予，已落到根外目标上的旧 ACE
-  仍在，文档不应声称「ACE 永不到达根外」。
+- 旧版本留在共享 `%TEMP%` 等路径上的旧 SID（`S-1-5-21-19841984-1-1-1`）ACE 不递归清理，但新版本使用新 SID（`S-1-5-21-19841984-1-1-2`），因此旧 ACE 不再对新受限令牌生效。
+- 尚未创建的只读子路径（例如不存在的 `.git/hooks`）无法预先附加 NTFS ACE（文档不应宣称 NTFS 只读子路径等价于挂载级只读绑定）。项目根的写入 ACE 已移除 `FILE_DELETE_CHILD`（普通子文件经继承的 `DELETE` 仍可正常增删），且私有临时目录本身若被替换为软链接或 junction 会直接拒绝启动。
 - 硬链接和非名称替换型重解析点（云盘/去重 tag）不检测：硬链接与目标共用 DACL，`std` 无可移植
   的文件索引比较。
 - 网络过滤（见上）。

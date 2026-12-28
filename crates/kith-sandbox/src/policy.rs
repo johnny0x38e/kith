@@ -37,6 +37,10 @@ pub struct HelperPolicy {
     #[serde(default)]
     pub allow_subpaths: Vec<PathBuf>,
     pub network_restricted: bool,
+    /// Private temp directory for the child process on Windows; the helper scans it, grants write
+    /// to it instead of the shared `%TEMP%`, and points the child's `TEMP`/`TMP` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_temp_dir: Option<PathBuf>,
 }
 
 /// What one live session should do with shell commands.
@@ -107,13 +111,27 @@ pub fn user_home() -> Option<PathBuf> {
     (!path.as_os_str().is_empty()).then_some(path)
 }
 
+/// Kith-private temp directory used on Windows so the sandbox never grants inheritable write
+/// access to the user's shared `%TEMP%` directory.
+pub fn windows_private_temp_dir(kith_home: Option<&Path>) -> PathBuf {
+    let raw = match kith_home {
+        Some(home) => home.join("tmp"),
+        None => std::env::temp_dir().join("kith-sandbox-tmp"),
+    };
+    kith_paths::strip_verbatim_prefix(&raw)
+}
+
 /// Project, session cwd, and the platform temp directories the shell may write.
-pub fn writable_roots(project_root: &Path, cwd: &Path) -> Vec<PathBuf> {
+pub fn writable_roots(project_root: &Path, cwd: &Path, kith_home: Option<&Path>) -> Vec<PathBuf> {
     let mut roots = vec![project_root.to_path_buf()];
     if cwd != project_root {
         roots.push(cwd.to_path_buf());
     }
-    roots.push(std::env::temp_dir());
+    if cfg!(windows) {
+        roots.push(windows_private_temp_dir(kith_home));
+    } else {
+        roots.push(std::env::temp_dir());
+    }
     if cfg!(unix) {
         roots.push(PathBuf::from("/tmp"));
     }
@@ -134,12 +152,20 @@ pub fn writable_roots(project_root: &Path, cwd: &Path) -> Vec<PathBuf> {
 /// `own_dir` must be the plugin's own subdirectory, never `KITH_HOME` itself: a global MCP
 /// server whose `mcp.json` sits directly in `KITH_HOME` would otherwise be able to write the
 /// whole data home (other plugins, sessions, memory, state). The caller owns that split.
-pub fn plugin_writable_roots(project_roots: &[PathBuf], own_dir: Option<&Path>) -> Vec<PathBuf> {
+pub fn plugin_writable_roots(
+    project_roots: &[PathBuf],
+    own_dir: Option<&Path>,
+    kith_home: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = project_roots.to_vec();
     if let Some(dir) = own_dir {
         roots.push(dir.to_path_buf());
     }
-    roots.push(std::env::temp_dir());
+    if cfg!(windows) {
+        roots.push(windows_private_temp_dir(kith_home));
+    } else {
+        roots.push(std::env::temp_dir());
+    }
     if cfg!(unix) {
         roots.push(PathBuf::from("/tmp"));
     }

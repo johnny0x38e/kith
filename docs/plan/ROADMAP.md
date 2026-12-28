@@ -375,6 +375,14 @@ Desktop 直接一对多连接多台 `kithd`，数据留在各自服务。Web 维
 - 过程汇总块内部不再合成「查阅」分组：`read` / `glob` / `grep` 与其他工具一样平铺为单行图标行（图标 + 工具原始名 + 对象），每行仍可点击展开看输出和原始数据。块内工具行一律显示图标 + 工具原始名 + 对象（如 FileText + `read` + `chat.rs`），不再显示阅读/编辑/运行等本地化动作名，运行中靠微光表示正在进行；只有折叠卡外层标题显示本地化当前动作（如「正在阅读 chat.rs」），无具体工具时统一为「正在处理 / 正在思考 / 正在回复 / 正在重试」。外层标题回合结束后仍按「查阅 N 个文件/项 · 改动 N 个文件 · 运行 N 条命令 · 调用 N 次工具」计数汇总。
 - 工具行图标须齐全：图标引用（`FilePen`、`FilePlus`、`Image`、`Download`、`FileCode`、`Film` 等）必须在桌面 `KithExtraIcons` / Web `WebAssets` 图标包里找到对应 SVG，否则行首图标为空。补齐缺失项并把启动断言纳入 `title_bar_and_default_icons_are_bundled` 测试。
 
+### 2.31 Artifacts 收集范围收窄（2026-12-28，Johnny 决定）
+
+- Artifacts 只收集会话内**新生成的、用户会查看或带走的成品文件**，按扩展名白名单判定：图片、音视频、PDF、Office 文档（doc/docx/xls/xlsx/ppt/pptx/odt/ods/odp/rtf/epub）、CSV/TSV、压缩包（zip/tar/gz/tgz/bz2/xz/zst/7z/rar 等）、Markdown 与 HTML。
+- 排除代码文件、JSON/YAML/TOML 配置与数据文件、纯 `.txt`、未知或无扩展名文件、`shell` 溢出临时文件、工作区外文件与 `KITH_HOME` 内部文件（无项目会话的工作区 `<KITH_HOME>/workspace` 本身在 `KITH_HOME` 内，其中的文件照常收集）、以及隐藏目录（含 `.kith`）和构建/缓存目录（`target`、`node_modules`、`build`、`dist`、`out`、`coverage` 等）。
+- 仅新创建的文件计为产物；`write`/`edit` 覆盖或修改已有文件、以及 Git 中修改原本干净的已跟踪文件不产生新产物。已收集的本会话产物被再次生成或修改时，更新原记录（重启恢复会话后同样生效）。
+- 每次工具调用先过滤出合格交付物，再按类型优先级和修改时间截断，最多收集 8 个。Git 仓库下用 `--untracked-files=normal --ignored=traditional` 识别非构建类的 `.gitignore` 输出目录（如 `reports/`），并监听 `ShellJobStarted`/`ShellJobFinished` 收集后台 shell 完成后生成的交付物。
+- UI 的 Artifacts 页面类型筛选移除 `Code` 项（与 `Link` 一样不再新产生），保留协议层和存储层对旧枚举值的解码兼容。
+
 ## 3. 里程碑
 
 ### M0–M3.5

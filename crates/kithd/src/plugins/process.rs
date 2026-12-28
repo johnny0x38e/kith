@@ -348,6 +348,46 @@ impl ProcessTransport {
     }
 }
 
+fn base_env_allowlist() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+            "SystemRoot",
+            "windir",
+            "SystemDrive",
+            "COMSPEC",
+            "PATHEXT",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ProgramData",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "CommonProgramFiles",
+            "CommonProgramFiles(x86)",
+            "USERNAME",
+            "USERDOMAIN",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "OS",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        &["PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ"]
+    }
+}
+
 fn resolve_command_path(command: &str, plugin_dir: &Path) -> PathBuf {
     let p = Path::new(command);
     if p.is_absolute() || (!command.contains('/') && !command.contains('\\')) {
@@ -514,7 +554,7 @@ impl ProcessPlugin {
         self.sandbox_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    fn plugin_sandbox(&self, http_adapter: bool) -> kith_sandbox::PluginSandbox {
+    pub(super) fn plugin_sandbox(&self, http_adapter: bool) -> kith_sandbox::PluginSandbox {
         let own_dir = match &self.writable_dir {
             Some(dir) => Some(dir.clone()),
             None if self.cwd.is_some() => None,
@@ -608,6 +648,11 @@ impl Plugin for ProcessPlugin {
                 env_values.push((name, value));
             }
         }
+        let http_settings = if http {
+            Some(super::mcp_http::resolve_http_settings(&self.manifest, &self.plugin_dir, self.data_home.as_deref())?)
+        } else {
+            None
+        };
         let program = resolved_cmd.as_os_str().to_os_string();
         let args: Vec<std::ffi::OsString> = args.into_iter().map(std::ffi::OsString::from).collect();
         let sandbox = self.plugin_sandbox(http);
@@ -626,7 +671,7 @@ impl Plugin for ProcessPlugin {
         // (provider keys, tokens) that a plugin must never see. Pass the documented base
         // variables plus the credentials this MCP server declared (`env_values`).
         command_builder.env_clear();
-        for name in ["PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ"] {
+        for name in base_env_allowlist() {
             if let Ok(value) = std::env::var(name) {
                 command_builder.env(name, value);
             }
@@ -698,11 +743,11 @@ impl Plugin for ProcessPlugin {
             stdout,
         );
 
-        let init_params = if http {
+        let init_params = if let Some(settings) = http_settings {
             serde_json::to_value(BridgeInit {
                 manifest: self.manifest.clone(),
-                plugin_dir: self.plugin_dir.clone(),
-                data_home: self.data_home.clone(),
+                headers: settings.headers,
+                proxy_url: settings.proxy_url,
                 timeout_ms: u64::try_from(self.rpc_timeout.as_millis()).unwrap_or(u64::MAX),
             })
         } else {
@@ -907,6 +952,23 @@ impl Hook for ProcessHook {
             Err(err) => {
                 tracing::warn!(plugin = %self.plugin_id, method, error = %err, "process plugin hook failed");
                 HookDecision::Continue
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_env_allowlist_includes_platform_essentials() {
+        let vars = base_env_allowlist();
+        assert!(vars.contains(&"PATH"));
+        #[cfg(windows)]
+        {
+            for required in ["SystemRoot", "COMSPEC", "PATHEXT", "APPDATA", "LOCALAPPDATA"] {
+                assert!(vars.contains(&required), "missing {required}");
             }
         }
     }

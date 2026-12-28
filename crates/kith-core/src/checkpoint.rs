@@ -318,31 +318,106 @@ pub fn plan_restore(records: &[CheckpointRecord], staged_git_paths: &BTreeSet<Pa
     Some(RestorePlan { checkpoint_id: target.id.clone(), turn: target.turn, actions, conflicts, uncommitted_warnings })
 }
 
-/// Apply a conflict-free [`RestorePlan`] to disk. Returns an error without writing if any conflict
-/// is present.
-pub fn apply_restore(plan: &RestorePlan) -> Result<(), std::io::Error> {
-    if !plan.conflicts.is_empty() {
-        return Err(std::io::Error::other("cannot apply restore plan with conflicts"));
+enum OriginalFileState {
+    Missing,
+    File(Vec<u8>),
+}
+
+/// Pre-restore file snapshots captured by [`apply_restore_with_undo`] so callers can roll back
+/// disk mutations if a subsequent database transaction fails.
+pub struct RestoreUndo {
+    entries: Vec<(PathBuf, OriginalFileState)>,
+}
+
+impl RestoreUndo {
+    /// Best-effort rollback of every file modified or deleted by the restore.
+    pub fn rollback(self) {
+        rollback_entries(&self.entries);
     }
-    for item in &plan.actions {
-        match item.action {
-            CheckpointFileAction::Restore => {
-                if let Some(parent) = item.path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let bytes = item.before_content.as_deref().unwrap_or(&[]);
-                std::fs::write(&item.path, bytes)?;
-            }
-            CheckpointFileAction::Delete => {
-                if let Err(err) = std::fs::remove_file(&item.path)
-                    && err.kind() != std::io::ErrorKind::NotFound
+}
+
+fn rollback_entries(entries: &[(PathBuf, OriginalFileState)]) {
+    for (path, original) in entries.iter().rev() {
+        match original {
+            OriginalFileState::File(bytes) => {
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
                 {
-                    return Err(err);
+                    let _ = std::fs::create_dir_all(parent);
                 }
+                let _ = std::fs::write(path, bytes);
+            }
+            OriginalFileState::Missing => {
+                let _ = std::fs::remove_file(path);
             }
         }
     }
-    Ok(())
+}
+
+/// Apply a conflict-free [`RestorePlan`] to disk and return a [`RestoreUndo`] handle.
+///
+/// Preflights every target path before mutating disk and captures each file's current bytes so
+/// that if a later write or delete fails, already-applied files are rolled back and retrying the
+/// restore will not hit spurious external-edit conflicts.
+pub fn apply_restore_with_undo(plan: &RestorePlan) -> Result<RestoreUndo, std::io::Error> {
+    if !plan.conflicts.is_empty() {
+        return Err(std::io::Error::other("cannot apply restore plan with conflicts"));
+    }
+    let mut backups: Vec<(PathBuf, OriginalFileState)> = Vec::with_capacity(plan.actions.len());
+    for item in &plan.actions {
+        if item.action == CheckpointFileAction::Restore
+            && let Some(parent) = item.path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(meta) = std::fs::metadata(parent)
+            && !meta.is_dir()
+        {
+            return Err(std::io::Error::other(format!(
+                "cannot restore {}: parent path is not a directory",
+                item.path.display()
+            )));
+        }
+        let original = match std::fs::symlink_metadata(&item.path) {
+            Ok(meta) if meta.is_dir() => {
+                return Err(std::io::Error::other(format!(
+                    "cannot restore {}: target path is a directory",
+                    item.path.display()
+                )));
+            }
+            Ok(_) => OriginalFileState::File(std::fs::read(&item.path)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => OriginalFileState::Missing,
+            Err(err) => return Err(err),
+        };
+        backups.push((item.path.clone(), original));
+    }
+
+    for (idx, item) in plan.actions.iter().enumerate() {
+        let step = match item.action {
+            CheckpointFileAction::Restore => (|| -> Result<(), std::io::Error> {
+                if let Some(parent) = item.path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let bytes = item.before_content.as_deref().unwrap_or(&[]);
+                std::fs::write(&item.path, bytes)
+            })(),
+            CheckpointFileAction::Delete => match std::fs::remove_file(&item.path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            },
+        };
+        if let Err(err) = step {
+            rollback_entries(&backups[..=idx]);
+            return Err(err);
+        }
+    }
+    Ok(RestoreUndo { entries: backups })
+}
+
+/// Apply a conflict-free [`RestorePlan`] to disk.
+pub fn apply_restore(plan: &RestorePlan) -> Result<(), std::io::Error> {
+    apply_restore_with_undo(plan).map(|_| ())
 }
 
 fn git_command(args: &[&str], cwd: &Path) -> std::process::Command {
@@ -445,6 +520,48 @@ mod tests {
         apply_restore(&clean_plan).unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "a0");
         assert!(!b.exists());
+    }
+
+    #[test]
+    fn apply_restore_preflights_and_rolls_back_on_failure_so_retry_stays_conflict_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let blocker = dir.path().join("blocker");
+        let nested = blocker.join("b.txt");
+        std::fs::write(&a, "a1").unwrap();
+        // Put a regular file where the second item expects a parent directory.
+        std::fs::write(&blocker, "not a dir").unwrap();
+
+        let plan = RestorePlan {
+            checkpoint_id: CheckpointId::new("cp-1"),
+            turn: 1,
+            actions: vec![
+                PlannedRestoreFile {
+                    path: a.clone(),
+                    path_display: a.display().to_string(),
+                    action: CheckpointFileAction::Restore,
+                    before_content: Some(b"a0".to_vec()),
+                },
+                PlannedRestoreFile {
+                    path: nested.clone(),
+                    path_display: nested.display().to_string(),
+                    action: CheckpointFileAction::Restore,
+                    before_content: Some(b"b0".to_vec()),
+                },
+            ],
+            conflicts: Vec::new(),
+            uncommitted_warnings: Vec::new(),
+        };
+
+        assert!(apply_restore(&plan).is_err());
+        // First file must still be untouched ("a1"), not partially overwritten to "a0".
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1");
+
+        // Once the blocker is cleared, retrying the same plan succeeds cleanly.
+        std::fs::remove_file(&blocker).unwrap();
+        apply_restore(&plan).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a0");
+        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "b0");
     }
 
     #[test]

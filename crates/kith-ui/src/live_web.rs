@@ -236,6 +236,8 @@ pub(super) enum UiCmd {
         id: SessionId,
         entry_id: EntryId,
         text: String,
+        restore_checkpoint: Option<kith_protocol::ids::CheckpointId>,
+        reply: Option<UnboundedSender<Result<(), String>>>,
     },
     ListCheckpoints(SessionId),
     SessionDetails {
@@ -1397,19 +1399,31 @@ async fn apply_cmd(
                 }
             }
         }
-        UiCmd::EditMessage { id, entry_id, text } => match client.edit_message(&id, &entry_id, text).await {
-            Ok(()) => {
-                if let Err(err) = publish_sessions(client, out).await {
-                    report_error(out, err);
+        UiCmd::EditMessage { id, entry_id, text, restore_checkpoint, reply } => {
+            match client.edit_message_with_restore(&id, &entry_id, text, restore_checkpoint.as_ref()).await {
+                Ok(()) => {
+                    if let Some(reply) = reply {
+                        let _ = reply.unbounded_send(Ok(()));
+                    }
+                    if let Err(err) = publish_sessions(client, out).await {
+                        report_error(out, err);
+                    }
+                    *current = Some(id);
+                    CmdEffect::Reopen(None)
                 }
-                *current = Some(id);
-                CmdEffect::Reopen(None)
+                Err(err) => {
+                    if let Some(reply) = reply {
+                        if matches!(&err, ClientError::Unauthorized) {
+                            reload_login();
+                        }
+                        let _ = reply.unbounded_send(Err(super::i18n::localize_client_error(&err)));
+                    } else {
+                        report_error(out, err);
+                    }
+                    CmdEffect::Stay
+                }
             }
-            Err(err) => {
-                report_error(out, err);
-                CmdEffect::Stay
-            }
-        },
+        }
         UiCmd::SessionDetails { id, request, reply } => {
             let result = request.load(client, &id).await;
             if matches!(&result, Err(ClientError::Unauthorized)) {
@@ -1774,9 +1788,13 @@ async fn follow(
                             if env.event.is_durable() && env.seq > 0 && let Some(resume) = &mut cursor {
                                 resume.seq = env.seq;
                             }
-                            if matches!(env.event, kith_protocol::event::AgentEvent::ItemCompleted {
-                                item: kith_protocol::event::ItemDone::Compaction { .. }, ..
-                            }) {
+                            if matches!(
+                                env.event,
+                                kith_protocol::event::AgentEvent::ItemCompleted {
+                                    item: kith_protocol::event::ItemDone::Compaction { .. },
+                                    ..
+                                } | kith_protocol::event::AgentEvent::SessionRewound
+                            ) {
                                 cursor = None;
                                 break;
                             }

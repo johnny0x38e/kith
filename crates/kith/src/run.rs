@@ -519,7 +519,8 @@ where
                     | AgentEvent::ArtifactsRecorded { .. }
                     | AgentEvent::UsageUpdated { .. }
                     | AgentEvent::SessionTitleUpdated { .. }
-                    | AgentEvent::SessionTitleGenerating { .. } => {}
+                    | AgentEvent::SessionTitleGenerating { .. }
+                    | AgentEvent::SessionRewound => {}
                 }
             }
             Err(ClientError::ResyncRequired { .. }) => {

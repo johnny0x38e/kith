@@ -114,6 +114,7 @@ mod tests {
             allow_subpaths: Vec::new(),
             mask_paths: vec![PathBuf::from("/home/user/.ssh")],
             network_restricted: true,
+            private_temp_dir: None,
         }
     }
 

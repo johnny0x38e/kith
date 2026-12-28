@@ -779,13 +779,15 @@ impl PluginManagerInner {
         generation
     }
 
-    fn build_process_candidate(
+    fn build_process_plugin(
         &self,
         dir: &Path,
         instance_id: u64,
         current: &PluginManifest,
-    ) -> Result<(Arc<dyn Plugin>, PluginManifest), PluginError> {
-        let plugin = if mcp_config::is_mcp(current) {
+        project_scope: Option<&ProjectId>,
+    ) -> Result<ProcessPlugin, PluginError> {
+        let is_mcp = mcp_config::is_mcp(current);
+        let mut plugin = if is_mcp {
             ProcessPlugin::new(current.clone(), dir)?
         } else {
             ProcessPlugin::from_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE))?
@@ -793,8 +795,24 @@ impl PluginManagerInner {
         .with_data_home(self.plugins_dir.as_ref().and_then(|path| path.parent()).map(Path::to_path_buf))
         .with_timeout(self.config.rpc_timeout)
         .with_drain_timeout(self.config.drain_timeout)
-        .with_crash_monitoring(instance_id, self.crash_tx.clone())
-        .with_sandbox_policy(self.sandbox_policy(), None);
+        .with_crash_monitoring(instance_id, self.crash_tx.clone());
+        plugin = if is_mcp {
+            let writable_dir = if project_scope.is_some() { Some(dir.to_path_buf()) } else { None };
+            plugin.with_sandbox_policy(self.sandbox_policy(), writable_dir).with_cwd(dir.to_path_buf())
+        } else {
+            plugin.with_sandbox_policy(self.sandbox_policy(), None)
+        };
+        Ok(plugin)
+    }
+
+    fn build_process_candidate(
+        &self,
+        dir: &Path,
+        instance_id: u64,
+        current: &PluginManifest,
+        project_scope: Option<&ProjectId>,
+    ) -> Result<(Arc<dyn Plugin>, PluginManifest), PluginError> {
+        let plugin = self.build_process_plugin(dir, instance_id, current, project_scope)?;
         let manifest = plugin.manifest().clone();
         Ok((Arc::new(plugin), manifest))
     }
@@ -1067,7 +1085,8 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) = self.build_process_candidate(dir, instance_id, &entry.manifest)?;
+                let (plugin, manifest) =
+                    self.build_process_candidate(dir, instance_id, &entry.manifest, entry.project_scope.as_ref())?;
                 if manifest.id != *id {
                     return Err(PluginError::Manifest(format!("manifest id changed from `{id}` to `{}`", manifest.id)));
                 }
@@ -1165,16 +1184,18 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) = match self.build_process_candidate(dir, instance_id, &entry.manifest) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        entry.last_error = Some(err.to_string());
-                        let err_msg = err.to_string();
-                        drop(guard);
-                        self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
-                        return Err(err);
-                    }
-                };
+                let (plugin, manifest) =
+                    match self.build_process_candidate(dir, instance_id, &entry.manifest, entry.project_scope.as_ref())
+                    {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            entry.last_error = Some(err.to_string());
+                            let err_msg = err.to_string();
+                            drop(guard);
+                            self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                            return Err(err);
+                        }
+                    };
                 if manifest.id != *id {
                     let err = PluginError::Manifest(format!(
                         "manifest id changed from `{id}` to `{}` during reload",
@@ -1437,7 +1458,7 @@ impl PluginManagerInner {
             }
             let instance_id = self.alloc_instance_id();
             if let Some(dir) = &entry.plugin_dir {
-                match self.build_process_candidate(dir, instance_id, &entry.manifest) {
+                match self.build_process_candidate(dir, instance_id, &entry.manifest, entry.project_scope.as_ref()) {
                     Ok((plugin, manifest)) => {
                         if manifest.id != *id {
                             return RestartStep::RetryableError(format!(
@@ -1741,5 +1762,47 @@ mod tests {
         let capped = plugin_prompt(&manifest(&long), &none);
         assert!(capped.ends_with("[plugin prompt truncated]"));
         assert!(capped.len() <= MAX_PLUGIN_PROMPT_BYTES + 32);
+    }
+
+    #[test]
+    fn build_process_plugin_preserves_global_mcp_non_writable_sandbox() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(Some(home.path().join("plugins")));
+        let mcp_manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "id": "global-mcp",
+            "name": "Global MCP",
+            "version": "1.0.0",
+            "api_version": 1,
+            "capabilities": [],
+            "description": "",
+            "runtime": { "kind": "mcp_stdio", "command": "echo" }
+        }))
+        .unwrap();
+
+        let global = manager.inner.build_process_plugin(home.path(), 1, &mcp_manifest, None).unwrap();
+        let global_sb = global.plugin_sandbox(false);
+        assert_eq!(global_sb.plugin_dir, None);
+        assert_eq!(global_sb.cwd_override, Some(home.path().to_path_buf()));
+
+        let project_dir = home.path().join("proj-kith");
+        let project_id = ProjectId::new("proj-1");
+        let project = manager.inner.build_process_plugin(&project_dir, 2, &mcp_manifest, Some(&project_id)).unwrap();
+        let project_sb = project.plugin_sandbox(false);
+        assert_eq!(project_sb.plugin_dir, Some(project_dir.clone()));
+        assert_eq!(project_sb.cwd_override, Some(project_dir));
+
+        let plugin_dir = home.path().join("plugins").join("ordinary");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join(PLUGIN_MANIFEST_FILE),
+            "id = 'ordinary'\nname = 'Ordinary'\nversion = '1.0.0'\napi_version = 1\ncapabilities = []\ndescription = ''\n[runtime]\nkind = 'process'\ncommand = 'echo'\nargs = []\n",
+        )
+        .unwrap();
+        let ordinary_manifest =
+            ProcessPlugin::from_manifest_file(&plugin_dir.join(PLUGIN_MANIFEST_FILE)).unwrap().manifest().clone();
+        let ordinary = manager.inner.build_process_plugin(&plugin_dir, 3, &ordinary_manifest, None).unwrap();
+        let ordinary_sb = ordinary.plugin_sandbox(false);
+        assert_eq!(ordinary_sb.plugin_dir, Some(plugin_dir));
+        assert_eq!(ordinary_sb.cwd_override, None);
     }
 }

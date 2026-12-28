@@ -423,6 +423,9 @@ pub enum AgentEvent {
     TurnFilesReady {
         turn: u32,
     },
+    /// The session's active branch was rewound (e.g. edited message); connected and reconnecting
+    /// clients must reload the session snapshot before applying subsequent turns (durable).
+    SessionRewound,
     Error {
         message: String,
     },
@@ -454,6 +457,7 @@ impl AgentEvent {
             | AgentEvent::PluginUnavailable { .. }
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::TurnFilesReady { .. }
+            | AgentEvent::SessionRewound
             | AgentEvent::Error { .. } => EventDurability::Durable,
         }
     }

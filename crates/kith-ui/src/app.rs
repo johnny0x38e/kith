@@ -788,7 +788,17 @@ impl AppView {
             return;
         }
         let entry_id = edit.entry_id.clone();
-        if self.cmd_tx.unbounded_send(UiCmd::EditMessage { id: session_id, entry_id, text }).is_err() {
+        if self
+            .cmd_tx
+            .unbounded_send(UiCmd::EditMessage {
+                id: session_id,
+                entry_id,
+                text,
+                restore_checkpoint: None,
+                reply: None,
+            })
+            .is_err()
+        {
             error_ui::push_error(t("settings-link-closed"), window, cx);
             return;
         }

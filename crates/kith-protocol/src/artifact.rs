@@ -1,8 +1,10 @@
 //! Artifact records produced by sessions (K-212): newly produced deliverables
-//! (documents, images, media, spreadsheets, archives, standalone pages/data
-//! files) created by `write`, `shell`, or plugins. Routine edits are changes,
-//! not artifacts. The `Link` kind and `Message` source remain only so older
-//! stored rows still decode; new collection never produces them.
+//! (images, audio/video, PDF, Office documents, CSV/TSV, archives, Markdown, and
+//! HTML) created by `write`, `shell`, or plugins. Project code, config/data
+//! files (JSON, YAML, TOML), plain `.txt`, unknown/extensionless files, and
+//! routine edits to pre-existing files stay in Changes and Files. The `Code`
+//! and `Link` kinds and `Message` source remain decodable only so older stored
+//! rows still load; new collection never produces them.
 
 use crate::ids::{ArtifactId, EntryId, ProjectId, SessionId, ToolCallId};
 use serde::{Deserialize, Serialize};
@@ -32,15 +34,30 @@ impl ArtifactKind {
         }
     }
 
-    pub fn from_path(path: &Path) -> Self {
+    /// Classify `path` when its extension is in the deliverable allowlist.
+    ///
+    /// Returns `None` for code, config/data (`json`, `yaml`, `toml`), plain
+    /// `.txt`, unknown extensions, and extensionless files.
+    pub fn deliverable_from_path(path: &Path) -> Option<Self> {
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
         match ext.as_str() {
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Self::Image,
-            "md" | "markdown" | "txt" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "csv" | "tsv"
-            | "json" | "yaml" | "yml" | "toml" | "html" | "htm" | "rtf" | "epub" | "odt" | "odp" | "ods" => {
-                Self::Document
-            }
-            "mp4" | "mov" | "mkv" | "webm" | "avi" | "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => Self::Media,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" | "tif" | "tiff" | "heic"
+            | "heif" => Some(Self::Image),
+            "md" | "markdown" | "html" | "htm" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "csv"
+            | "tsv" | "rtf" | "epub" | "odt" | "odp" | "ods" => Some(Self::Document),
+            "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac"
+            | "opus" => Some(Self::Media),
+            "zip" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" | "xz" | "txz" | "zst" | "7z" | "rar" => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Self {
+        if let Some(kind) = Self::deliverable_from_path(path) {
+            return kind;
+        }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+        match ext.as_str() {
             "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "c" | "cpp" | "cc" | "h"
             | "hpp" | "cs" | "rb" | "php" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "sql" | "css" | "scss"
             | "sass" | "less" | "swift" | "kt" | "kts" | "lua" | "zig" | "vue" | "svelte" | "astro" => Self::Code,
@@ -171,6 +188,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classifies_deliverable_allowlist_and_excludes_non_deliverables() {
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("chart.PNG")), Some(ArtifactKind::Image));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("report.md")), Some(ArtifactKind::Document));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("index.html")), Some(ArtifactKind::Document));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("data.xlsx")), Some(ArtifactKind::Document));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("table.csv")), Some(ArtifactKind::Document));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("table.tsv")), Some(ArtifactKind::Document));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("manual.pdf")), Some(ArtifactKind::Document));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("demo.mp4")), Some(ArtifactKind::Media));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("voice.opus")), Some(ArtifactKind::Media));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("bundle.tar.gz")), Some(ArtifactKind::Other));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("release.zip")), Some(ArtifactKind::Other));
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("archive.7z")), Some(ArtifactKind::Other));
+
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("src/lib.rs")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("Cargo.toml")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("package.json")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("config.yaml")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("notes.txt")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("Makefile")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("Dockerfile")), None);
+        assert_eq!(ArtifactKind::deliverable_from_path(Path::new("blob.unknown")), None);
+    }
+
+    #[test]
     fn classifies_artifact_kinds_from_extensions() {
         assert_eq!(ArtifactKind::from_path(Path::new("chart.PNG")), ArtifactKind::Image);
         assert_eq!(ArtifactKind::from_path(Path::new("report.md")), ArtifactKind::Document);
@@ -183,9 +225,12 @@ mod tests {
     #[test]
     fn text_previewable_excludes_binary_documents() {
         assert!(ArtifactKind::Document.is_text_previewable("docs/guide.md"));
+        assert!(ArtifactKind::Document.is_text_previewable("docs/page.html"));
+        assert!(ArtifactKind::Document.is_text_previewable("data/export.csv"));
         assert!(ArtifactKind::Code.is_text_previewable("src/main.rs"));
         assert!(!ArtifactKind::Document.is_text_previewable("files/manual.pdf"));
         assert!(!ArtifactKind::Image.is_text_previewable("assets/logo.png"));
+        assert!(!ArtifactKind::Other.is_text_previewable("bundle.zip"));
     }
 
     #[test]
@@ -211,6 +256,9 @@ mod tests {
         let back: Artifact = serde_json::from_str(&json).unwrap();
         assert_eq!(back, item);
         assert_eq!(ArtifactKind::from_str("document").unwrap(), ArtifactKind::Document);
+        assert_eq!(ArtifactKind::from_str("code").unwrap(), ArtifactKind::Code);
+        assert_eq!(ArtifactKind::from_str("link").unwrap(), ArtifactKind::Link);
         assert_eq!(ArtifactSource::from_str("shell").unwrap(), ArtifactSource::Shell);
+        assert_eq!(ArtifactSource::from_str("message").unwrap(), ArtifactSource::Message);
     }
 }

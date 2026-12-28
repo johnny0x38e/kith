@@ -10,7 +10,7 @@ use crate::plugins::{ActivePluginSnapshot, PluginManager, PluginManagerConfig};
 use async_trait::async_trait;
 use kith_core::agent::{Agent, AgentConfig, AgentError, EventSink};
 use kith_core::audit::now_ms;
-use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
+use kith_core::checkpoint::{RestorePlan, apply_restore_with_undo, plan_restore, staged_git_files};
 use kith_core::compaction::{CompactionPolicy, MemoryExtractor, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::extensions::ExtensionRegistry;
 use kith_core::permission::{Approver, AutoApprover, PermissionEngine, ProviderAutoApprover, Rule};
@@ -759,6 +759,7 @@ struct LiveSessionInputs {
     max_checkpoint_turn: u32,
     sandbox_override: Option<bool>,
     memory_layers: kith_protocol::memory::MemoryLayers,
+    known_artifacts: Vec<PathBuf>,
 }
 
 struct TurnAgent {
@@ -1600,6 +1601,7 @@ impl SessionManager {
                 max_checkpoint_turn: 0,
                 sandbox_override,
                 memory_layers,
+                known_artifacts: Vec::new(),
             },
         );
         {
@@ -2180,13 +2182,31 @@ impl SessionManager {
             }
         }
         let sid = session_id.clone();
-        let deleted = self.inner.store.call(move |s| SessionRepository::new(&s.conn).delete(&sid)).await?;
-        if !deleted {
+        let deleted_project = self
+            .inner
+            .store
+            .call(move |s| {
+                let repo = SessionRepository::new(&s.conn);
+                let project_id = repo.get(&sid)?.map(|meta| meta.project_id);
+                let deleted = repo.delete(&sid)?;
+                Ok(deleted.then_some(project_id.flatten()))
+            })
+            .await?;
+        let Some(project_id) = deleted_project else {
             return Err(SessionError::NotFound("session"));
-        }
+        };
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.remove(session_id);
         drop(map);
+        if let Some(layout) = &self.inner.config.data_layout
+            && let Ok(log_path) = layout.session_shell_log(project_id.as_ref(), session_id)
+        {
+            let _ = std::fs::remove_file(&log_path);
+            if let Some(parent) = log_path.parent() {
+                // Only removes the per-session directory when empty; never touches sibling/forked sessions.
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
         self.notify_summary(SummaryChange::list(session_id.clone()));
         Ok(())
     }
@@ -2566,6 +2586,48 @@ impl SessionManager {
             None
         };
 
+        let plan = self.plan_checkpoint_restore(session_id, checkpoint_id).await?;
+
+        if dry_run || !plan.conflicts.is_empty() {
+            return Ok(plan.to_result(dry_run, false));
+        }
+
+        let state = live.state.lock().await;
+        let restored_paths: Vec<PathBuf> = plan.actions.iter().map(|a| a.path.clone()).collect();
+        let plan_for_apply = plan.clone();
+        let undo = tokio::task::spawn_blocking(move || apply_restore_with_undo(&plan_for_apply))
+            .await
+            .map_err(|err| SessionError::Invalid(err.to_string()))?
+            .map_err(|err| SessionError::Invalid(format!("failed to restore files: {err}")))?;
+
+        for path in &restored_paths {
+            state.read_tracker.clear_path(path);
+        }
+        drop(state);
+
+        let sid = session_id.clone();
+        let cid = checkpoint_id.clone();
+        let now = now_ms();
+        if let Err(err) = self
+            .inner
+            .store
+            .call(move |s| {
+                kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).mark_restored_from(&sid, &cid, now)
+            })
+            .await
+        {
+            let _ = tokio::task::spawn_blocking(move || undo.rollback()).await;
+            return Err(err.into());
+        }
+
+        Ok(plan.to_result(false, true))
+    }
+
+    async fn plan_checkpoint_restore(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &CheckpointId,
+    ) -> Result<RestorePlan, SessionError> {
         let sid = session_id.clone();
         let cid = checkpoint_id.clone();
         let records = self
@@ -2587,42 +2649,13 @@ impl SessionManager {
                 .unwrap_or_else(|| self.inner.config.default_cwd.clone())
         };
 
-        let plan = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let staged = staged_git_files(&repo_dir);
             plan_restore(&records, &staged)
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))?
-        .ok_or(SessionError::NotFound("checkpoint"))?;
-
-        if dry_run || !plan.conflicts.is_empty() {
-            return Ok(plan.to_result(dry_run, false));
-        }
-
-        let state = live.state.lock().await;
-        let restored_paths: Vec<PathBuf> = plan.actions.iter().map(|a| a.path.clone()).collect();
-        let plan_for_apply = plan.clone();
-        tokio::task::spawn_blocking(move || apply_restore(&plan_for_apply))
-            .await
-            .map_err(|err| SessionError::Invalid(err.to_string()))?
-            .map_err(|err| SessionError::Invalid(format!("failed to restore files: {err}")))?;
-
-        for path in &restored_paths {
-            state.read_tracker.clear_path(path);
-        }
-        drop(state);
-
-        let sid = session_id.clone();
-        let cid = checkpoint_id.clone();
-        let now = now_ms();
-        self.inner
-            .store
-            .call(move |s| {
-                kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).mark_restored_from(&sid, &cid, now)
-            })
-            .await?;
-
-        Ok(plan.to_result(false, true))
+        .ok_or(SessionError::NotFound("checkpoint"))
     }
 
     /// Rewind `session_id`'s active branch to before `entry_id` (preserving the old branch in
@@ -2632,6 +2665,21 @@ impl SessionManager {
         session_id: &SessionId,
         entry_id: EntryId,
         text: String,
+    ) -> Result<SendDisposition, SessionError> {
+        self.edit_message_with_restore(session_id, entry_id, text, None).await
+    }
+
+    /// Rewind `session_id`'s active branch to before `entry_id`, optionally restoring a checkpoint
+    /// atomically under the same exclusive turn lock, and immediately send the edited prompt text.
+    ///
+    /// When `restore_checkpoint` is `Some`, both the edit target and the checkpoint restore plan
+    /// are validated before any file on disk or SQLite row is modified.
+    pub async fn edit_message_with_restore(
+        &self,
+        session_id: &SessionId,
+        entry_id: EntryId,
+        text: String,
+        restore_checkpoint: Option<CheckpointId>,
     ) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
 
@@ -2655,11 +2703,56 @@ impl SessionManager {
         live.begin_exclusive("cannot edit message while a turn is running").await?;
         let mut guard = EditGuard { live: &live, armed: true };
 
-        let sid = session_id.clone();
         let require_images = text.trim().is_empty();
         let now = now_ms();
-        let (new_leaf, rebuilt_messages, original_images) =
-            self.inner.store.call(move |s| s.rewind_session_before(&sid, &entry_id, require_images, now)).await?;
+
+        // When restoring a checkpoint together with editing, validate both the edit target and
+        // the restore plan before touching disk or SQLite.
+        let restore_undo = if let Some(cid) = restore_checkpoint.as_ref() {
+            let sid_validate = session_id.clone();
+            let eid_validate = entry_id.clone();
+            self.inner
+                .store
+                .call(move |s| s.validate_rewind_before(&sid_validate, &eid_validate, require_images))
+                .await?;
+
+            let plan = self.plan_checkpoint_restore(session_id, cid).await?;
+            if !plan.conflicts.is_empty() {
+                return Err(SessionError::Invalid(
+                    "cannot restore checkpoint: one or more files have external changes".into(),
+                ));
+            }
+
+            let state_guard = live.state.lock().await;
+            let plan_for_apply = plan.clone();
+            let undo = tokio::task::spawn_blocking(move || apply_restore_with_undo(&plan_for_apply))
+                .await
+                .map_err(|err| SessionError::Invalid(err.to_string()))?
+                .map_err(|err| SessionError::Invalid(format!("failed to restore files: {err}")))?;
+            drop(state_guard);
+            Some(undo)
+        } else {
+            None
+        };
+
+        let sid = session_id.clone();
+        let cid_for_tx = restore_checkpoint.clone();
+        let (new_leaf, rebuilt_messages, original_images) = match self
+            .inner
+            .store
+            .call(move |s| {
+                s.rewind_session_before_with_restore(&sid, &entry_id, require_images, cid_for_tx.as_ref(), now)
+            })
+            .await
+        {
+            Ok(rewound) => rewound,
+            Err(err) => {
+                if let Some(undo) = restore_undo {
+                    let _ = tokio::task::spawn_blocking(move || undo.rollback()).await;
+                }
+                return Err(err.into());
+            }
+        };
 
         {
             let mut state = live.state.lock().await;
@@ -2668,6 +2761,11 @@ impl SessionManager {
                 rebuilt_messages.iter().filter(|m| kith_protocol::history::is_user_prompt(m)).count() as u32;
             state.turn = state.turn.max(user_turns);
             state.messages = rebuilt_messages;
+            // Rebuild in-memory checklist from the remaining branch and reset read-file tracking
+            // so discarded-branch state does not leak into the new turn.
+            let restored_todos = kith_core::session::restore_todo_list(&state.messages);
+            state.todo_list.replace(restored_todos);
+            state.read_tracker.clear();
         }
 
         let expanded = self.expand_user_prompt(&live, text).await;
@@ -2680,6 +2778,9 @@ impl SessionManager {
             ctrl.running = true;
             ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
         }
+        // Tell connected and reconnecting clients on this session to reload the rewound branch
+        // before the new turn streams in. Durable so clients resuming via Last-Event-ID also see it.
+        live.hub.emit(AgentEvent::SessionRewound);
         self.notify_summary(SummaryChange::list(session_id.clone()));
         spawn_turn_runner(self.clone(), live, Some(prompt));
         Ok(SendDisposition::Started)
@@ -3050,7 +3151,7 @@ impl SessionManager {
 
         let sid_branch = session_id.clone();
         let leaf = meta.leaf_entry_id.clone();
-        let (messages, max_checkpoint_turn) = self
+        let (messages, max_checkpoint_turn, known_artifacts) = self
             .inner
             .store
             .call(move |s| {
@@ -3061,7 +3162,12 @@ impl SessionManager {
                 let max_turn = kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn)
                     .max_turn(&sid_branch)?
                     .max(kith_store::turn_files_repo::TurnFilesRepository::new(&s.conn).max_turn(&sid_branch)?);
-                Ok((msgs, max_turn))
+                let known_artifacts = kith_store::artifact_repo::ArtifactRepository::new(&s.conn)
+                    .list(Some(&sid_branch), None, None, 1000)?
+                    .into_iter()
+                    .filter_map(|a| a.absolute_path.map(PathBuf::from))
+                    .collect::<Vec<_>>();
+                Ok((msgs, max_turn, known_artifacts))
             })
             .await?;
         let config = meta.config.clone();
@@ -3098,6 +3204,7 @@ impl SessionManager {
                 max_checkpoint_turn,
                 sandbox_override,
                 memory_layers,
+                known_artifacts,
             },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3200,6 +3307,7 @@ impl SessionManager {
             max_checkpoint_turn,
             sandbox_override,
             memory_layers,
+            known_artifacts,
         } = inputs;
         let mut hub = EventHub::new(
             meta.id.clone(),
@@ -3207,12 +3315,15 @@ impl SessionManager {
             self.inner.store.clone(),
             self.inner.config.event_channel_capacity,
         )
-        .with_artifacts(crate::artifacts::ArtifactContext::new(
-            meta.cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")),
-            Some(project_root.clone()),
-            self.home(),
-            meta.project_id.clone(),
-        ));
+        .with_artifacts(
+            crate::artifacts::ArtifactContext::new(
+                meta.cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")),
+                Some(project_root.clone()),
+                self.home(),
+                meta.project_id.clone(),
+            )
+            .with_known_paths(known_artifacts),
+        );
         hub.preview_root = meta.cwd.clone().map(|cwd| (cwd, self.home()));
         let hub = hub.with_summary(self.inner.summary.clone());
         let hub = Arc::new(hub);

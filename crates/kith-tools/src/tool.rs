@@ -113,6 +113,13 @@ impl ReadTracker {
             guard.remove(&Self::normalize(path));
         }
     }
+
+    /// Forget all read-file records (e.g. after rewinding the session branch).
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.paths.lock() {
+            guard.clear();
+        }
+    }
 }
 
 /// Shared per-session task checklist maintained by [`crate::builtin::TodoTool`].
