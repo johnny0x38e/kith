@@ -287,7 +287,8 @@ fn build_policy(runtime: &SandboxRuntime, backend: BackendChoice, project_root: 
     let private_temp_dir = cfg!(windows).then(|| windows_private_temp_dir(runtime.kith_home.as_deref()));
     let mut masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
     if let Some(home) = runtime.kith_home.as_ref().and_then(|p| p.canonicalize().ok())
-        && crate::is_workspace(&home, &project_root)
+        && let Ok(root) = project_root.canonicalize()
+        && crate::is_workspace(&home, &root)
     {
         masks.push(home);
     }
@@ -536,7 +537,7 @@ mod tests {
         assert!(!policy.mask_paths.contains(&home.canonicalize().unwrap()));
         assert!(policy.mask_paths.iter().any(|path| path.ends_with("credentials")));
         assert!(policy.mask_paths.iter().any(|path| path.ends_with("database")));
-        assert_eq!(policy.cwd, plugin_dir.canonicalize().unwrap());
+        assert_eq!(policy.cwd, plugin_dir);
     }
 
     #[test]
@@ -631,8 +632,8 @@ mod tests {
         };
         let plugin = PluginSandbox::new(vec![project.clone()], None).with_cwd(home.clone());
         let policy = build_plugin_policy(&runtime, BackendChoice::Landlock, &plugin);
-        let home = home.canonicalize().unwrap();
         assert_eq!(policy.cwd, home, "global MCP still runs in its config directory");
+        let home = home.canonicalize().unwrap();
         assert!(!policy.writable_roots.contains(&home), "KITH_HOME must not be writable: {:?}", policy.writable_roots);
         assert!(policy.writable_roots.contains(&project.canonicalize().unwrap()));
     }

@@ -601,13 +601,16 @@ mod tests {
     async fn dropped_session_stops_running_background_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(SessionId::new("t"), dir.path().to_path_buf(), CancellationToken::new());
-        ShellTool.call(json!({"command": "sleep 60", "background": true}), &ctx).await.unwrap();
+        ShellTool.call(json!({"command": "exec sleep 60", "background": true}), &ctx).await.unwrap();
         let pid = ctx.jobs.slot_of("job-1").unwrap().pid().unwrap();
         drop(ctx);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        // The process group is gone; signalling it reports no such process.
-        let alive = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), None).is_ok();
-        assert!(!alive, "job process group {pid} still alive");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), None).is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("job process group {pid} still alive"));
     }
 
     #[cfg(windows)]

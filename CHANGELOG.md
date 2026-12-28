@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Preserve the sandbox home mask when the workspace path uses a filesystem alias. Fix cross-platform CI line endings and process cleanup tests.
 - Add server-persisted session and project pinning (`pinned_at` in SQLite, `pinned` on `PATCH /v1/sessions/{id}` and `PATCH /v1/projects/{id}`): pinning does not alter `updated_at` or `last_used_at`, archiving clears `pinned_at`, and archived or subagent sessions cannot be pinned. Show pinned sessions in a collapsible top Pinned sidebar section ordered by `pinned_at DESC` (removed from other groups to avoid duplicates), keep pinned projects at the top of Projects ordered by `pinned_at DESC`, surface pinned sessions first in the command palette with a pin icon, bundle Lucide `Pin` on desktop and Web, and add `kith session pin|unpin` and `kith project pin|unpin`.
 - Add structured hover cards (`detail_tooltip`) for sidebar sessions (full title plus status-dot, folder, and clock metadata rows) and service cards (globe address, OS, server-icon `kithd` version, and optional status-dot rows without repeating the service name); add a matching clock icon to the conversation history preview timestamp.
 - Add inline `/` command and `@` reference completion to desktop and mobile composers, including the draft page. `/` lists built-in commands (`/new`, `/mode`, `/compact`, `/fork`, `/rewind`, `/settings`), custom `commands/*.md`, and enabled skills; `@` lists built-in and custom subagents plus workspace files and directories (with subsequence fuzzy matching via `Browse::ProjectSearch` and `Browse::Search`). Add `GET /v1/extensions` (optional `project_id`) and expand `/<skill>` server-side only when the skill is enabled and not shadowed by a custom command.
@@ -177,6 +178,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 修复工作区路径使用文件系统别名时沙箱未保留主目录掩码的问题，并修复跨平台 CI 换行符和进程清理测试。
 - 新增服务端持久化的会话与项目置顶功能（SQLite `pinned_at` 列、`PATCH /v1/sessions/{id}` 与 `PATCH /v1/projects/{id}` 支持 `pinned` 字段）：置顶与取消置顶不修改 `updated_at` / `last_used_at`，归档会话自动清除 `pinned_at`，禁止置顶已归档或子会话。侧栏顶部新增可折叠的「置顶」分组（按置顶时间倒序跨项目聚合，不再在原分组重复显示），置顶项目按置顶时间倒序排在项目列表最前，命令面板将置顶会话排在前面并显示图钉图标，桌面端和 Web 打包 Lucide `Pin` 图标，CLI 新增 `kith session pin|unpin` 和 `kith project pin|unpin`。
 - 在「设置 → 外观与布局 → Markdown 预览」新增 Mermaid 图表主题（默认 `Kith` 跟随当前配色与透明底，另含 `Studio`、`Tokyo`、`Aurora`、`Prism`、`Gruvbox`、`Paper`、手绘风 `Sketch`、`Monograph`）和连线样式（平滑曲线、圆角折线、直角折线）设置，补齐跨平台中文字体栈并按 Web `devicePixelRatio` 光栅化。
 - 将 Mermaid 图表放入带横向滚动条和轴锁（`ScrollableMask` + `Scrollbar::horizontal`）的圆角卡片中，右上角提供复制源码和放大查看按钮，并新增支持按钮/快捷键（`+`/`-`/`0`）/`⌘`/`Ctrl`+滚轮缩放、拖拽平移、双向滚动、适应窗口、实际大小与 `Esc` 关闭的放大查看弹窗。

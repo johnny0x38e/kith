@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn a_dangling_link_that_points_outside_is_reported_but_one_inside_is_allowed() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("root");
+        let root = temp.path().canonicalize().unwrap().join("root");
         std::fs::create_dir_all(root.join("inner")).unwrap();
         // Both targets do not exist, so canonicalize fails for both; the lexical
         // fallback must still tell them apart.
