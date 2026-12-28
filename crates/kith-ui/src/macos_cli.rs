@@ -2,6 +2,7 @@
 //! directory on the user's `PATH` (`/usr/local/bin/kith` or `~/.local/bin/kith`).
 
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,7 @@ impl CliTarget {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CliLinkStatus {
     NotInstalled,
@@ -62,6 +64,7 @@ pub(super) fn current_bundled_cli_path() -> Option<PathBuf> {
     bundled_cli_path(&resolved).or_else(|| bundled_cli_path(&std::env::current_exe().ok()?))
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn inspect_link(link_path: &Path, source: &Path) -> CliLinkStatus {
     let Ok(meta) = fs::symlink_metadata(link_path) else {
         return CliLinkStatus::NotInstalled;
@@ -82,6 +85,7 @@ pub(super) fn inspect_link(link_path: &Path, source: &Path) -> CliLinkStatus {
     if same_path(&resolved, source) { CliLinkStatus::LinkedToSource } else { CliLinkStatus::LinkedElsewhere(resolved) }
 }
 
+#[cfg(target_os = "macos")]
 fn same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -92,6 +96,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn create_link_direct(source: &Path, link_path: &Path) -> io::Result<()> {
     if let Some(parent) = link_path.parent() {
         fs::create_dir_all(parent)?;
@@ -116,10 +121,12 @@ fn create_link_direct(source: &Path, link_path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn shell_quote_posix(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
 }
 
+#[cfg(target_os = "macos")]
 fn osascript_admin_script(source: &Path, link_path: &Path) -> String {
     let parent = link_path.parent().unwrap_or_else(|| Path::new("/usr/local/bin"));
     let sh_cmd = format!(
@@ -205,7 +212,7 @@ mod tests {
         assert_eq!(bundled_cli_path(&plain_desktop), None);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn inspect_and_create_link_handles_new_existing_stale_and_regular_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -237,6 +244,7 @@ mod tests {
         assert!(create_link_direct(&source, &link).is_err());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn shell_quote_and_osascript_escape_paths() {
         assert_eq!(
