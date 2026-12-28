@@ -665,7 +665,9 @@ mod tests {
     fn risk_bump() {
         use kith_protocol::permission::Risk;
         let ctx = ToolContext::new(SessionId::new("t"), ".".into(), CancellationToken::new());
-        let a = ShellTool.assess(&json!({"command": "rm -rf /tmp/x"}), &ctx).unwrap();
+        // `sudo` is Critical under both shell dialects; `rm -rf` is PowerShell's Remove-Item alias
+        // with a non-recursive `-rf`, so it is not Critical on Windows.
+        let a = ShellTool.assess(&json!({"command": "sudo rm -rf /tmp/x"}), &ctx).unwrap();
         assert_eq!(a.action, "shell.exec");
         assert_eq!(a.risk, Risk::Critical);
     }
