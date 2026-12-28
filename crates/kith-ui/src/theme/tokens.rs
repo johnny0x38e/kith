@@ -23,6 +23,8 @@ pub const TRAFFIC_LIGHT_Y: f32 = (TITLE_BAR_HEIGHT - TRAFFIC_LIGHT_SIZE) / 2.;
 
 /// The session header's height.
 pub const SESSION_HEADER_HEIGHT: f32 = 48.;
+/// Fixed subheader height shared by file, Markdown, artifact, diff, and task content tabs.
+pub const CONTENT_HEADER_HEIGHT: f32 = 44.;
 pub const TAB_MAX_WIDTH: f32 = 184.;
 pub const TRAFFIC_LIGHT_INSET: f32 = 81.;
 

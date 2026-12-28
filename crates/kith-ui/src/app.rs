@@ -982,6 +982,7 @@ impl AppView {
             cx,
             lock,
         );
+        super::markdown_preview::set_mermaid_prefs(self.ui_prefs.mermaid_theme, self.ui_prefs.mermaid_edge_style, cx);
         super::theme::apply_sizes(self.ui_prefs.display, cx);
         self.sync_window_backdrop(window, cx);
     }

@@ -1198,6 +1198,19 @@ settings-markdown-preview = Markdown preview
 settings-markdown-default-mode = Default view
 settings-markdown-width = Preview width
 settings-markdown-width-full = Full
+settings-markdown-mermaid-theme = Diagram theme
+settings-markdown-mermaid-edge = Diagram connectors
+settings-mermaid-edge-curved = Curved
+settings-mermaid-edge-rounded = Rounded
+settings-mermaid-edge-orthogonal = Orthogonal
+mermaid-zoom-open = Expand diagram
+mermaid-copy-source = Copy Mermaid source
+mermaid-copied = Copied
+mermaid-zoom-in = Zoom in
+mermaid-zoom-out = Zoom out
+mermaid-zoom-fit = Fit to view
+mermaid-zoom-reset = Actual size
+mermaid-close = Close
 
 task-status-running = Running
 task-status-completed = Done
@@ -1209,6 +1222,10 @@ task-command = Command
 task-output = Output
 task-instruction = Task
 task-steps = Activity
+task-steps-count = Activity · { $count } { $count ->
+    [1] step
+   *[other] steps
+}
 task-summary = Summary
 task-elapsed = {$secs}s
 task-group-shell = Background shell

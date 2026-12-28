@@ -61,6 +61,7 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("error_inline_note(")
             || s.ends_with("error_ui::field_message(")
             || s.ends_with("error_ui::selectable(")
+            || s.ends_with("content_header(")
     };
     let mut s = before.trim_end();
     // Tuple id `("id", index)` (including `Some(("id", index))`): strip the tuple paren first

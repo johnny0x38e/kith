@@ -64,6 +64,48 @@ pub(super) enum MarkdownPreviewMode {
     Source,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MermaidTheme {
+    #[default]
+    Kith,
+    Studio,
+    Tokyo,
+    Aurora,
+    Prism,
+    Gruvbox,
+    Paper,
+    Sketch,
+    Monograph,
+}
+
+impl MermaidTheme {
+    pub(super) const ALL: [Self; 9] = [
+        Self::Kith,
+        Self::Studio,
+        Self::Tokyo,
+        Self::Aurora,
+        Self::Prism,
+        Self::Gruvbox,
+        Self::Paper,
+        Self::Sketch,
+        Self::Monograph,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MermaidEdgeStyle {
+    #[default]
+    Curved,
+    Rounded,
+    Orthogonal,
+}
+
+impl MermaidEdgeStyle {
+    pub(super) const ALL: [Self; 3] = [Self::Curved, Self::Rounded, Self::Orthogonal];
+}
+
 pub(super) const DEFAULT_MARKDOWN_PREVIEW_WIDTH: u16 = 700;
 pub(super) const MARKDOWN_PREVIEW_WIDTH_PRESETS: [u16; 5] = [600, 700, 800, 900, 1000];
 pub(super) const MARKDOWN_PREVIEW_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 480..=1600;
@@ -126,6 +168,8 @@ pub(super) struct UiPrefs {
     pub(super) markdown_default_mode: MarkdownPreviewMode,
     /// Maximum width in pixels for Markdown preview content; `None` uses the full pane width.
     pub(super) markdown_preview_width: Option<u16>,
+    pub(super) mermaid_theme: MermaidTheme,
+    pub(super) mermaid_edge_style: MermaidEdgeStyle,
     /// Sidebar surface opacity percentage (`40..=100`); `100` keeps the window opaque.
     #[serde(default = "default_sidebar_opacity")]
     pub(super) sidebar_opacity: u8,
@@ -221,6 +265,8 @@ impl Default for UiPrefs {
             sidebar_sort_order: SidebarSortOrder::default(),
             markdown_default_mode: MarkdownPreviewMode::default(),
             markdown_preview_width: Some(DEFAULT_MARKDOWN_PREVIEW_WIDTH),
+            mermaid_theme: MermaidTheme::default(),
+            mermaid_edge_style: MermaidEdgeStyle::default(),
             sidebar_opacity: DEFAULT_SIDEBAR_OPACITY,
             background_image: None,
             background_overlay_opacity: DEFAULT_BACKGROUND_OVERLAY_OPACITY,
@@ -444,6 +490,31 @@ mod tests {
 
         let clamped_high = UiPrefs::parse(r#"{"markdown_preview_width":9999}"#);
         assert_eq!(clamped_high.markdown_preview_width, Some(DEFAULT_MARKDOWN_PREVIEW_WIDTH));
+    }
+
+    #[test]
+    fn mermaid_prefs_default_round_trip_and_fallback() {
+        let defaults = UiPrefs::parse("{}");
+        assert_eq!(defaults.mermaid_theme, MermaidTheme::Kith);
+        assert_eq!(defaults.mermaid_edge_style, MermaidEdgeStyle::Curved);
+
+        let custom = UiPrefs {
+            mermaid_theme: MermaidTheme::Sketch,
+            mermaid_edge_style: MermaidEdgeStyle::Rounded,
+            ..UiPrefs::default()
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        let decoded = UiPrefs::parse(&encoded);
+        assert_eq!(decoded.mermaid_theme, MermaidTheme::Sketch);
+        assert_eq!(decoded.mermaid_edge_style, MermaidEdgeStyle::Rounded);
+
+        let orthogonal = UiPrefs::parse(r#"{"mermaid_theme":"tokyo","mermaid_edge_style":"orthogonal"}"#);
+        assert_eq!(orthogonal.mermaid_theme, MermaidTheme::Tokyo);
+        assert_eq!(orthogonal.mermaid_edge_style, MermaidEdgeStyle::Orthogonal);
+
+        let invalid = UiPrefs::parse(r#"{"mermaid_theme":"neon","mermaid_edge_style":"zigzag"}"#);
+        assert_eq!(invalid.mermaid_theme, MermaidTheme::Kith);
+        assert_eq!(invalid.mermaid_edge_style, MermaidEdgeStyle::Curved);
     }
 
     #[test]

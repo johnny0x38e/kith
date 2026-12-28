@@ -26,7 +26,7 @@ web = [
 ]
 
 [dependencies]
-merman = { version = "0.14", default-features = false, features = ["diagram-flowchart", "diagram-state", "diagram-sequence", "layout-shoal", "native-compact", "parity-svg"], optional = true }
+merman = { version = "0.14", default-features = false, features = ["diagram-flowchart", "diagram-state", "diagram-sequence", "layout-shoal", "native-compact", "parity-svg", "rough-svg"], optional = true }
 ratex-parser = { version = "0.1.16", default-features = false, optional = true }
 ratex-layout = { version = "0.1.16", default-features = false, optional = true }
 ratex-types = { version = "0.1.16", optional = true }

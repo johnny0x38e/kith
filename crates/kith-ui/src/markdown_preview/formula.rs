@@ -39,6 +39,10 @@ impl Formula {
         })
     }
 
+    pub(super) fn width(&self, size: f32) -> f32 {
+        self.width * size
+    }
+
     pub(super) fn baseline(&self, size: f32) -> Pixels {
         px(self.baseline * size)
     }

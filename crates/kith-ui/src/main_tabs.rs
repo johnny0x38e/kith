@@ -31,6 +31,10 @@ static DOC_MARKDOWN_EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| 
         .parser_revision(2)
 });
 
+pub(super) fn doc_markdown_extensions() -> MarkdownExtensions {
+    DOC_MARKDOWN_EXTENSIONS.clone()
+}
+
 fn document_markdown_style(kit: &KithTokens) -> TextViewStyle {
     let scale = kit.ui_scale;
     let mut table = StyleRefinement::default();
@@ -492,28 +496,17 @@ impl AppView {
                         .and_then(|id| self.artifact_preview_mode.get(id).copied())
                         .unwrap_or(self.ui_prefs.markdown_default_mode)
                         == MarkdownPreviewMode::Preview;
-                let mut header = h_flex()
-                    .id("artifact-preview-header")
-                    .test_support()
-                    .flex_none()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .pb(px(tokens::SPACE_2))
-                    .border_b_1()
-                    .border_color(theme.kit().border_muted)
-                    .child(
-                        div()
-                            .id("artifact-preview-path")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_ui_small()
-                            .text_color(theme.kit().text_muted)
-                            .child(rel_path.clone()),
-                    );
+                let mut header = content_header("artifact-preview-header", &theme).child(
+                    div()
+                        .id("artifact-preview-path")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_ui_small()
+                        .text_color(theme.kit().text_muted)
+                        .child(rel_path.clone()),
+                );
                 if let Some(a) = art.clone() {
                     let toggle_id = artifact_id.clone();
                     let can_toggle = markdown && toggle_id.is_some();
@@ -586,6 +579,8 @@ impl AppView {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
+                        .px(px(tokens::SPACE_4))
+                        .py(px(tokens::SPACE_3))
                         .overflow_y_scroll()
                         .flex()
                         .items_center()
@@ -637,6 +632,8 @@ impl AppView {
                                         .flex_1()
                                         .min_h_0()
                                         .min_w_0()
+                                        .px(px(tokens::SPACE_4))
+                                        .py(px(tokens::SPACE_3))
                                         .overflow_hidden()
                                         .child(
                                             Editor::new(&state)
@@ -655,6 +652,8 @@ impl AppView {
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
+                                .px(px(tokens::SPACE_4))
+                                .py(px(tokens::SPACE_3))
                                 .overflow_y_scroll()
                                 .child(div().text_body().whitespace_normal().child(text))
                                 .into_any_element()
@@ -690,17 +689,7 @@ impl AppView {
                         }
                     }
                 };
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .min_w_0()
-                    .px(px(tokens::SPACE_4))
-                    .pt(px(tokens::SPACE_3))
-                    .pb(px(tokens::SPACE_3))
-                    .gap(px(tokens::SPACE_2))
-                    .child(header)
-                    .child(body)
-                    .into_any_element()
+                v_flex().size_full().min_h_0().min_w_0().child(header).child(body).into_any_element()
             }
             TabKind::Todo(_) | TabKind::ShellJob(_) | TabKind::Subagent(_) => self.render_task_tab(kind, window, cx),
             TabKind::Diff { tool, path } => {
@@ -762,28 +751,17 @@ impl AppView {
                 let Some(state) = self.file_preview(rel_path, window, cx) else {
                     return unavailable(cx);
                 };
-                let mut header = h_flex()
-                    .id("file-preview-header")
-                    .test_support()
-                    .flex_none()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .pb(px(tokens::SPACE_2))
-                    .border_b_1()
-                    .border_color(theme.kit().border_muted)
-                    .child(
-                        div()
-                            .id("file-preview-path")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_ui_small()
-                            .text_color(theme.kit().text_muted)
-                            .child(rel_path.clone()),
-                    );
+                let mut header = content_header("file-preview-header", &theme).child(
+                    div()
+                        .id("file-preview-path")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_ui_small()
+                        .text_color(theme.kit().text_muted)
+                        .child(rel_path.clone()),
+                );
                 if markdown {
                     let toggle_key = key.clone();
                     let source_key = key.clone();
@@ -820,21 +798,20 @@ impl AppView {
                         &theme,
                     )
                 } else {
-                    crate::focus::attach_outside_blur(div().flex_1().min_h_0().min_w_0().overflow_hidden(), &state)
-                        .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full())
-                        .into_any_element()
-                };
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .min_w_0()
-                    .px(px(tokens::SPACE_4))
-                    .pt(px(tokens::SPACE_3))
-                    .pb(px(tokens::SPACE_2))
-                    .gap(px(tokens::SPACE_2))
-                    .child(header)
-                    .child(body)
+                    crate::focus::attach_outside_blur(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .px(px(tokens::SPACE_4))
+                            .py(px(tokens::SPACE_2))
+                            .overflow_hidden(),
+                        &state,
+                    )
+                    .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full())
                     .into_any_element()
+                };
+                v_flex().size_full().min_h_0().min_w_0().child(header).child(body).into_any_element()
             }
         }
     }
@@ -879,8 +856,7 @@ impl AppView {
         v_flex()
             .size_full()
             .min_h_0()
-            .p(px(tokens::SPACE_3))
-            .gap(px(tokens::SPACE_2))
+            .min_w_0()
             .child(self.diff_header(path, None, Some(nav), None, compact, cx))
             .child(if key == "files-preview-unavailable" { unavailable(cx) } else { diff_status_message(key, cx) })
             .into_any_element()
@@ -897,7 +873,7 @@ impl AppView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let mut header = h_flex().w_full().min_w_0().gap(px(tokens::SPACE_2)).items_center();
+        let mut header = content_header("diff-preview-header", &theme);
         if let Some(nav) = nav {
             header = header.child(self.turn_diff_nav_controls(nav, compact, &theme, cx));
         }
@@ -1015,26 +991,41 @@ impl AppView {
         v_flex()
             .size_full()
             .min_h_0()
-            .p(px(tokens::SPACE_3))
-            .gap(px(tokens::SPACE_2))
+            .min_w_0()
             .child(self.diff_header(path, staged, nav, Some(diff), compact, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .rounded(px(tokens::CARD_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .overflow_hidden()
-                    .child(
-                        styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
-                            .line_number(diff.line_numbers)
-                            .soft_wrap(self.diff_soft_wrap)
-                            .size_full(),
-                    ),
+                div().flex_1().min_h_0().min_w_0().p(px(tokens::SPACE_3)).child(
+                    div()
+                        .size_full()
+                        .rounded(px(tokens::CARD_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .overflow_hidden()
+                        .child(
+                            styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
+                                .line_number(diff.line_numbers)
+                                .soft_wrap(self.diff_soft_wrap)
+                                .size_full(),
+                        ),
+                ),
             )
             .into_any_element()
     }
+}
+
+fn content_header(id: &'static str, theme: &Theme) -> impl ParentElement + IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .h(px(tokens::CONTENT_HEADER_HEIGHT))
+        .px(px(tokens::SPACE_4))
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .border_b_1()
+        .border_color(theme.kit().border_muted)
 }
 
 fn unavailable(cx: &mut Context<AppView>) -> AnyElement {

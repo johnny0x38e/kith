@@ -1569,6 +1569,43 @@ impl AppView {
                 cx.notify();
             }),
         ));
+        let mermaid_theme = self.ui_prefs.mermaid_theme;
+        let mermaid_theme_label_text = mermaid_theme_label(mermaid_theme);
+        let mermaid_theme_choices = super::ui_prefs::MermaidTheme::ALL
+            .into_iter()
+            .map(|value| {
+                choice(
+                    mermaid_theme_label(value),
+                    mermaid_theme == value,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.ui_prefs.mermaid_theme != value {
+                            this.ui_prefs.mermaid_theme = value;
+                            super::markdown_preview::set_mermaid_prefs(value, this.ui_prefs.mermaid_edge_style, cx);
+                            this.save_ui_prefs(window, cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
+            .collect();
+        let mermaid_edge_style = self.ui_prefs.mermaid_edge_style;
+        let mermaid_edge_choices = super::ui_prefs::MermaidEdgeStyle::ALL
+            .into_iter()
+            .map(|style| {
+                choice(
+                    t(mermaid_edge_label_key(style)),
+                    mermaid_edge_style == style,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.ui_prefs.mermaid_edge_style != style {
+                            this.ui_prefs.mermaid_edge_style = style;
+                            super::markdown_preview::set_mermaid_prefs(this.ui_prefs.mermaid_theme, style, cx);
+                            this.save_ui_prefs(window, cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
+            .collect();
         vec![
             settings_card(
                 theme,
@@ -1605,6 +1642,28 @@ impl AppView {
                         t("settings-markdown-width"),
                         None,
                         settings_choice_button("setting-markdown-width", current_md_width_label, md_width_choices, kit),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-markdown-mermaid-theme"),
+                        None,
+                        settings_choice_button(
+                            "setting-mermaid-theme",
+                            mermaid_theme_label_text,
+                            mermaid_theme_choices,
+                            kit,
+                        ),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-markdown-mermaid-edge"),
+                        None,
+                        settings_choice_button(
+                            "setting-mermaid-edge",
+                            t(mermaid_edge_label_key(mermaid_edge_style)),
+                            mermaid_edge_choices,
+                            kit,
+                        ),
                     ),
                 ],
             ),
@@ -3738,6 +3797,28 @@ fn settings_row_content(
         .into_any_element()
 }
 
+fn mermaid_edge_label_key(style: super::ui_prefs::MermaidEdgeStyle) -> &'static str {
+    match style {
+        super::ui_prefs::MermaidEdgeStyle::Curved => "settings-mermaid-edge-curved",
+        super::ui_prefs::MermaidEdgeStyle::Rounded => "settings-mermaid-edge-rounded",
+        super::ui_prefs::MermaidEdgeStyle::Orthogonal => "settings-mermaid-edge-orthogonal",
+    }
+}
+
+fn mermaid_theme_label(theme: super::ui_prefs::MermaidTheme) -> &'static str {
+    match theme {
+        super::ui_prefs::MermaidTheme::Kith => "Kith",
+        super::ui_prefs::MermaidTheme::Studio => "Studio",
+        super::ui_prefs::MermaidTheme::Tokyo => "Tokyo",
+        super::ui_prefs::MermaidTheme::Aurora => "Aurora",
+        super::ui_prefs::MermaidTheme::Prism => "Prism",
+        super::ui_prefs::MermaidTheme::Gruvbox => "Gruvbox",
+        super::ui_prefs::MermaidTheme::Paper => "Paper",
+        super::ui_prefs::MermaidTheme::Sketch => "Sketch",
+        super::ui_prefs::MermaidTheme::Monograph => "Monograph",
+    }
+}
+
 fn editor_theme_label(theme: EditorTheme) -> &'static str {
     match theme {
         EditorTheme::Kith => "Kith",
@@ -5038,6 +5119,38 @@ mod tests {
             window.click("setting-markdown-mode-0", cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).ui_prefs.markdown_default_mode, MarkdownPreviewMode::Preview);
+        });
+    }
+
+    #[gpui::test]
+    fn appearance_tab_exposes_mermaid_theme_and_edge_controls(cx: &mut TestAppContext) {
+        use crate::markdown_preview::MermaidPrefs;
+        use crate::ui_prefs::{MermaidEdgeStyle, MermaidTheme};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(1600.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
+            window.render_frame(cx);
+
+            assert_eq!(app.read(cx).ui_prefs.mermaid_theme, MermaidTheme::Kith);
+            assert_eq!(app.read(cx).ui_prefs.mermaid_edge_style, MermaidEdgeStyle::Curved);
+            let prefs = cx.try_global::<MermaidPrefs>().copied().unwrap();
+            assert_eq!(prefs.theme, MermaidTheme::Kith);
+            assert_eq!(prefs.edge_style, MermaidEdgeStyle::Curved);
+            for id in ["setting-mermaid-theme", "setting-mermaid-edge"] {
+                assert_eq!(window.find(id).bounds().size.height, px(tokens::SETTINGS_CHOICE_HEIGHT));
+            }
         });
     }
 
