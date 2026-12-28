@@ -884,8 +884,8 @@ mod tests {
         assert!(block.ends_with(&[0, 0]));
         let decoded = String::from_utf16(&block).unwrap();
         let entries: Vec<&str> = decoded.split('\0').filter(|s| !s.is_empty()).collect();
-        assert!(entries.iter().any(|e| *e == r"TEMP=C:\kith-private-tmp"), "{entries:?}");
-        assert!(entries.iter().any(|e| *e == r"TMP=C:\kith-private-tmp"), "{entries:?}");
+        assert!(entries.contains(&r"TEMP=C:\kith-private-tmp"), "{entries:?}");
+        assert!(entries.contains(&r"TMP=C:\kith-private-tmp"), "{entries:?}");
         assert_eq!(entries.iter().filter(|e| e.to_ascii_uppercase().starts_with("TEMP=")).count(), 1);
         assert_eq!(entries.iter().filter(|e| e.to_ascii_uppercase().starts_with("TMP=")).count(), 1);
     }
