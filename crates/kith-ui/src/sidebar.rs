@@ -38,27 +38,76 @@ fn session_sort_timestamp(session: &SessionSummary, sort_by: SidebarSortBy) -> i
     if sort_by == SidebarSortBy::Created { session.created_at } else { session.updated_at }
 }
 
-fn session_item_tooltip(
+fn session_activity_tip(
+    session: &SessionSummary,
+    compacting: &HashSet<SessionId>,
+    regenerating: bool,
+    phase: Option<&super::run_status::Phase>,
+) -> Option<(SharedString, bool)> {
+    if compacting.contains(&session.id) {
+        return Some((t("run-compacting"), false));
+    }
+    if let Some(phase) = phase {
+        return Some(match phase {
+            super::run_status::Phase::Working => (t("run-working"), false),
+            super::run_status::Phase::Thinking => (t("run-thinking"), false),
+            super::run_status::Phase::Responding => (t("run-responding"), false),
+            super::run_status::Phase::Tool(name) => {
+                (t_args("run-tool", &[("tool", kith_i18n::FluentValue::from(name.as_str()))]), false)
+            }
+            super::run_status::Phase::WaitingApproval => (t("run-waiting-approval"), true),
+            super::run_status::Phase::WaitingAnswer => (t("run-waiting-answer"), true),
+            super::run_status::Phase::Compacting => (t("run-compacting"), false),
+            super::run_status::Phase::Retrying => (t("run-retrying"), true),
+        });
+    }
+    match session.status.as_str() {
+        "waiting_permission" => Some((t("run-waiting-approval"), true)),
+        _ if session.pending_attention => Some((t("notification-attention"), true)),
+        "running" => Some((t("run-working"), false)),
+        _ if regenerating => Some((t("session-regenerating-title"), false)),
+        _ => None,
+    }
+}
+
+fn session_detail_tooltip(
     session: &SessionSummary,
     compacting: &HashSet<SessionId>,
     regenerating: bool,
     phase: Option<&super::run_status::Phase>,
     project_name: Option<&str>,
     sort_by: SidebarSortBy,
-) -> SharedString {
-    let base = session_hover_tip(session, compacting, regenerating, phase);
-    let mut parts = vec![base.to_string()];
+    theme: &Theme,
+) -> super::tooltip::DetailTooltip {
+    use super::tooltip::{DetailLeading, DetailTooltip, DetailTooltipRow};
+
+    let kit = theme.kit();
+    let mut rows = Vec::new();
+    if let Some((activity, is_warning)) = session_activity_tip(session, compacting, regenerating, phase) {
+        let dot = if is_warning { theme.warning_foreground } else { kit.status_healthy };
+        rows.push(DetailTooltipRow { leading: DetailLeading::Dot(dot), text: activity, tabular: false });
+    }
     if let Some(project) = project_name.filter(|name| !name.is_empty()) {
-        parts.push(project.to_owned());
+        rows.push(DetailTooltipRow {
+            leading: DetailLeading::Icon(gpui_kit::assets::IconName::Folder),
+            text: project.to_owned().into(),
+            tabular: false,
+        });
     }
     let ts = session_sort_timestamp(session, sort_by);
     if ts > 0 {
         let formatted = format_datetime_hm(ts);
         if !formatted.is_empty() {
-            parts.push(formatted);
+            let key =
+                if sort_by == SidebarSortBy::Created { "sidebar-tooltip-created" } else { "sidebar-tooltip-updated" };
+            rows.push(DetailTooltipRow {
+                leading: DetailLeading::Icon(gpui_kit::assets::IconName::Clock),
+                text: t_args(key, &[("time", kith_i18n::FluentValue::from(formatted))]),
+                tabular: true,
+            });
         }
     }
-    parts.join("\n").into()
+    DetailTooltip { title: Some(session_label(session).into()), rows }
 }
 
 pub(super) fn sort_sessions(sessions: &mut [SessionSummary], sort_by: SidebarSortBy, order: SidebarSortOrder) {
@@ -151,36 +200,15 @@ pub(super) enum SessionBadge {
 }
 
 /// Hover text for a session row: the current activity, or the full title when idle.
+#[cfg(test)]
 pub(super) fn session_hover_tip(
     session: &SessionSummary,
     compacting: &HashSet<SessionId>,
     regenerating: bool,
     phase: Option<&super::run_status::Phase>,
 ) -> SharedString {
-    if compacting.contains(&session.id) {
-        return t("run-compacting");
-    }
-    if let Some(phase) = phase {
-        return match phase {
-            super::run_status::Phase::Working => t("run-working"),
-            super::run_status::Phase::Thinking => t("run-thinking"),
-            super::run_status::Phase::Responding => t("run-responding"),
-            super::run_status::Phase::Tool(name) => {
-                t_args("run-tool", &[("tool", kith_i18n::FluentValue::from(name.as_str()))])
-            }
-            super::run_status::Phase::WaitingApproval => t("run-waiting-approval"),
-            super::run_status::Phase::WaitingAnswer => t("run-waiting-answer"),
-            super::run_status::Phase::Compacting => t("run-compacting"),
-            super::run_status::Phase::Retrying => t("run-retrying"),
-        };
-    }
-    match session.status.as_str() {
-        "waiting_permission" => t("run-waiting-approval"),
-        _ if session.pending_attention => t("notification-attention"),
-        "running" => t("run-working"),
-        _ if regenerating => t("session-regenerating-title"),
-        _ => session_label(session).into(),
-    }
+    session_activity_tip(session, compacting, regenerating, phase)
+        .map_or_else(|| session_label(session).into(), |(text, _)| text)
 }
 
 pub(super) fn session_badge(session: &SessionSummary, compacting: &HashSet<SessionId>) -> Option<SessionBadge> {
@@ -1233,10 +1261,10 @@ impl AppView {
         let regenerating = self.is_summary_title_generating(session);
         let phase = active.then_some(self.run_status.phase.as_ref()).flatten();
         let sort_by = self.ui_prefs.sidebar_sort_by;
-        let tip = session_item_tooltip(session, &self.compacting, regenerating, phase, project_name, sort_by);
+        let theme = cx.theme().clone();
+        let tip = session_detail_tooltip(session, &self.compacting, regenerating, phase, project_name, sort_by, &theme);
         let ts = session_sort_timestamp(session, sort_by);
         let rel_time = (ts > 0 && badge.is_none() && !regenerating).then(|| format_relative_short(ts));
-        let theme = cx.theme().clone();
         let menu_session = session.clone();
         let menu_view = view.clone();
         let click_view = view.clone();
@@ -1316,7 +1344,7 @@ impl AppView {
                         .child(rel),
                 )
             })
-            .tooltip(move |window, cx| super::tooltip::caption_tooltip(tip.clone(), window, cx))
+            .tooltip(move |window, cx| super::tooltip::detail_tooltip(tip.clone(), window, cx))
             .context_menu(move |menu, _, _| {
                 session_menu(menu, &menu_view, &menu_session, service.clone(), regenerating)
             })
@@ -2115,35 +2143,45 @@ fn service_card(
     border: Hsla,
     avatar_background: Hsla,
 ) -> impl IntoElement {
+    use super::tooltip::{DetailLeading, DetailTooltip, DetailTooltipRow};
+
     let kit = theme.kit();
     let dot = service_card_dot(row, &kit);
-    let mut details = vec![service_endpoint_url(&row.endpoint), row.os.clone()];
-    if !row.version.is_empty() {
-        details.push(format!("kithd {}", row.version));
+    let mut rows = Vec::new();
+    let endpoint = service_endpoint_url(&row.endpoint);
+    if !endpoint.is_empty() {
+        rows.push(DetailTooltipRow {
+            leading: DetailLeading::Icon(gpui_kit::assets::IconName::Globe),
+            text: endpoint.into(),
+            tabular: false,
+        });
     }
-    details.retain(|line| !line.is_empty());
+    if !row.os.is_empty() {
+        rows.push(DetailTooltipRow {
+            leading: DetailLeading::Icon(gpui_kit::assets::IconName::MonitorSmartphone),
+            text: row.os.clone().into(),
+            tabular: false,
+        });
+    }
+    if !row.version.is_empty() {
+        rows.push(DetailTooltipRow {
+            leading: DetailLeading::Icon(gpui_kit::assets::IconName::Server),
+            text: format!("kithd {}", row.version).into(),
+            tabular: true,
+        });
+    }
+    if !row.link.is_empty() {
+        rows.push(DetailTooltipRow { leading: DetailLeading::Dot(dot), text: row.link.clone().into(), tabular: false });
+    }
+    let card_tip = DetailTooltip { title: None, rows };
     h_flex()
         .id(id)
         .w_full()
         .min_w_0()
         .items_center()
         .gap(px(tokens::SPACE_2))
-        .when(!details.is_empty(), |card| {
-            card.tooltip(move |window, cx| {
-                let details = details.clone();
-                super::tooltip::caption_tooltip_element(
-                    move |_, cx| {
-                        v_flex()
-                            .gap(px(tokens::SPACE_0_5))
-                            .text_caption()
-                            .text_color(cx.theme().kit().text_muted)
-                            .children(details.iter().cloned().map(|line| div().child(line)))
-                            .into_any_element()
-                    },
-                    window,
-                    cx,
-                )
-            })
+        .when(!card_tip.rows.is_empty(), |card| {
+            card.tooltip(move |window, cx| super::tooltip::detail_tooltip(card_tip.clone(), window, cx))
         })
         .child(service_avatar(
             &row.os_id,

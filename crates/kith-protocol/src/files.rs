@@ -1,4 +1,4 @@
-use crate::ids::{SessionId, ToolCallId};
+use crate::ids::{ProjectId, SessionId, ToolCallId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +30,15 @@ pub enum Browse {
     /// entry name and its relative path.
     Search {
         session: SessionId,
+        query: String,
+        show_hidden: bool,
+        include_ignored: bool,
+    },
+    /// Case-insensitive search over a registered project root (or the default
+    /// workspace when `project` is `None`), used before a session is created.
+    ProjectSearch {
+        #[serde(default)]
+        project: Option<ProjectId>,
         query: String,
         show_hidden: bool,
         include_ignored: bool,

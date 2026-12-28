@@ -436,7 +436,7 @@ MCP 作为可选适配器接入插件宿主：本地 `stdio` server 按项目各
 - **Skills**：带 frontmatter 的 Markdown 指南，不是可执行代码。平时仅将名称与描述放入 system prompt 的 `# Available Skills`，模型需要时调用内置 R0 工具 `skill({ name })` 按需读取全文。
 - **加载位置与优先级（低到高）**：`~/.claude/skills` < `~/.agents/skills` < `<KITH_HOME>/skills` < `<project>/.claude/skills` < `<project>/.agents/skills` < `<project>/.kith/skills` < 插件自带 `skills/`。用户级 `.claude` / `.agents` 目录仅只读兼容 skills，不含 `agents` 与 `commands`。
 - **开关**：skills 默认开启，支持全局与项目级覆盖（设置页为二态开关），关闭的 skill 不进入上下文。
-- **斜杠命令**：`commands/*.md` 由 `kithd` 在 `send_message` 中统一展开（支持 `$ARGUMENTS`），CLI、桌面端和 Web 共用。
+- **斜杠命令**：`commands/*.md` 由 `kithd` 在 `send_message` 中统一展开（支持 `$ARGUMENTS`），CLI、桌面端和 Web 共用。输入 `/<skill>` 匹配已开启的 skill 且没有同名自定义命令时，会展开为让模型调用 `skill` 工具加载该 skill 的提示；已关闭的 skill 不会展开。
 
 ---
 

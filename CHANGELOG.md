@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Add structured hover cards (`detail_tooltip`) for sidebar sessions (full title plus status-dot, folder, and clock metadata rows) and service cards (globe address, OS, server-icon `kithd` version, and optional status-dot rows without repeating the service name); add a matching clock icon to the conversation history preview timestamp.
+- Add inline `/` command and `@` reference completion to desktop and mobile composers, including the draft page. `/` lists built-in commands (`/new`, `/mode`, `/compact`, `/fork`, `/rewind`, `/settings`), custom `commands/*.md`, and enabled skills; `@` lists built-in and custom subagents plus workspace files and directories (with subsequence fuzzy matching via `Browse::ProjectSearch` and `Browse::Search`). Add `GET /v1/extensions` (optional `project_id`) and expand `/<skill>` server-side only when the skill is enabled and not shadowed by a custom command.
 - Keep task previews inside the composer tray, align task rows with file rows, and use danger-colored stop buttons. Task tabs separate commands, output, activity, and summaries.
 - Render common Mermaid diagrams and inline and display math locally in Markdown file and artifact previews.
 - Show the number of memories in the memory settings header, keep each memory on one truncated line, and give the memory editor a taller text area. Each memory shows its update time in faint small text just left of the edit button, with the full time on hover; the list shows the most recently updated memory first by default, and a sort button beside the header count switches to oldest first when there are at least two memories.
@@ -171,6 +173,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 侧栏会话和左下角服务卡片改用结构化悬停卡片（会话展示完整标题以及状态圆点、文件夹、时钟元信息行；服务卡片不重复显示服务名，直接展示地址、系统、带服务器图标的 `kithd` 版本和可选状态圆点），并在对话历史导航预览时间前补充时钟图标。
+- 桌面端与移动端输入框新增内联 `/` 命令与 `@` 引用补全，并支持草稿页。`/` 列出内置命令（`/new`、`/mode`、`/compact`、`/fork`、`/rewind`、`/settings`）、自定义 `commands/*.md` 和已开启的 skills；`@` 列出内置与自定义 subagent 以及工作区文件和目录（`Browse::Search` 与新增的 `Browse::ProjectSearch` 支持子序列模糊匹配）。新增 `GET /v1/extensions`（可选 `project_id`）；服务端在没有同名自定义命令时把已开启的 `/<skill>` 展开为调用 `skill` 工具的提示。
 - 任务详情在输入框托盘内限高预览，右侧任务行与文件行对齐，停止按钮统一使用危险色。任务标签页按内容分区展示命令、输出、过程和摘要。
 - Markdown 文件和产物预览支持在本地渲染常用 Mermaid 图表、行内公式与块级公式。
 - 记忆设置卡片标题旁显示记忆条数，每条记忆固定显示一行并在超出时截断，编辑记忆的文本域加高。每条记忆在编辑按钮左侧以浅色小字显示更新时间，悬停可查看完整时间；列表默认按更新时间从新到旧排列，两条及以上时标题旁的排序按钮可切换为从旧到新。

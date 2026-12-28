@@ -1875,31 +1875,36 @@ impl SessionManager {
         Ok(page)
     }
 
-    /// Discover skills, custom subagents, and custom slash commands visible to `session_id` (K-141).
-    pub async fn session_extensions(&self, session_id: &SessionId) -> Result<SessionExtensions, SessionError> {
-        let sid = session_id.clone();
-        let (project_id, project_root) = self
-            .inner
-            .store
-            .call(move |s| {
-                let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
-                let Some(id) = meta.project_id else { return Ok((None, None)) };
-                let root = ProjectRepository::new(&s.conn).get(&id)?.map(|p| PathBuf::from(p.root_path));
-                Ok((Some(id), root))
-            })
-            .await?;
+    /// Discover skills, custom subagents, and custom slash commands visible to a project (or
+    /// global-only when `project_id` is `None`). Disabled skills are filtered out.
+    pub async fn extensions_for_project(
+        &self,
+        project_id: Option<&ProjectId>,
+    ) -> Result<SessionExtensions, SessionError> {
+        let project_id = project_id.cloned();
+        let project_root = match project_id.clone() {
+            None => None,
+            Some(id) => {
+                self.inner
+                    .store
+                    .call(move |s| {
+                        let project =
+                            ProjectRepository::new(&s.conn).get(&id)?.ok_or(StoreError::NotFound("project"))?;
+                        Ok(Some(PathBuf::from(project.root_path)))
+                    })
+                    .await?
+            }
+        };
         let kith_home = self.home();
         let user_home = self.user_home();
         let prefs = self
             .store()
-            .call({
-                move |s| {
-                    let repo = kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn);
-                    Ok((
-                        repo.global_overrides()?,
-                        project_id.as_ref().map(|id| repo.project_overrides(id)).transpose()?.unwrap_or_default(),
-                    ))
-                }
+            .call(move |s| {
+                let repo = kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn);
+                Ok((
+                    repo.global_overrides()?,
+                    project_id.as_ref().map(|id| repo.project_overrides(id)).transpose()?.unwrap_or_default(),
+                ))
             })
             .await
             .unwrap_or_default();
@@ -1915,16 +1920,44 @@ impl SessionManager {
         .map_err(|err| SessionError::Invalid(err.to_string()))
     }
 
+    /// Discover skills, custom subagents, and custom slash commands visible to `session_id` (K-141).
+    pub async fn session_extensions(&self, session_id: &SessionId) -> Result<SessionExtensions, SessionError> {
+        let sid = session_id.clone();
+        let project_id = self
+            .inner
+            .store
+            .call(move |s| {
+                let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                Ok(meta.project_id)
+            })
+            .await?;
+        self.extensions_for_project(project_id.as_ref()).await
+    }
+
     async fn expand_user_prompt(&self, live: &LiveSession, text: String) -> String {
         if !text.trim_start().starts_with('/') {
             return text;
         }
         let kith_home = self.home();
         let user_home = self.user_home();
+        let project_id = live.project_id.clone();
         let project_root = live.project_id.as_ref().map(|_| live.project_root.clone());
+        let prefs = self
+            .store()
+            .call(move |s| {
+                let repo = kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn);
+                Ok((
+                    repo.global_overrides()?,
+                    project_id.as_ref().map(|id| repo.project_overrides(id)).transpose()?.unwrap_or_default(),
+                ))
+            })
+            .await
+            .unwrap_or_default();
         let input = text.clone();
         tokio::task::spawn_blocking(move || {
-            let reg = ExtensionRegistry::discover(kith_home.as_deref(), user_home.as_deref(), project_root.as_deref());
+            let mut reg =
+                ExtensionRegistry::discover(kith_home.as_deref(), user_home.as_deref(), project_root.as_deref());
+            reg.retain_skills(|name| prefs.1.get(name).copied().or_else(|| prefs.0.get(name).copied()).unwrap_or(true));
             reg.expand_slash_command(&input).map(|expanded| expanded.prompt).unwrap_or(input)
         })
         .await

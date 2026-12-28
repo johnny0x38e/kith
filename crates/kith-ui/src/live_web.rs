@@ -30,6 +30,15 @@ pub(super) enum UiCmd {
         include_ignored: bool,
         seq: u64,
     },
+    /// Fetch skills, agents, and commands visible to a draft page (optional project).
+    ListProjectExtensions(Option<ProjectId>),
+    /// Search workspace files/directories for `@` composer completion; `seq` discards stale replies.
+    SearchMentionFiles {
+        session: Option<SessionId>,
+        project: Option<ProjectId>,
+        query: String,
+        seq: u64,
+    },
     Send(SessionId, String, Vec<kith_protocol::message::ImageAttachment>, BusyMode),
     Queue(SessionId, i64, QueueAction),
     Interrupt {
@@ -392,6 +401,14 @@ pub(super) enum UiUpdate {
     SessionDeleted(SessionId),
     ProjectDeleted(ProjectId),
     Extensions(SessionExtensions),
+    ProjectExtensions {
+        project: Option<ProjectId>,
+        extensions: SessionExtensions,
+    },
+    MentionFiles {
+        seq: u64,
+        entries: Vec<kith_protocol::files::FileEntry>,
+    },
     MemoryAction(String, Result<(), String>),
     Queue(SessionId, Vec<QueuedMessage>),
     /// A session snapshot request is in flight (K-260).
@@ -646,6 +663,42 @@ async fn apply_cmd(
                         seq,
                         result: Err(super::i18n::localize_client_error(&err)),
                     }),
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListProjectExtensions(project) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                match client.list_project_extensions(project.as_ref()).await {
+                    Ok(extensions) => reply.send(UiUpdate::ProjectExtensions { project, extensions }),
+                    Err(ClientError::Unauthorized) => reload_login(),
+                    Err(_) => {}
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::SearchMentionFiles { session, project, query, seq } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let empty = query.trim().is_empty();
+                let req = match session {
+                    Some(session) if empty => Browse::Tree { session, path: String::new() },
+                    Some(session) => Browse::Search { session, query, show_hidden: false, include_ignored: false },
+                    None => Browse::ProjectSearch { project, query, show_hidden: false, include_ignored: false },
+                };
+                match client.browse(&req).await {
+                    Ok(Contents::Directory { entries, .. }) => {
+                        let entries = entries.into_iter().filter(|e| !e.is_hidden && !e.ignored).collect();
+                        reply.send(UiUpdate::MentionFiles { seq, entries });
+                    }
+                    Ok(Contents::SearchResults { entries }) => {
+                        reply.send(UiUpdate::MentionFiles { seq, entries });
+                    }
+                    Err(ClientError::Unauthorized) => reload_login(),
+                    _ => reply.send(UiUpdate::MentionFiles { seq, entries: Vec::new() }),
                 }
             });
             CmdEffect::Stay

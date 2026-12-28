@@ -2016,6 +2016,144 @@ async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
     assert!(results.iter().any(|(err, text)| !err && text.contains("auditor found zero issues")));
 }
 
+#[tokio::test]
+async fn project_extensions_project_search_and_skill_slash_expansion() {
+    use kith_protocol::extensions::{ExtensionScope, SessionExtensions};
+    use kith_protocol::files::Contents;
+    use kith_store::layout::DataLayout;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("skills/global-skill")).unwrap();
+    std::fs::write(
+        home.path().join("skills/global-skill/SKILL.md"),
+        "---\ndescription: Global skill\n---\nGlobal skill body\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join(".kith/skills/proj-skill")).unwrap();
+    std::fs::write(
+        work.path().join(".kith/skills/proj-skill/SKILL.md"),
+        "---\ndescription: Project skill\n---\nProject skill body\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join(".kith/skills/disabled-skill")).unwrap();
+    std::fs::write(
+        work.path().join(".kith/skills/disabled-skill/SKILL.md"),
+        "---\ndescription: Disabled skill\n---\nShould not expand\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join("src/nested")).unwrap();
+    std::fs::write(work.path().join("src/nested/alpha.rs"), "pub fn alpha() {}").unwrap();
+
+    let provider =
+        Arc::new(FakeProvider::new(vec![FakeOutcome::text("used proj skill"), FakeOutcome::text("kept literal")]));
+    let store = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
+    cfg.default_cwd = work.path().to_path_buf();
+    cfg.data_layout = Some(DataLayout::new(home.path()));
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
+
+    // Register project without creating a session.
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/projects", Some(json!({ "path": work.path() })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project: kith_protocol::model::Project = serde_json::from_value(body).unwrap();
+
+    // Disable `disabled-skill` in this project.
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/v1/projects/{}/skills", project.id),
+        Some(json!({ "name": "disabled-skill", "enabled": false })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 1. Global-only `/v1/extensions` sees global-skill only.
+    let (status, body) = send_json(&app, Method::GET, "/v1/extensions", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let global_ext: SessionExtensions = serde_json::from_value(body).unwrap();
+    assert!(global_ext.skills.iter().any(|s| s.name == "global-skill" && s.scope == ExtensionScope::Global));
+    assert!(!global_ext.skills.iter().any(|s| s.name == "proj-skill"));
+
+    // 2. Project-scoped `/v1/extensions?project_id=...` merges project skills and filters disabled ones.
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/extensions?project_id={}", project.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let proj_ext: SessionExtensions = serde_json::from_value(body).unwrap();
+    assert!(proj_ext.skills.iter().any(|s| s.name == "global-skill"));
+    assert!(proj_ext.skills.iter().any(|s| s.name == "proj-skill" && s.scope == ExtensionScope::Project));
+    assert!(!proj_ext.skills.iter().any(|s| s.name == "disabled-skill"));
+
+    // 3. `POST /v1/browse` with `project_search` searches project files before a session exists.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/browse",
+        Some(json!({
+            "kind": "project_search",
+            "project": project.id,
+            "query": "salp",
+            "show_hidden": false,
+            "include_ignored": false
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let contents: Contents = serde_json::from_value(body).unwrap();
+    match contents {
+        Contents::SearchResults { entries } => {
+            assert!(entries.iter().any(|e| e.rel_path == "src/nested/alpha.rs"), "{entries:?}");
+        }
+        other => panic!("expected SearchResults, got {other:?}"),
+    }
+
+    // 4. Enabled skill expands when invoked with `/`, disabled skill stays literal.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/sessions",
+        Some(json!({ "cwd": work.path(), "permission_mode": "ask" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "/proj-skill inspect alpha" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions.wait_idle(&created.id).await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "/disabled-skill ignore" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions.wait_idle(&created.id).await;
+
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        reqs[0].messages[0].text(),
+        "Use the `skill` tool to load and follow the `proj-skill` skill for the following request:\n\ninspect alpha"
+    );
+    assert_eq!(reqs[1].messages.last().unwrap().text(), "/disabled-skill ignore");
+}
+
 /// Local OpenAI-compatible endpoint that answers every chat request with one text reply and
 /// records the requested model names.
 async fn start_mock_llm(requests: Arc<std::sync::Mutex<Vec<String>>>) -> String {

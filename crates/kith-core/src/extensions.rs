@@ -260,7 +260,8 @@ impl ExtensionRegistry {
         Ok((skill.clone(), body, truncated))
     }
 
-    /// Expand a `/<command> [args]` message if `<command>` matches a discovered slash command.
+    /// Expand a `/<command> [args]` message if `<command>` matches a discovered slash command or
+    /// an enabled skill. Custom `commands/*.md` take precedence over same-named skills.
     pub fn expand_slash_command(&self, text: &str) -> Option<ExpandedSlashCommand> {
         let trimmed = text.trim();
         let rest = trimmed.strip_prefix('/')?;
@@ -271,15 +272,27 @@ impl ExtensionRegistry {
             Some(idx) => (&rest[..idx], rest[idx..].trim()),
             None => (rest, ""),
         };
-        let cmd = self.commands.get(&raw_cmd.to_ascii_lowercase())?;
-        let prompt = if cmd.template.contains("$ARGUMENTS") {
-            cmd.template.replace("$ARGUMENTS", raw_args)
-        } else if !raw_args.is_empty() {
-            format!("{}\n\n{raw_args}", cmd.template.trim_end())
+        let key = raw_cmd.to_ascii_lowercase();
+        if let Some(cmd) = self.commands.get(&key) {
+            let prompt = if cmd.template.contains("$ARGUMENTS") {
+                cmd.template.replace("$ARGUMENTS", raw_args)
+            } else if !raw_args.is_empty() {
+                format!("{}\n\n{raw_args}", cmd.template.trim_end())
+            } else {
+                cmd.template.clone()
+            };
+            return Some(ExpandedSlashCommand { name: cmd.name.clone(), prompt });
+        }
+        let skill = self.skills.get(&key)?;
+        let prompt = if raw_args.is_empty() {
+            format!("Use the `skill` tool to load and follow the `{}` skill.", skill.name)
         } else {
-            cmd.template.clone()
+            format!(
+                "Use the `skill` tool to load and follow the `{}` skill for the following request:\n\n{raw_args}",
+                skill.name
+            )
         };
-        Some(ExpandedSlashCommand { name: cmd.name.clone(), prompt })
+        Some(ExpandedSlashCommand { name: skill.name.clone(), prompt })
     }
 }
 
@@ -848,6 +861,52 @@ mod tests {
 
         assert!(reg.expand_slash_command("/nonexistent").is_none());
         assert!(reg.expand_slash_command("normal message").is_none());
+    }
+
+    #[test]
+    fn expand_slash_command_supports_enabled_skills_and_keeps_command_precedence() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir_all(project.path().join(".kith/skills/release")).unwrap();
+        fs::write(
+            project.path().join(".kith/skills/release/SKILL.md"),
+            "---\ndescription: Release workflow\n---\nFull release instructions\n",
+        )
+        .unwrap();
+        fs::create_dir_all(project.path().join(".kith/skills/check")).unwrap();
+        fs::write(
+            project.path().join(".kith/skills/check/SKILL.md"),
+            "---\ndescription: Skill check\n---\nSkill body\n",
+        )
+        .unwrap();
+        fs::create_dir_all(project.path().join(".kith/commands")).unwrap();
+        fs::write(
+            project.path().join(".kith/commands/check.md"),
+            "---\ndescription: Command check\n---\nRun command: $ARGUMENTS\n",
+        )
+        .unwrap();
+
+        let mut reg = ExtensionRegistry::discover(None, None, Some(project.path()));
+
+        // Skill expands without args and with args.
+        let bare = reg.expand_slash_command("/release").unwrap();
+        assert_eq!(bare.name, "release");
+        assert_eq!(bare.prompt, "Use the `skill` tool to load and follow the `release` skill.");
+
+        let with_args = reg.expand_slash_command("/RELEASE v0.2.0").unwrap();
+        assert_eq!(with_args.name, "release");
+        assert_eq!(
+            with_args.prompt,
+            "Use the `skill` tool to load and follow the `release` skill for the following request:\n\nv0.2.0"
+        );
+
+        // Custom command takes precedence over same-named skill.
+        let shadowed = reg.expand_slash_command("/check all").unwrap();
+        assert_eq!(shadowed.name, "check");
+        assert_eq!(shadowed.prompt, "Run command: all");
+
+        // Disabled skills removed via `retain_skills` do not expand.
+        reg.retain_skills(|name| name != "release");
+        assert!(reg.expand_slash_command("/release").is_none());
     }
 
     #[test]

@@ -3018,17 +3018,22 @@ impl AppView {
         } else {
             input.into_any_element()
         };
-        let mut frame = div()
-            .id("composer")
-            .test_support()
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .px(px(side))
-            .pt(px(tokens::SPACE_2))
-            .pb(px(tokens::COMPOSER_DOCK_SIDE))
-            .child(content);
+        let completion = self.render_composer_completion(false, window, cx);
+        let mut frame = Self::attach_completion_keys(
+            div()
+                .id("composer")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px(px(side))
+                .pt(px(tokens::SPACE_2))
+                .pb(px(tokens::COMPOSER_DOCK_SIDE)),
+            cx,
+        )
+        .children(completion)
+        .child(content);
         if !self.conversation_full() {
             frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto();
         }
@@ -5314,7 +5319,18 @@ mod tests {
             });
             window.render_frame(cx);
         });
-        assert!(matches!(commands.try_recv(), Ok(UiCmd::ProjectGitStatus(id)) if id == project.id));
+        let mut saw_git_status = false;
+        let mut saw_extensions = false;
+        while let Ok(cmd) = commands.try_recv() {
+            match cmd {
+                UiCmd::ProjectGitStatus(id) if id == project.id => saw_git_status = true,
+                UiCmd::ListProjectExtensions(Some(id)) if id == project.id => saw_extensions = true,
+                UiCmd::ListProjectExtensions(None) => {}
+                other => panic!("unexpected command before StartSession: {other:?}"),
+            }
+        }
+        assert!(saw_git_status);
+        assert!(saw_extensions);
 
         update_tx
             .unbounded_send((

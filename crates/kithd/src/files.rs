@@ -45,19 +45,34 @@ pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io:
     if private.first().is_some_and(|home| kith_sandbox::is_workspace(home, &root)) {
         private.remove(0);
     }
-    if let Browse::Search { query, show_hidden, include_ignored, .. } = &req {
-        return search_workspace(
-            &root,
-            &private,
-            query,
-            SearchVisibility { show_hidden: *show_hidden, include_ignored: *include_ignored },
-        );
+    match &req {
+        Browse::Search { query, show_hidden, include_ignored, .. } => {
+            return search_workspace(
+                &root,
+                &private,
+                query,
+                SearchVisibility { show_hidden: *show_hidden, include_ignored: *include_ignored },
+                false,
+            );
+        }
+        Browse::ProjectSearch { query, show_hidden, include_ignored, .. } => {
+            return search_workspace(
+                &root,
+                &private,
+                query,
+                SearchVisibility { show_hidden: *show_hidden, include_ignored: *include_ignored },
+                true,
+            );
+        }
+        _ => {}
     }
     let (raw, mode) = match req {
         Browse::Tree { path, .. } => (path, Mode::Tree),
         Browse::Preview { path, .. } => (path, Mode::Preview),
         Browse::Download { path, .. } => (path, Mode::Download),
-        Browse::Folders { .. } | Browse::Before { .. } | Browse::Search { .. } => return Err(denied()),
+        Browse::Folders { .. } | Browse::Before { .. } | Browse::Search { .. } | Browse::ProjectSearch { .. } => {
+            return Err(denied());
+        }
     };
     let path = Path::new(&raw);
     let rel = if path.is_absolute() { path.strip_prefix(&root).map_err(|_| denied())? } else { path };
@@ -121,10 +136,28 @@ struct SearchVisibility {
     include_ignored: bool,
 }
 
+/// Return whether all characters in `needle` appear in order in `haystack` (both already lowercased).
+fn is_subsequence(haystack: &str, needle: &str) -> bool {
+    let mut chars = needle.chars();
+    let Some(mut wanted) = chars.next() else {
+        return true;
+    };
+    for ch in haystack.chars() {
+        if ch == wanted {
+            let Some(next) = chars.next() else {
+                return true;
+            };
+            wanted = next;
+        }
+    }
+    false
+}
+
 /// Rank a search hit so the most useful entries surface first when the result
-/// cap truncates: exact-name matches beat path-only matches, directories beat
-/// files inside each tier, shallower paths win, then lexical order keeps the
-/// output deterministic. Lower is better.
+/// cap truncates: exact-name matches beat path-only matches, path-only beats
+/// fuzzy subsequence matches, directories beat files inside each tier,
+/// shallower paths win, then lexical order keeps the output deterministic.
+/// Lower is better.
 fn search_rank(entry: &FileEntry, needle: &str) -> (u8, u8, usize, String) {
     let name_lower = entry.name.to_lowercase();
     let tier = if name_lower == needle {
@@ -133,8 +166,10 @@ fn search_rank(entry: &FileEntry, needle: &str) -> (u8, u8, usize, String) {
         1
     } else if name_lower.contains(needle) {
         2
-    } else {
+    } else if entry.rel_path.to_lowercase().contains(needle) {
         3
+    } else {
+        4
     };
     let depth = entry.rel_path.matches('/').count();
     (tier, u8::from(!entry.is_dir), depth, entry.rel_path.to_lowercase())
@@ -215,9 +250,10 @@ fn search_workspace(
     private: &[std::path::PathBuf],
     query: &str,
     visibility: SearchVisibility,
+    list_top_on_empty: bool,
 ) -> io::Result<Contents> {
     let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
+    if needle.is_empty() && !list_top_on_empty {
         return Ok(Contents::SearchResults { entries: Vec::new() });
     }
     let mut builder = ignore::WalkBuilder::new(root);
@@ -230,6 +266,9 @@ fn search_workspace(
         .git_exclude(true)
         .ignore(true)
         .parents(true);
+    if needle.is_empty() {
+        builder.max_depth(Some(1));
+    }
     // Gitignore/Hidden pruning sets the walker's shape; when the caller wants
     // to *see* ignored entries, open the filters back up but cap the depth
     // spent inside any ignored directory. Hidden entries stay pruned unless
@@ -285,16 +324,25 @@ fn search_workspace(
         if rel_path.is_empty() {
             continue;
         }
-        let hit = name.to_lowercase().contains(&needle) || rel_path.to_lowercase().contains(&needle);
-        if !hit {
-            continue;
+        if !needle.is_empty() {
+            let name_lower = name.to_lowercase();
+            let path_lower = rel_path.to_lowercase();
+            let hit =
+                name_lower.contains(&needle) || path_lower.contains(&needle) || is_subsequence(&path_lower, &needle);
+            if !hit {
+                continue;
+            }
         }
         entries.push(FileEntry { rel_path, name: name.into_owned(), is_dir, is_hidden, ignored });
         if entries.len() > SEARCH_RESULT_LIMIT {
             break;
         }
     }
-    entries.sort_by_cached_key(|entry| search_rank(entry, &needle));
+    if needle.is_empty() {
+        entries.sort_by_cached_key(|entry| (u8::from(!entry.is_dir), entry.rel_path.to_lowercase()));
+    } else {
+        entries.sort_by_cached_key(|entry| search_rank(entry, &needle));
+    }
     entries.truncate(SEARCH_RESULT_LIMIT);
     Ok(Contents::SearchResults { entries })
 }
@@ -586,6 +634,61 @@ mod tests {
         // Empty query returns no results rather than the whole tree.
         let found = paths(&search("  ", false, false).unwrap());
         assert!(found.is_empty(), "{found:?}");
+
+        // Fuzzy subsequence match finds paths when characters appear in order.
+        let found = paths(&search("snlib", false, false).unwrap());
+        assert!(found.contains(&"src/nested/deep-lib.rs".to_owned()), "{found:?}");
+    }
+
+    #[test]
+    fn project_search_lists_top_level_on_empty_query_and_matches_fuzzy_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("kith-home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("crates/kith-ui/src")).unwrap();
+        std::fs::write(root.join("crates/kith-ui/src/app.rs"), "fn main() {}").unwrap();
+        std::fs::write(root.join("README.md"), "# hi").unwrap();
+        std::fs::write(root.join(".hidden"), "secret").unwrap();
+        std::fs::write(home.join("secret.txt"), "x").unwrap();
+
+        let paths = |contents: &Contents| -> Vec<String> {
+            match contents {
+                Contents::SearchResults { entries, .. } => entries.iter().map(|e| e.rel_path.clone()).collect(),
+                other => panic!("expected search results, got {other:?}"),
+            }
+        };
+
+        let top = paths(
+            &browse(
+                Browse::ProjectSearch {
+                    project: None,
+                    query: String::new(),
+                    show_hidden: false,
+                    include_ignored: false,
+                },
+                root.to_str(),
+                Some(&home),
+            )
+            .unwrap(),
+        );
+        assert_eq!(top, vec!["crates".to_owned(), "README.md".to_owned()]);
+
+        let fuzzy = paths(
+            &browse(
+                Browse::ProjectSearch {
+                    project: None,
+                    query: "uiapp".into(),
+                    show_hidden: false,
+                    include_ignored: false,
+                },
+                root.to_str(),
+                Some(&home),
+            )
+            .unwrap(),
+        );
+        assert!(fuzzy.contains(&"crates/kith-ui/src/app.rs".to_owned()), "{fuzzy:?}");
     }
 
     #[test]

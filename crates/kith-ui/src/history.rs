@@ -1,8 +1,9 @@
 use super::app::AppView;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::InteractiveElement as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
 use kith_protocol::history::{HistoryPrompt, reply_preview, summary_excerpt};
 
@@ -189,14 +190,17 @@ impl AppView {
                 .line_height(line);
             if let Some(time_label) = time_label {
                 card = card.child(
-                    div()
+                    h_flex()
                         .id("history-time")
                         .test_support()
                         .flex_none()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1))
                         .text_caption()
                         .line_height(time_line)
                         .text_color(kit.text_faint)
                         .font_features(super::time_fmt::tabular_numerals())
+                        .child(Icon::new(IconName::Clock).size(px(12.)).text_color(kit.text_faint).flex_none())
                         .child(time_label),
                 );
             }

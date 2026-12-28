@@ -19,6 +19,8 @@ mod attachments;
 mod chat;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chrome;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod composer_completion;
 #[cfg(feature = "gpui")]
 mod connection;
 #[cfg(all(feature = "web", not(feature = "gpui")))]
@@ -162,6 +164,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUpRight,
         Ban,
         Brain,
+        Clock,
         Columns2,
         Diff,
         Download,
@@ -174,11 +177,13 @@ gpui_kit::assets::icon_assets!(
         FolderTree,
         GitBranch,
         GitFork,
+        Globe,
         House,
         Image,
         Layers,
         Maximize2,
         MessageSquare,
+        Minimize2,
         MonitorSmartphone,
         PanelsTopLeft,
         Pencil,
@@ -432,13 +437,16 @@ mod asset_tests {
         }
         assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/git-branch.svg"));
         for path in [
+            "icons/clock.svg",
             "icons/download.svg",
             "icons/file-code.svg",
             "icons/file-pen.svg",
             "icons/file-plus.svg",
             "icons/film.svg",
             "icons/git-fork.svg",
+            "icons/globe.svg",
             "icons/image.svg",
+            "icons/minimize-2.svg",
             "icons/rotate-ccw.svg",
         ] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");

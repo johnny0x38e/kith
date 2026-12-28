@@ -1111,6 +1111,16 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn list_project_extensions(&self, project: Option<&ProjectId>) -> Result<SessionExtensions, ClientError> {
+        let mut req = self.with_auth(self.client.get(self.url("/v1/extensions")));
+        if let Some(project) = project {
+            req = req.query(&[("project_id", project.as_str())]);
+        }
+        let resp = req.send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn set_mode(&self, session: &SessionId, mode: PermissionMode) -> Result<SetModeResult, ClientError> {
         let resp = self
             .with_auth(self.client.put(self.url(&format!("/v1/sessions/{session}/mode"))))

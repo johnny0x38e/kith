@@ -214,6 +214,7 @@ pub struct AppView {
     /// Set when `KITH_PROTO_THEME` pins the theme until the user changes color mode.
     theme_env: Option<ThemeMode>,
     pub(super) extensions: kith_protocol::extensions::SessionExtensions,
+    pub(super) completion: super::composer_completion::ComposerCompletion,
     pub(super) memory_edit: Entity<TextareaState>,
     pub(super) editing_memory: Option<String>,
     pub(super) current: Option<SessionId>,
@@ -406,9 +407,22 @@ impl AppView {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(6, 16).placeholder(t("memory-edit-placeholder")));
         let settings_focus = cx.focus_handle();
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { secondary: false, shift: false } => this.send_message(window, cx),
-            InputEvent::Focus | InputEvent::Blur => this.sync_composer_placeholder(window, cx),
+            InputEvent::Change => {
+                this.sync_composer_completion(window, cx);
+                cx.notify();
+            }
+            InputEvent::PressEnter { secondary: false, shift: false } => {
+                if this.completion_is_open() {
+                    this.confirm_completion(window, cx);
+                } else {
+                    this.send_message(window, cx);
+                }
+            }
+            InputEvent::Focus => this.sync_composer_placeholder(window, cx),
+            InputEvent::Blur => {
+                this.close_completion(cx);
+                this.sync_composer_placeholder(window, cx);
+            }
             _ => {}
         });
         let file_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("files-search-placeholder")));
@@ -598,6 +612,7 @@ impl AppView {
             web_local_os: String::new(),
             theme_env,
             extensions: kith_protocol::extensions::SessionExtensions::default(),
+            completion: super::composer_completion::ComposerCompletion::default(),
             memory_edit,
             editing_memory: None,
             current: None,
@@ -876,6 +891,8 @@ impl AppView {
             let _ = self.cmd_tx.unbounded_send(UiCmd::ProjectGitStatus(project.id.clone()));
         }
         self.draft_project = project;
+        self.completion.reset();
+        self.refresh_draft_extensions();
         cx.notify();
     }
 
@@ -1230,6 +1247,10 @@ impl AppView {
         self.question = None;
         self.plugins.clear();
         self.extensions = Default::default();
+        self.completion.reset();
+        if self.current.is_none() {
+            self.refresh_draft_extensions();
+        }
         self.listed_memories.clear();
         self.editing_memory = None;
         self.config = Default::default();
@@ -1746,6 +1767,7 @@ impl AppView {
         self.expanded_task = None;
         self.attachments.clear();
         self.file_refs.clear();
+        self.completion.reset();
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.compact_notice = None;
         self.resolved_prompts_open.clear();
@@ -2112,6 +2134,19 @@ impl AppView {
         if text.is_empty() && self.attachments.is_empty() && self.file_refs.is_empty() {
             return;
         }
+        self.completion.close();
+        if self.attachments.is_empty()
+            && self.file_refs.is_empty()
+            && self.try_run_builtin_slash_command(&text, window, cx)
+        {
+            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+            if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
+                window.blur(cx);
+                window.dismiss_virtual_keyboard();
+            }
+            cx.notify();
+            return;
+        }
         if !self.attachments.is_empty() && !self.current_model_supports_images() {
             error_ui::push_error(t("chat-images-unsupported"), window, cx);
             cx.notify();
@@ -2318,6 +2353,8 @@ impl AppView {
                 update,
                 UiUpdate::RemoteAccess(_)
                     | UiUpdate::LoginLink(..)
+                    | UiUpdate::ProjectExtensions { .. }
+                    | UiUpdate::MentionFiles { .. }
                     | UiUpdate::Browsed(kith_protocol::files::Browse::Folders { .. }, ..)
             );
         #[cfg(not(feature = "gpui"))]
@@ -2748,7 +2785,10 @@ impl AppView {
                 }
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
-            UiUpdate::Skills(skills) => self.skills = skills,
+            UiUpdate::Skills(skills) => {
+                self.skills = skills;
+                self.refresh_draft_extensions();
+            }
             UiUpdate::McpConfig(result) => {
                 if let Err(err) = &result {
                     error_ui::push_error(err.clone(), window, cx);
@@ -2781,7 +2821,11 @@ impl AppView {
                     } else {
                         self.draft_project = None;
                         self.draft_git_branch = None;
+                        self.completion.reset();
                     }
+                }
+                if self.current.is_none() {
+                    self.refresh_draft_extensions();
                 }
                 if let Some(page) = &mut self.settings
                     && let Some(selected) = page.project_id.as_ref()
@@ -3043,6 +3087,17 @@ impl AppView {
             UiUpdate::Extensions(extensions) => {
                 if self.current.is_some() {
                     self.extensions = extensions;
+                }
+            }
+            UiUpdate::ProjectExtensions { project, extensions } => {
+                if self.current.is_none() && self.draft_project.as_ref().map(|p| &p.id) == project.as_ref() {
+                    self.extensions = extensions;
+                }
+            }
+            UiUpdate::MentionFiles { seq, entries } => {
+                if self.completion.mention_seq == seq {
+                    self.completion.mention_loading = false;
+                    self.completion.mention_files = entries;
                 }
             }
             UiUpdate::ScopedMemories(memories) => {

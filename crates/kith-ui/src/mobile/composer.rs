@@ -186,17 +186,25 @@ impl AppView {
             input.into_any_element()
         };
 
+        let completion = self.render_composer_completion(true, window, cx);
         let safe = super::safe_area(window);
         let bottom_inset = if super::keyboard_covers_bottom(window) { px(0.) } else { safe.bottom };
         let blur_view = cx.weak_entity();
-        crate::focus::attach_outside_blur_with(v_flex().id("mobile-composer"), &self.composer, move |window, cx| {
-            let _ = blur_view.update(cx, |this, cx| {
-                this.focus_active_prompt(window, cx);
-                cx.notify();
-            });
-        })
-        .flex_none()
-        .w_full()
+        Self::attach_completion_keys(
+            crate::focus::attach_outside_blur_with(
+                v_flex().id("mobile-composer"),
+                &self.composer,
+                move |window, cx| {
+                    let _ = blur_view.update(cx, |this, cx| {
+                        this.focus_active_prompt(window, cx);
+                        cx.notify();
+                    });
+                },
+            )
+            .flex_none()
+            .w_full(),
+            cx,
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -233,6 +241,7 @@ impl AppView {
         .pr(px(tokens::SPACE_2) + safe.right)
         .pt(px(tokens::SPACE_1_5))
         .pb(px(tokens::SPACE_2) + bottom_inset)
+        .children(completion)
         .children(options_panel)
         .child(content)
         .into_any_element()

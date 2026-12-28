@@ -895,6 +895,19 @@ impl FetchSse {
         self.json("GET", &format!("/v1/sessions/{session}/extensions"), None).await
     }
 
+    pub async fn list_project_extensions(&self, project: Option<&ProjectId>) -> Result<SessionExtensions, ClientError> {
+        let path = match project {
+            Some(project) => {
+                let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+                params.append("project_id", project.as_str());
+                let query: String = params.to_string().into();
+                format!("/v1/extensions?{query}")
+            }
+            None => "/v1/extensions".to_owned(),
+        };
+        self.json("GET", &path, None).await
+    }
+
     async fn request(
         &self,
         method: &str,

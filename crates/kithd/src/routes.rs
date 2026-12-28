@@ -454,6 +454,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/subagents/{child}/stop", post(stop_subagent))
         .route("/v1/sessions/{id}/subagents/{child}", get(subagent_detail))
         .route("/v1/sessions/{id}/checkpoints/{cid}/restore", post(restore_checkpoint))
+        .route("/v1/extensions", get(list_extensions))
         .route("/v1/sessions/{id}/extensions", get(session_extensions))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
@@ -627,6 +628,16 @@ async fn browse(
             return Ok(Json(kith_protocol::files::Contents::Text { text }));
         }
         Browse::Folders { .. } => None,
+        Browse::ProjectSearch { project, .. } => match project {
+            Some(project_id) => Some(project_or_404(&state, project_id.clone()).await?.root_path),
+            None => match state.sessions.home() {
+                Some(home) => kith_store::layout::DataLayout::new(&home)
+                    .ensure_workspace_dir()
+                    .ok()
+                    .map(|p| p.display().to_string()),
+                None => None,
+            },
+        },
         Browse::Tree { session, .. }
         | Browse::Preview { session, .. }
         | Browse::Download { session, .. }
@@ -1296,6 +1307,21 @@ async fn restore_checkpoint(
     let dry_run = body.map(|Json(req)| req.dry_run).unwrap_or(false);
     let result = state.sessions.restore_checkpoint(&SessionId::new(id), &CheckpointId::new(cid), dry_run).await?;
     Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtensionsQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+async fn list_extensions(
+    State(state): State<AppState>,
+    Query(query): Query<ExtensionsQuery>,
+) -> Result<Json<SessionExtensions>, ApiError> {
+    let project_id = query.project_id.filter(|id| !id.is_empty()).map(ProjectId::new);
+    let extensions = state.sessions.extensions_for_project(project_id.as_ref()).await?;
+    Ok(Json(extensions))
 }
 
 async fn session_extensions(
