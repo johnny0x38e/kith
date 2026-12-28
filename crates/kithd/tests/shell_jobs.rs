@@ -1,6 +1,7 @@
 //! K-179 / K-213: background shell jobs and subagent tasks over HTTP.
 //!
 //! Uses `PermissionMode::Beast` so the shell call runs without a prompt.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use axum::Router;
