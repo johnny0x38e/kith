@@ -1,6 +1,31 @@
 # 本地构建与打包
 
-状态：现行（2026-12-18）。记录怎么在本地构建发行包、校验产物和处理常见错误。发布到 GitHub Releases 由 `Prerelease` workflow（`.github/workflows/prerelease.yaml`）完成；工具链、测试和代码约定见 [`AGENTS.md`](../AGENTS.md) §3。
+本文记录本地构建发行包、安装包验收、Beta 准入标准、校验产物和处理常见错误的方法。发布到 GitHub Releases 由 `Prerelease` workflow（`.github/workflows/prerelease.yaml`）完成；工具链、测试和代码约定见 [`AGENTS.md`](../AGENTS.md) §3。
+
+## 安装包分类与验收
+
+Kith 只提供 Desktop（完整版）和 Server（服务端版）两类安装包：
+
+| 安装包  | 随包交付                                      | 安装后验收                                                                                                                     |
+| ------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Desktop | `kith-desktop`、`kithd`、`kith`、Web 静态资源 | 默认启动本机服务，单机即可使用。可同时保存并连接多台远程服务；重新打开桌面端仍启动并连接本机 `kithd`，并恢复已保存的远程连接。 |
+| Server  | `kithd`、`kith`、Web 静态资源                 | 在没有图形环境的机器上启动服务，用 CLI 和浏览器访问。不安装桌面客户端。                                                        |
+
+- 两类安装包均须在没有 Rust 工具链的机器上完成验收。桌面客户端、服务端和 CLI 保持独立可执行，按需启动；Web 静态资源随包预构建。
+- **CLI `PATH` 接入**：Linux（`.deb` / `.rpm`）将 `kith` 装入 `/usr/bin/`；Windows 安装向导默认勾选将 `kith` 加入 `PATH`；macOS 桌面端在「设置 → 通用」中提供安装 `kith` 命令行工具的入口，将 `Kith.app/Contents/MacOS/kith` 软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`。
+- **Server 安装脚本**：`install.sh` / `install.ps1` 在交互终端下引导确认安装，首次安装完成后询问是否注册并启动后台服务（`kith service install --enable --now`）；覆盖升级且旧服务正在运行时自动重启，不再重复询问。`install.sh` 通过 `/dev/tty` 兼容 `curl ... | sh`；无 TTY 或传入 `--yes` / `--start` / `--no-start`（Windows 对应 `-Yes` / `-Start` / `-NoStart`）时静默安装。
+
+## Beta 与正式版准入
+
+进入 `beta.1` 前须满足以下验收项：
+
+- Desktop 和 Server 均通过上方安装包验收。
+- 图片附件、后台 Shell 和长任务完成通知可用。
+- 在真实项目中完成本机和远程开发，验证编辑、审批、测试、断线重连及会话恢复。
+- 用真实账号和模型验证主力服务商、ChatGPT OAuth 与 Auto 权限判断。
+- 连续至少一周用 Kith 完成大部分日常编码工作，没有已知的严重数据丢失、权限失控或频繁崩溃问题。
+
+`v0.1.0` 正式分发前完成代码签名、公证与自动更新验收（见 [`TASKS.md`](TASKS.md)）。预发布阶段数据兼容约定见 [`AGENTS.md`](../AGENTS.md) §3。
 
 ## 构建
 

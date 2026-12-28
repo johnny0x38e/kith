@@ -187,6 +187,10 @@ pub struct AppView {
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
     pub(super) session_context: Option<SessionContext>,
+    /// Recent daemon log lines for the developer-mode log viewer (K-281).
+    pub(super) recent_log_lines: Vec<String>,
+    pub(super) recent_log_path: Option<String>,
+    pub(super) recent_log_error: Option<String>,
     pub(super) listed_memories: Vec<MemoryRecord>,
     pub(super) daemon_version: Option<String>,
     #[cfg(not(feature = "gpui"))]
@@ -397,7 +401,7 @@ impl AppView {
     ) -> Self {
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true));
         let memory_edit =
-            cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).placeholder(t("memory-edit-placeholder")));
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(6, 16).placeholder(t("memory-edit-placeholder")));
         let settings_focus = cx.focus_handle();
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => cx.notify(),
@@ -567,6 +571,9 @@ impl AppView {
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
             session_context: None,
+            recent_log_lines: Vec::new(),
+            recent_log_path: None,
+            recent_log_error: None,
             listed_memories: Vec::new(),
             daemon_version: None,
             #[cfg(not(feature = "gpui"))]
@@ -2295,8 +2302,8 @@ impl AppView {
                 | UiUpdate::AuthMethods(_)
                 | UiUpdate::PasswordAction(_)
                 | UiUpdate::WebSearchSettings(_)
-                | UiUpdate::McpDocument { .. }
-                | UiUpdate::McpSaved { .. }
+                | UiUpdate::McpConfig(_)
+                | UiUpdate::McpSaved(_)
                 | UiUpdate::Version(_)
                 | UiUpdate::CompactStarted(_)
                 | UiUpdate::CompactFinished { .. }
@@ -2388,6 +2395,16 @@ impl AppView {
                     self.session_context = Some(context);
                 }
             }
+            UiUpdate::RecentLogs(result) => match result {
+                Ok(logs) => {
+                    self.recent_log_lines = logs.lines;
+                    self.recent_log_path = Some(logs.path);
+                    self.recent_log_error = None;
+                }
+                Err(message) => {
+                    self.recent_log_error = Some(message);
+                }
+            },
             UiUpdate::TurnFiles(id, result) => {
                 if self.current.as_ref() == Some(&id) {
                     let previous = self
@@ -2730,20 +2747,17 @@ impl AppView {
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Skills(skills) => self.skills = skills,
-            UiUpdate::McpDocument { project, result } => {
+            UiUpdate::McpConfig(result) => {
                 if let Err(err) = &result {
                     error_ui::push_error(err.clone(), window, cx);
                 }
-                if let Some(page) = &mut self.settings
-                    && page.mcp.project == project
-                {
+                if let Some(page) = &mut self.settings {
                     page.mcp.apply(result);
                 }
             }
-            UiUpdate::McpSaved { project, result } => {
+            UiUpdate::McpSaved(result) => {
                 if let Err(error) = &result {
                     if let Some(page) = &mut self.settings
-                        && page.mcp.project == project
                         && page.mcp.editing.is_some()
                     {
                         page.editor_failure = Some(error.clone());
@@ -2752,7 +2766,6 @@ impl AppView {
                     }
                 }
                 if let Some(page) = &mut self.settings
-                    && page.mcp.project == project
                     && page.mcp.finish_save(result)
                 {
                     self.close_settings_editor(super::settings::dialogs::SettingsEditor::Mcp, window, cx);

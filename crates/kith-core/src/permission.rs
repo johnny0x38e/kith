@@ -21,7 +21,8 @@ pub struct Rule {
     pub effect: Effect,
     /// Glob over `action`, e.g. `fs.*`, `shell.exec`, `plugin.browser.*`.
     pub action: String,
-    /// Glob over `resource`, e.g. `/home/me/proj/**`, `git status*`, `*.example.com`.
+    /// Glob over `resource`, e.g. `/home/me/proj/**`, `git status*`, `https://example.com/*`.
+    /// For `net.fetch`, a bare host pattern (`api.github.com`, `*.example.com`) matches the URL host.
     pub resource: String,
     pub scope: RuleScope,
 }
@@ -32,8 +33,47 @@ impl Rule {
     }
 
     fn matches(&self, req: &PermissionRequest) -> bool {
-        glob_match(&self.action, &req.action) && glob_match(&self.resource, &req.resource)
+        glob_match(&self.action, &req.action) && self.matches_resource(req)
     }
+
+    fn matches_resource(&self, req: &PermissionRequest) -> bool {
+        if glob_match(&self.resource, &req.resource) {
+            return true;
+        }
+        req.action == "net.fetch" && fetch_host_matches(&self.resource, &req.resource)
+    }
+}
+
+/// Bare host patterns (`api.github.com`, `*.example.com`) in a `net.fetch` rule match the URL host
+/// instead of the whole URL, so users do not need to spell out the scheme and a wildcard.
+fn fetch_host_matches(pattern: &str, url: &str) -> bool {
+    let pattern = pattern.trim().to_ascii_lowercase();
+    if pattern.is_empty()
+        || pattern.contains("://")
+        || pattern.contains('/')
+        || pattern.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    // `host_str` keeps IPv6 brackets and a trailing dot; host names are case-insensitive.
+    let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        // `*.example.com` matches subdomains only, like the web-fetch allowlist.
+        return !suffix.is_empty()
+            && host.len() > suffix.len()
+            && host.ends_with(suffix)
+            && host.as_bytes()[host.len() - suffix.len() - 1] == b'.';
+    }
+    glob_match(&pattern, &host)
 }
 
 /// `*` matches any run of characters (including `/`); everything else is literal. Deliberately tiny:
@@ -310,6 +350,40 @@ mod tests {
         }
         e.set_mode(PermissionMode::Auto);
         assert_eq!(e.evaluate(&req("shell.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Rule));
+    }
+
+    #[test]
+    fn net_fetch_bare_host_matches_url_host_only() {
+        let rule = |resource: &str| Rule::new(Effect::Deny, RuleScope::Global, "net.fetch", resource);
+        let matches = |resource: &str, url: &str| rule(resource).matches(&req("net.fetch", url, Risk::Exec));
+
+        assert!(matches("api.github.com", "https://api.github.com/"));
+        assert!(matches("api.github.com", "https://api.github.com/repos/rust-lang/rust"));
+        assert!(matches("API.GitHub.com", "https://api.github.com/"));
+        assert!(matches("*.github.com", "https://api.github.com/"));
+        assert!(matches("*.github.com", "https://a.b.github.com/"));
+        // Wildcards within a host label still work.
+        assert!(matches("api.*.com", "https://api.github.com/"));
+        // `*.example.com` matches subdomains only, like the web-fetch allowlist.
+        assert!(!matches("*.github.com", "https://github.com/"));
+
+        // Never a substring match: another host, suffix, path or query must not match.
+        assert!(!matches("api.github.com", "https://api.github.com.evil.example/"));
+        assert!(!matches("api.github.com", "https://evil.example/api.github.com"));
+        assert!(!matches("api.github.com", "https://evil.example/?u=https://api.github.com/"));
+        assert!(!matches("github.com", "https://api.github.com/"));
+        assert!(!matches("*.github.com", "https://notgithub.com/"));
+        assert!(!matches("api.github.com", "not a url"));
+        assert!(!matches("api.github.com", "ftp://api.github.com/"));
+
+        // Full-URL and explicit-wildcard patterns keep matching the whole URL.
+        assert!(matches("https://api.github.com/*", "https://api.github.com/repos"));
+        assert!(!matches("https://api.github.com/*", "https://api.github.com.evil.example/"));
+        assert!(matches("*api.github.com*", "https://api.github.com/"));
+
+        // Bare host matching is specific to `net.fetch`.
+        assert!(!rule("api.github.com").matches(&req("net.search", "api.github.com", Risk::Exec)));
+        assert!(!rule("api.github.com").matches(&req("shell.exec", "curl https://api.github.com/", Risk::Exec)));
     }
 
     #[test]

@@ -133,6 +133,7 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         RotateCw,
         Rows2,
+        ScrollText,
         Search,
         Server,
         Settings2,

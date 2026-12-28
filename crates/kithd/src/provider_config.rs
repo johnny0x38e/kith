@@ -4,7 +4,7 @@ use crate::API_KEYS_FILE;
 use crate::PROVIDERS_CONFIG_FILE;
 use kith_core::provider::{
     ChatRequest, Provider, ProviderEntryConfig, ProviderError, ProviderKind, ProviderRegistry, ProvidersConfig,
-    ThinkingMode, aggregator, anthropic, deepseek, parse_model_spec,
+    aggregator, anthropic, deepseek, parse_model_spec,
     registry::{ModelOverride, OPENAI_DEFAULT_MODEL, normalize_base_url},
 };
 use kith_protocol::message::Message;
@@ -31,7 +31,7 @@ pub fn load_api_keys(home: &Path) -> anyhow::Result<BTreeMap<String, String>> {
     }
 }
 
-fn write_api_keys(home: &Path, keys: &BTreeMap<String, String>) -> anyhow::Result<()> {
+pub(crate) fn write_api_keys(home: &Path, keys: &BTreeMap<String, String>) -> anyhow::Result<()> {
     let file = ApiKeysFile { keys: keys.clone() };
     let text = toml::to_string_pretty(&file)?;
     kith_paths::ensure_credentials(home, &home.join(API_KEYS_FILE))?;
@@ -828,6 +828,7 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
 
 async fn first_event(provider: std::sync::Arc<dyn Provider>, model: String) -> Result<(), ProviderError> {
     use futures::StreamExt as _;
+    let thinking = kith_core::provider::cheapest_thinking_for(provider.as_ref(), &model);
     let request = ChatRequest {
         model,
         system: "You are a connection test.".into(),
@@ -835,7 +836,7 @@ async fn first_event(provider: std::sync::Arc<dyn Provider>, model: String) -> R
         tools: Vec::new(),
         max_tokens: 8,
         temperature: None,
-        thinking: ThinkingMode::Off,
+        thinking,
         end_user: None,
         session_id: None,
     };

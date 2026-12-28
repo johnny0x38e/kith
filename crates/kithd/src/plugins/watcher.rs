@@ -126,7 +126,7 @@ pub(crate) fn spawn_directory_watcher(
                         break;
                     };
                     if std::mem::take(&mut mcp_changed) && let Some(home) = &home {
-                        inner.refresh_servers(home, None).await;
+                        inner.refresh_servers(home).await;
                     }
                     if do_full {
                         inner.reconcile_all_dirs().await;

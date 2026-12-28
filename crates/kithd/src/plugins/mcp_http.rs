@@ -30,7 +30,7 @@ pub(super) fn resolve_http_settings(
     plugin_dir: &Path,
     data_home: Option<&Path>,
 ) -> Result<ResolvedHttpSettings, PluginError> {
-    let PluginRuntime::McpHttp { url, headers, static_headers, .. } = &manifest.runtime else {
+    let PluginRuntime::McpHttp { url, headers, .. } = &manifest.runtime else {
         return Err(PluginError::Manifest("expected MCP HTTP runtime".into()));
     };
     validate_endpoint_url(url)?;
@@ -40,26 +40,20 @@ pub(super) fn resolve_http_settings(
     let keys = crate::provider_config::load_api_keys(home)
         .map_err(|_| PluginError::Unavailable("cannot read MCP credentials".into()))?;
     let mut seen = std::collections::BTreeSet::new();
-    let mut resolved_headers = Vec::with_capacity(static_headers.len() + headers.len());
-    for (name, value) in static_headers {
-        let name = validate_header_name(name)?;
-        if matches!(name.as_str(), "authorization" | "proxy-authorization" | "cookie" | "x-api-key") {
-            return Err(PluginError::Manifest(format!("MCP header `{name}` must use a credential reference")));
-        }
-        HeaderValue::from_str(value)
-            .map_err(|_| PluginError::Manifest(format!("invalid value for MCP header `{name}`")))?;
-        seen.insert(name.as_str().to_owned());
-        resolved_headers.push((name.as_str().to_owned(), value.clone()));
-    }
-    for (name, source) in headers {
+    let mut resolved_headers = Vec::with_capacity(headers.len());
+    for (name, entry) in headers {
         let name = validate_header_name(name)?;
         if !seen.insert(name.as_str().to_owned()) {
             return Err(PluginError::Manifest(format!("MCP header `{name}` is configured twice")));
         }
-        let value = std::env::var(source)
-            .ok()
-            .or_else(|| keys.get(source).cloned())
-            .ok_or_else(|| PluginError::Unavailable(format!("missing MCP credential `{source}`")))?;
+        let value = match entry {
+            kith_plugin_api::manifest::McpValue::Plain(value) => value.clone(),
+            kith_plugin_api::manifest::McpValue::Secret { secret } => keys
+                .get(secret)
+                .cloned()
+                .or_else(|| std::env::var(secret).ok())
+                .ok_or_else(|| PluginError::Unavailable(format!("missing MCP credential `{secret}`")))?,
+        };
         HeaderValue::from_str(&value)
             .map_err(|_| PluginError::Manifest(format!("invalid value for MCP header `{name}`")))?;
         resolved_headers.push((name.as_str().to_owned(), value));
@@ -224,7 +218,7 @@ fn is_loopback(url: &reqwest_mcp::Url) -> bool {
     }
 }
 
-fn validate_header_name(name: &str) -> Result<HeaderName, PluginError> {
+pub(super) fn validate_header_name(name: &str) -> Result<HeaderName, PluginError> {
     let name =
         HeaderName::from_bytes(name.as_bytes()).map_err(|_| PluginError::Manifest("invalid MCP header name".into()))?;
     if matches!(name.as_str(), "host" | "content-type" | "accept" | "content-length" | "connection")
@@ -377,8 +371,10 @@ mod tests {
             "runtime": {
                 "kind": "mcp_http",
                 "url": "https://example.org/mcp",
-                "headers": { "Authorization": "MCP_TEST_SECRET" },
-                "static_headers": { "X-Client": "kith" }
+                "headers": {
+                    "Authorization": { "secret": "MCP_TEST_SECRET" },
+                    "X-Client": "kith"
+                }
             }
         }))
         .unwrap();

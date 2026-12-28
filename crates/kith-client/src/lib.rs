@@ -32,6 +32,15 @@ use kith_protocol::message::Message;
 use kith_protocol::permission::{PermissionMode, PermissionRequest};
 use serde::{Deserialize, Serialize};
 
+/// Response of `GET /v1/logs` (developer-mode log viewer).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentLogs {
+    /// Trailing daemon log lines, oldest first.
+    pub lines: Vec<String>,
+    /// Path of the log file the lines were read from.
+    pub path: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("transport: {0}")]
@@ -429,8 +438,6 @@ pub struct PluginSummary {
     /// Toggle layers (K-158); filled by `GET /v1/plugins` and the toggle routes.
     #[serde(default)]
     pub toggleable: bool,
-    #[serde(default)]
-    pub project_only: bool,
     #[serde(default)]
     pub global: Option<bool>,
     #[serde(default)]

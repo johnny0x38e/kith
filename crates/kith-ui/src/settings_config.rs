@@ -20,6 +20,7 @@ pub(super) enum SettingsTab {
     Permissions,
     Network,
     Devices,
+    Logs,
     About,
 }
 
@@ -44,6 +45,7 @@ impl SettingsTab {
             Self::Permissions => IconName::ShieldCheck,
             Self::Network => IconName::Plug,
             Self::Devices => IconName::MonitorSmartphone,
+            Self::Logs => IconName::ScrollText,
             Self::About => IconName::Info,
         }
     }
@@ -78,6 +80,7 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::Permissions, "settings-tab-permissions"),
     (SettingsTab::Network, "settings-tab-network"),
     (SettingsTab::Devices, "settings-tab-devices"),
+    (SettingsTab::Logs, "settings-tab-logs"),
     (SettingsTab::About, "settings-tab-about"),
 ];
 

@@ -640,11 +640,15 @@ impl Plugin for ProcessPlugin {
                     .map_err(|_| PluginError::Unavailable("cannot read MCP credentials".into()))?,
                 None => Default::default(),
             };
-            for (name, source) in env {
-                let value = std::env::var(source)
-                    .ok()
-                    .or_else(|| keys.get(source).cloned())
-                    .ok_or_else(|| PluginError::Unavailable(format!("missing MCP credential `{source}`")))?;
+            for (name, entry) in env {
+                let value = match entry {
+                    kith_plugin_api::manifest::McpValue::Plain(value) => value.clone(),
+                    kith_plugin_api::manifest::McpValue::Secret { secret } => keys
+                        .get(secret)
+                        .cloned()
+                        .or_else(|| std::env::var(secret).ok())
+                        .ok_or_else(|| PluginError::Unavailable(format!("missing MCP credential `{secret}`")))?,
+                };
                 env_values.push((name, value));
             }
         }

@@ -97,8 +97,6 @@ pub struct PluginToggleState {
     pub summary: PluginSummary,
     /// False for `builtin.memory`, which follows `kith memory on/off`.
     pub toggleable: bool,
-    /// Project-declared servers can only be enabled in their own project.
-    pub project_only: bool,
     pub global: Option<bool>,
     pub project: Option<bool>,
     pub effective: bool,
@@ -142,7 +140,7 @@ impl HostApi for LocalHostApi {
 }
 
 /// Reference-counted lease tracking active turn snapshots using a specific plugin instance.
-struct LeaseCounter {
+pub(super) struct LeaseCounter {
     active: AtomicUsize,
     zero: Notify,
 }
@@ -223,6 +221,8 @@ fn plugin_prompt(manifest: &PluginManifest, contrib: &Contributions) -> String {
 struct SnapshotSlot {
     slice: PluginSlice,
     counter: Option<Arc<LeaseCounter>>,
+    /// Present for per-project stdio MCP instances; `None` for shared plugins and HTTP MCP.
+    cwd: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -253,12 +253,40 @@ fn not_toggleable(id: &PluginId) -> PluginError {
     PluginError::Other(format!("plugin `{id}` follows `kith memory on/off`"))
 }
 
+pub(super) struct StdioInstance {
+    pub(super) plugin: Arc<dyn Plugin>,
+    pub(super) state: PluginState,
+    pub(super) contributions: Option<Arc<Contributions>>,
+    pub(super) last_error: Option<String>,
+    pub(super) instance_id: u64,
+    pub(super) lease_counter: Option<Arc<LeaseCounter>>,
+    pub(super) activated_at: Option<Instant>,
+    pub(super) consecutive_restarts: u32,
+    pub(super) restart_cancel: Option<CancellationToken>,
+    pub(super) op_gen: u64,
+}
+
+impl StdioInstance {
+    pub(super) fn cancel_pending_restart(&mut self) {
+        if let Some(cancel) = self.restart_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
+    fn sandbox_status(&self) -> Option<String> {
+        self.plugin.sandbox_status()
+    }
+}
+
+fn normalize_cwd(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 struct ManagedPlugin {
     manifest: PluginManifest,
     plugin: Arc<dyn Plugin>,
     plugin_dir: Option<PathBuf>,
     subdir_name: Option<String>,
-    project_scope: Option<ProjectId>,
     state: PluginState,
     contributions: Option<Arc<Contributions>>,
     last_error: Option<String>,
@@ -270,6 +298,8 @@ struct ManagedPlugin {
     restart_cancel: Option<CancellationToken>,
     /// Monotonic counter incremented on state-changing operations to reject stale async commits.
     op_gen: u64,
+    /// Per-workspace child processes for `McpStdio` servers, keyed by normalized cwd.
+    pub(super) stdio_instances: BTreeMap<PathBuf, StdioInstance>,
 }
 
 impl ManagedPlugin {
@@ -411,6 +441,12 @@ impl PluginManager {
             let mut list = Vec::new();
             for entry in guard.values_mut() {
                 entry.cancel_pending_restart();
+                for (_, mut inst) in std::mem::take(&mut entry.stdio_instances) {
+                    inst.cancel_pending_restart();
+                    if inst.state == PluginState::Active {
+                        list.push(inst.plugin);
+                    }
+                }
                 if entry.state == PluginState::Active {
                     entry.state = PluginState::Disabled;
                     entry.contributions = None;
@@ -436,7 +472,6 @@ impl PluginManager {
                     plugin,
                     plugin_dir: None,
                     subdir_name: None,
-                    project_scope: None,
                     state: PluginState::Active,
                     contributions: None,
                     last_error: None,
@@ -447,6 +482,7 @@ impl PluginManager {
                     consecutive_restarts: 0,
                     restart_cancel: None,
                     op_gen: 1,
+                    stdio_instances: BTreeMap::new(),
                 },
             );
         }
@@ -467,7 +503,6 @@ impl PluginManager {
                     plugin: Arc::new(plugin),
                     plugin_dir: Some(pdir),
                     subdir_name: Some(subdir),
-                    project_scope: None,
                     state: PluginState::Installed,
                     contributions: None,
                     last_error: None,
@@ -478,11 +513,12 @@ impl PluginManager {
                     consecutive_restarts: 0,
                     restart_cancel: None,
                     op_gen: 0,
+                    stdio_instances: BTreeMap::new(),
                 });
             }
             if let Some(home) = mcp_config::home(dir) {
-                match mcp_config::read(home, None) {
-                    Ok(servers) => self.inner.insert_servers(&mut guard, home, None, servers),
+                match mcp_config::read(home) {
+                    Ok(servers) => self.inner.insert_servers(&mut guard, home, servers),
                     Err(err) => tracing::warn!(error = %err, "invalid MCP configuration"),
                 }
             }
@@ -494,28 +530,31 @@ impl PluginManager {
         self.inner.refresh_from_dir().await;
     }
 
-    /// Discover MCP manifests in this project without starting them.
-    pub async fn discover_project(&self, project: &ProjectId, root: &Path) {
-        let _operation = self.inner.project_ops.lock().await;
-        self.inner.refresh_servers(root, Some(project)).await;
-        self.sync_registry().await;
-    }
-
-    /// Return an atomic snapshot of every active plugin's tools and hooks with turn-lifetime leases.
+    /// Return an atomic snapshot of every active shared plugin (and default-workspace stdio MCP
+    /// instances) with turn-lifetime leases.
     pub fn active_snapshot(&self) -> ActivePluginSnapshot {
-        self.snapshot_filtered(|_| true)
+        let default_cwd = self.inner.default_stdio_cwd();
+        self.snapshot_filtered(|_| true, default_cwd.as_deref())
     }
 
-    /// Return a snapshot of the active plugins in `ids` only; other plugins are neither exposed nor
-    /// leased (K-158).
-    pub fn snapshot_for(&self, ids: &BTreeSet<PluginId>) -> ActivePluginSnapshot {
-        self.snapshot_filtered(|id| ids.contains(id))
+    /// Return a snapshot of the active plugins in `ids` only, scoping stdio MCP instances to `cwd`
+    /// (or the default workspace when `cwd` is `None`).
+    pub fn snapshot_for(&self, ids: &BTreeSet<PluginId>, cwd: Option<&Path>) -> ActivePluginSnapshot {
+        let target_cwd = cwd.map(normalize_cwd).or_else(|| self.inner.default_stdio_cwd());
+        self.snapshot_filtered(|id| ids.contains(id), target_cwd.as_deref())
     }
 
-    fn snapshot_filtered(&self, keep: impl Fn(&PluginId) -> bool) -> ActivePluginSnapshot {
+    fn snapshot_filtered(&self, keep: impl Fn(&PluginId) -> bool, target_cwd: Option<&Path>) -> ActivePluginSnapshot {
         let tmpl = self.inner.snapshot.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut snap = ActivePluginSnapshot { generation: tmpl.generation, ..ActivePluginSnapshot::default() };
-        for slot in tmpl.slots.iter().filter(|slot| keep(&slot.slice.manifest.id)) {
+        for slot in tmpl.slots.iter().filter(|slot| {
+            keep(&slot.slice.manifest.id)
+                && match (&slot.cwd, target_cwd) {
+                    (None, _) => true,
+                    (Some(slot_cwd), Some(want)) => slot_cwd == want,
+                    (Some(_), None) => false,
+                }
+        }) {
             snap.tools.extend(slot.slice.tools.iter().cloned());
             snap.hooks.extend(slot.slice.hooks.iter().cloned());
             snap.plugins.push(slot.slice.clone());
@@ -555,10 +594,8 @@ impl PluginManager {
     }
 
     /// Plugins effective for a session in `project`:
-    /// - Project-scoped MCP servers (`.kith/mcp.json`) require an explicit project `true` override.
-    /// - Global MCP servers (`~/.kith/mcp.json`) default to enabled (`project ?? global ?? true`)
-    ///   so adding an MCP server activates it immediately unless explicitly disabled.
-    /// - Regular plugins keep the K-255 default-off rule (`project ?? global ?? false`).
+    /// - Global MCP servers (`<KITH_HOME>/mcp.json`) default to enabled (`project ?? global ?? true`).
+    /// - Regular plugins default to disabled (`project ?? global ?? false`).
     pub async fn effective_ids(&self, project: Option<&ProjectId>) -> BTreeSet<PluginId> {
         let view = match self.prefs_view(project).await {
             Ok(view) => view,
@@ -572,82 +609,110 @@ impl PluginManager {
             .values()
             .filter(|e| {
                 is_toggleable(&e.manifest.id)
-                    && match &e.project_scope {
-                        Some(scope) => project == Some(scope) && view.project.get(&e.manifest.id) == Some(&true),
-                        None => view.effective_with_default(&e.manifest.id, mcp_config::is_mcp(&e.manifest)),
-                    }
+                    && view.effective_with_default(&e.manifest.id, mcp_config::is_mcp(&e.manifest))
             })
             .map(|e| e.manifest.id.clone())
             .collect()
     }
 
-    /// Set the OS sandbox policy and the project roots plugin child processes may write (K-180).
+    /// Set the OS sandbox policy and the project roots plugin child processes may write.
     /// Already-running child processes keep the policy they started with until restarted.
     pub fn set_sandbox(&self, sandbox: kith_sandbox::SandboxRuntime, project_roots: Vec<PathBuf>) {
         *self.inner.sandbox_policy.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
             PluginSandboxPolicy { runtime: sandbox, project_roots };
     }
 
-    /// Start `id` if it is not running yet (on-demand start at turn begin, D3). Does not touch
-    /// preferences.
-    pub async fn ensure_active(&self, id: &PluginId) -> Result<(), PluginError> {
+    /// Start `id` if it is not running yet (on-demand start at turn begin). Does not touch
+    /// preferences. For `McpStdio` servers, starts a dedicated instance for `cwd` (or the
+    /// default workspace `<KITH_HOME>/workspace` when `cwd` is `None`).
+    pub async fn ensure_active_for(&self, id: &PluginId, cwd: Option<&Path>) -> Result<(), PluginError> {
         let _operation = self.inner.project_ops.lock().await;
-        {
+        let is_stdio = {
             let guard = self.inner.entries.lock().await;
-            match guard.get(id) {
-                Some(entry) if entry.project_scope.is_some() => {
-                    let project = entry.project_scope.clone();
-                    let active = entry.state == PluginState::Active;
-                    drop(guard);
-                    let view = self.prefs_view(project.as_ref()).await?;
-                    if view.project.get(id) != Some(&true) {
-                        return Err(PluginError::Other("project MCP server has not been explicitly enabled".into()));
-                    }
-                    if active {
-                        return Ok(());
-                    }
-                }
-                Some(entry) if entry.state == PluginState::Active => return Ok(()),
-                Some(_) => {}
-                None => return Err(PluginError::Other(format!("plugin `{id}` not found"))),
+            let entry = guard.get(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            if mcp_config::is_mcp_stdio(&entry.manifest) {
+                true
+            } else if entry.state == PluginState::Active {
+                return Ok(());
+            } else {
+                false
             }
+        };
+        if is_stdio {
+            let target_cwd = self.inner.resolve_stdio_cwd(cwd)?;
+            {
+                let guard = self.inner.entries.lock().await;
+                if guard
+                    .get(id)
+                    .and_then(|e| e.stdio_instances.get(&target_cwd))
+                    .is_some_and(|inst| inst.state == PluginState::Active)
+                {
+                    return Ok(());
+                }
+            }
+            self.inner.enable_stdio_internal(id, &target_cwd, false).await
+        } else {
+            self.inner.enable_internal(id).await
         }
-        self.inner.enable_internal(id).await
+    }
+
+    /// Start `id` using the default workspace when it is a stdio MCP server.
+    pub async fn ensure_active(&self, id: &PluginId) -> Result<(), PluginError> {
+        self.ensure_active_for(id, None).await
+    }
+
+    /// Stop and drain any stdio MCP instance running for `cwd` (optionally limited to one plugin).
+    pub async fn stop_stdio_for_cwd(&self, cwd: &Path, only_plugin: Option<&PluginId>) {
+        let target = normalize_cwd(cwd);
+        let drain: Vec<DrainTarget> = {
+            let mut guard = self.inner.entries.lock().await;
+            let mut list = Vec::new();
+            for (id, entry) in guard.iter_mut() {
+                if only_plugin.is_some_and(|want| want != id) {
+                    continue;
+                }
+                if let Some(mut inst) = entry.stdio_instances.remove(&target) {
+                    inst.cancel_pending_restart();
+                    list.push(DrainTarget { plugin: inst.plugin, lease: inst.lease_counter });
+                }
+            }
+            if !list.is_empty() {
+                self.inner.rebuild_snapshot(&guard);
+            }
+            list
+        };
+        for DrainTarget { plugin, lease } in drain {
+            self.inner.drain_and_deactivate(plugin, lease).await;
+        }
     }
 
     /// Toggle layers and effective state of every plugin for `project`.
-    pub async fn toggle_states(&self, project: Option<&ProjectId>) -> Result<Vec<PluginToggleState>, PluginError> {
-        let summaries = self.list_summaries().await;
+    pub async fn toggle_states(
+        &self,
+        project: Option<&ProjectId>,
+        project_root: Option<&Path>,
+    ) -> Result<Vec<PluginToggleState>, PluginError> {
+        self.inner.refresh_from_dir().await;
+        self.sync_registry().await;
         let view = self.prefs_view(project).await?;
-        let meta: BTreeMap<PluginId, (Option<ProjectId>, bool)> = {
-            let guard = self.inner.entries.lock().await;
-            guard
-                .iter()
-                .map(|(id, e)| (id.clone(), (e.project_scope.clone(), mcp_config::is_mcp(&e.manifest))))
-                .collect()
-        };
-        Ok(summaries
-            .into_iter()
-            .filter_map(|summary| {
-                let (scope, is_mcp) = meta.get(&summary.id)?;
-                if scope.as_ref().is_some_and(|entry_scope| Some(entry_scope) != project) {
-                    return None;
-                }
+        let guard = self.inner.entries.lock().await;
+        Ok(guard
+            .values()
+            .map(|entry| {
+                let summary = summarize_entry(entry, project_root);
+                let is_mcp = mcp_config::is_mcp(&entry.manifest);
                 let toggleable = is_toggleable(&summary.id);
-                Some(PluginToggleState {
+                PluginToggleState {
                     toggleable,
-                    project_only: scope.is_some(),
                     global: view.global.get(&summary.id).copied(),
                     project: view.project.get(&summary.id).copied(),
-                    effective: if scope.is_some() {
-                        view.project.get(&summary.id) == Some(&true)
-                    } else if toggleable {
-                        view.effective_with_default(&summary.id, *is_mcp)
+                    effective: if toggleable {
+                        view.effective_with_default(&summary.id, is_mcp)
                     } else {
                         summary.state == PluginState::Active
                     },
                     summary,
-                })
+                }
             })
             .collect())
     }
@@ -660,9 +725,6 @@ impl PluginManager {
         }
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
-        }
-        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
-            return Err(PluginError::Other("project MCP servers require a project override".into()));
         }
         self.prefs().set_global(id, enabled).await?;
         if enabled == Some(false) {
@@ -692,14 +754,7 @@ impl PluginManager {
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
-        let scope = self.inner.entries.lock().await.get(id).and_then(|entry| entry.project_scope.clone());
-        if scope.as_ref().is_some_and(|entry_scope| entry_scope != project) {
-            return Err(PluginError::Other("project MCP server belongs to another project".into()));
-        }
         self.prefs().set_project(project, id, enabled).await?;
-        if scope.is_some() && enabled != Some(true) {
-            self.inner.disable_internal(id).await?;
-        }
         Ok(())
     }
 
@@ -708,13 +763,13 @@ impl PluginManager {
         self.inner.refresh_from_dir().await;
         self.sync_registry().await;
         let guard = self.inner.entries.lock().await;
-        guard.values().map(summarize_entry).collect()
+        guard.values().map(|e| summarize_entry(e, None)).collect()
     }
 
     /// Return the summary for one plugin id.
     pub async fn summary(&self, id: &PluginId) -> Option<PluginSummary> {
         let guard = self.inner.entries.lock().await;
-        guard.get(id).map(summarize_entry)
+        guard.get(id).map(|e| summarize_entry(e, None))
     }
 }
 
@@ -755,10 +810,48 @@ impl PluginManagerInner {
         });
     }
 
+    fn default_stdio_cwd(&self) -> Option<PathBuf> {
+        let dir = self.plugins_dir.as_deref()?;
+        let home = mcp_config::home(dir).or_else(|| dir.parent())?;
+        Some(normalize_cwd(&home.join("workspace")))
+    }
+
+    fn resolve_stdio_cwd(&self, cwd: Option<&Path>) -> Result<PathBuf, PluginError> {
+        if let Some(cwd) = cwd {
+            return Ok(normalize_cwd(cwd));
+        }
+        let Some(dir) = self.plugins_dir.as_deref() else {
+            return Err(PluginError::Unavailable("no workspace directory available for stdio MCP server".into()));
+        };
+        let home = mcp_config::home(dir).or_else(|| dir.parent()).unwrap_or(dir);
+        let workspace = home.join("workspace");
+        std::fs::create_dir_all(&workspace)
+            .map_err(|e| PluginError::Unavailable(format!("cannot create default workspace: {e}")))?;
+        Ok(normalize_cwd(&workspace))
+    }
+
     fn rebuild_snapshot(&self, entries: &BTreeMap<PluginId, ManagedPlugin>) -> u64 {
         let mut slots = Vec::new();
         for entry in entries.values() {
-            if entry.state == PluginState::Active
+            if mcp_config::is_mcp_stdio(&entry.manifest) {
+                for (cwd, inst) in &entry.stdio_instances {
+                    if inst.state == PluginState::Active
+                        && let Some(contrib) = &inst.contributions
+                    {
+                        slots.push(SnapshotSlot {
+                            slice: PluginSlice {
+                                manifest: entry.manifest.clone(),
+                                tools: contrib.tools.clone(),
+                                hooks: contrib.hooks.clone(),
+                                prompt: plugin_prompt(&entry.manifest, contrib),
+                                skill_dir: None,
+                            },
+                            counter: inst.lease_counter.clone(),
+                            cwd: Some(cwd.clone()),
+                        });
+                    }
+                }
+            } else if entry.state == PluginState::Active
                 && let Some(contrib) = &entry.contributions
             {
                 slots.push(SnapshotSlot {
@@ -770,6 +863,7 @@ impl PluginManagerInner {
                         skill_dir: entry.plugin_dir.as_ref().map(|dir| dir.join("skills")).filter(|dir| dir.is_dir()),
                     },
                     counter: entry.lease_counter.clone(),
+                    cwd: None,
                 });
             }
         }
@@ -784,7 +878,6 @@ impl PluginManagerInner {
         dir: &Path,
         instance_id: u64,
         current: &PluginManifest,
-        project_scope: Option<&ProjectId>,
     ) -> Result<ProcessPlugin, PluginError> {
         let is_mcp = mcp_config::is_mcp(current);
         let mut plugin = if is_mcp {
@@ -797,11 +890,31 @@ impl PluginManagerInner {
         .with_drain_timeout(self.config.drain_timeout)
         .with_crash_monitoring(instance_id, self.crash_tx.clone());
         plugin = if is_mcp {
-            let writable_dir = if project_scope.is_some() { Some(dir.to_path_buf()) } else { None };
-            plugin.with_sandbox_policy(self.sandbox_policy(), writable_dir).with_cwd(dir.to_path_buf())
+            // Global MCP servers never get write access to KITH_HOME.
+            plugin.with_sandbox_policy(self.sandbox_policy(), None).with_cwd(dir.to_path_buf())
         } else {
             plugin.with_sandbox_policy(self.sandbox_policy(), None)
         };
+        Ok(plugin)
+    }
+
+    /// Build a sandboxed per-project stdio MCP child process whose working directory and only
+    /// writable project root is `cwd` (the project root, or `<KITH_HOME>/workspace`).
+    fn build_stdio_mcp_plugin(
+        &self,
+        cwd: &Path,
+        instance_id: u64,
+        current: &PluginManifest,
+    ) -> Result<ProcessPlugin, PluginError> {
+        let policy = self.sandbox_policy();
+        let scoped_policy = PluginSandboxPolicy { runtime: policy.runtime, project_roots: vec![cwd.to_path_buf()] };
+        let plugin = ProcessPlugin::new(current.clone(), cwd)?
+            .with_data_home(self.plugins_dir.as_ref().and_then(|path| path.parent()).map(Path::to_path_buf))
+            .with_timeout(self.config.rpc_timeout)
+            .with_drain_timeout(self.config.drain_timeout)
+            .with_crash_monitoring(instance_id, self.crash_tx.clone())
+            .with_sandbox_policy(scoped_policy, None)
+            .with_cwd(cwd.to_path_buf());
         Ok(plugin)
     }
 
@@ -810,9 +923,8 @@ impl PluginManagerInner {
         dir: &Path,
         instance_id: u64,
         current: &PluginManifest,
-        project_scope: Option<&ProjectId>,
     ) -> Result<(Arc<dyn Plugin>, PluginManifest), PluginError> {
-        let plugin = self.build_process_plugin(dir, instance_id, current, project_scope)?;
+        let plugin = self.build_process_plugin(dir, instance_id, current)?;
         let manifest = plugin.manifest().clone();
         Ok((Arc::new(plugin), manifest))
     }
@@ -826,7 +938,7 @@ impl PluginManagerInner {
             return;
         };
         if let Some(home) = mcp_config::home(&dir) {
-            self.refresh_servers(home, None).await;
+            self.refresh_servers(home).await;
         }
         let discovered = scan_plugin_dir(&dir, &self.config);
         let mut newly_discovered = Vec::new();
@@ -842,7 +954,6 @@ impl PluginManagerInner {
                         plugin: Arc::new(plugin),
                         plugin_dir: Some(pdir),
                         subdir_name: Some(subdir),
-                        project_scope: None,
                         state: PluginState::Installed,
                         contributions: None,
                         last_error: None,
@@ -853,6 +964,7 @@ impl PluginManagerInner {
                         consecutive_restarts: 0,
                         restart_cancel: None,
                         op_gen: 0,
+                        stdio_instances: BTreeMap::new(),
                     });
                     newly_discovered.push(id);
                 }
@@ -979,7 +1091,6 @@ impl PluginManagerInner {
                                     plugin: Arc::new(plugin),
                                     plugin_dir: Some(dir.clone()),
                                     subdir_name: Some(subdir.to_owned()),
-                                    project_scope: None,
                                     state: PluginState::Installed,
                                     contributions: None,
                                     last_error: None,
@@ -990,6 +1101,7 @@ impl PluginManagerInner {
                                     consecutive_restarts: 0,
                                     restart_cancel: None,
                                     op_gen: 0,
+                                    stdio_instances: BTreeMap::new(),
                                 },
                             );
                             Action::Discovered(new_id)
@@ -1027,7 +1139,6 @@ impl PluginManagerInner {
                                                         ),
                                                         plugin_dir: Some(dir.clone()),
                                                         subdir_name: Some(subdir.to_owned()),
-                                                        project_scope: None,
                                                         state: prev_state,
                                                         contributions: None,
                                                         last_error: None,
@@ -1038,6 +1149,7 @@ impl PluginManagerInner {
                                                         consecutive_restarts: 0,
                                                         restart_cancel: None,
                                                         op_gen: 0,
+                                                        stdio_instances: BTreeMap::new(),
                                                     },
                                                 );
                                             }
@@ -1068,6 +1180,111 @@ impl PluginManagerInner {
         }
     }
 
+    async fn enable_stdio_internal(
+        self: &Arc<Self>,
+        id: &PluginId,
+        cwd: &Path,
+        force_restart: bool,
+    ) -> Result<(), PluginError> {
+        self.ensure_supervisor_started();
+        self.refresh_from_dir().await;
+
+        let target_cwd = normalize_cwd(cwd);
+        let (candidate_plugin, candidate_manifest, candidate_instance_id, expected_op_gen) = {
+            let mut guard = self.entries.lock().await;
+            let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            if !force_restart
+                && entry.stdio_instances.get(&target_cwd).is_some_and(|inst| inst.state == PluginState::Active)
+            {
+                return Ok(());
+            }
+            if let Some(inst) = entry.stdio_instances.get_mut(&target_cwd) {
+                inst.cancel_pending_restart();
+                inst.consecutive_restarts = 0;
+                inst.op_gen += 1;
+            }
+            let expected_op_gen = entry.stdio_instances.get(&target_cwd).map_or(1, |inst| inst.op_gen);
+            let instance_id = self.alloc_instance_id();
+            let plugin = self.build_stdio_mcp_plugin(&target_cwd, instance_id, &entry.manifest)?;
+            let manifest = entry.manifest.clone();
+            if !entry.stdio_instances.contains_key(&target_cwd) {
+                entry.stdio_instances.insert(
+                    target_cwd.clone(),
+                    StdioInstance {
+                        plugin: Arc::new(ProcessPlugin::new(manifest.clone(), &target_cwd)?),
+                        state: PluginState::Installed,
+                        contributions: None,
+                        last_error: None,
+                        instance_id: 0,
+                        lease_counter: None,
+                        activated_at: None,
+                        consecutive_restarts: 0,
+                        restart_cancel: None,
+                        op_gen: expected_op_gen,
+                    },
+                );
+            }
+            (Arc::new(plugin) as Arc<dyn Plugin>, manifest, instance_id, expected_op_gen)
+        };
+
+        let ctx = PluginContext { host: Arc::clone(&self.host_api), granted: candidate_manifest.capabilities.clone() };
+        match candidate_plugin.activate(ctx).await {
+            Ok(contrib) => {
+                let version = candidate_manifest.version.clone();
+                let mut stale_candidate = None;
+                let mut old_to_drain = None;
+                let mut generation = 0;
+                {
+                    let mut guard = self.entries.lock().await;
+                    if let Some(entry) = guard.get_mut(id)
+                        && let Some(inst) = entry.stdio_instances.get_mut(&target_cwd)
+                        && inst.op_gen == expected_op_gen
+                    {
+                        let old_lease = inst.lease_counter.replace(Arc::new(LeaseCounter::new()));
+                        let old_plugin = if inst.state == PluginState::Active {
+                            Some(std::mem::replace(&mut inst.plugin, candidate_plugin))
+                        } else {
+                            inst.plugin = candidate_plugin;
+                            None
+                        };
+                        inst.contributions = Some(Arc::new(contrib));
+                        inst.state = PluginState::Active;
+                        inst.last_error = None;
+                        inst.instance_id = candidate_instance_id;
+                        inst.activated_at = Some(Instant::now());
+                        inst.consecutive_restarts = 0;
+                        generation = self.rebuild_snapshot(&guard);
+                        if let Some(old) = old_plugin {
+                            old_to_drain = Some(DrainTarget { plugin: old, lease: old_lease });
+                        }
+                    } else {
+                        stale_candidate = Some(candidate_plugin);
+                    }
+                }
+                if let Some(stale) = stale_candidate {
+                    let _ = stale.deactivate().await;
+                    return Ok(());
+                }
+                if let Some(DrainTarget { plugin: old, lease }) = old_to_drain {
+                    self.drain_and_deactivate(old, lease).await;
+                }
+                self.emit_event(PluginLifecycleEvent::Activated { id: id.clone(), version, generation });
+                Ok(())
+            }
+            Err(err) => {
+                let mut guard = self.entries.lock().await;
+                if let Some(entry) = guard.get_mut(id)
+                    && let Some(inst) = entry.stdio_instances.get_mut(&target_cwd)
+                    && inst.op_gen == expected_op_gen
+                {
+                    inst.state = PluginState::Failed;
+                    inst.last_error = Some(err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+
     async fn enable_internal(self: &Arc<Self>, id: &PluginId) -> Result<(), PluginError> {
         self.ensure_supervisor_started();
         self.refresh_from_dir().await;
@@ -1085,8 +1302,7 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) =
-                    self.build_process_candidate(dir, instance_id, &entry.manifest, entry.project_scope.as_ref())?;
+                let (plugin, manifest) = self.build_process_candidate(dir, instance_id, &entry.manifest)?;
                 if manifest.id != *id {
                     return Err(PluginError::Manifest(format!("manifest id changed from `{id}` to `{}`", manifest.id)));
                 }
@@ -1152,7 +1368,7 @@ impl PluginManagerInner {
     }
 
     async fn disable_internal(&self, id: &PluginId) -> Result<(), PluginError> {
-        let (plugin, lease) = {
+        let drain: Vec<DrainTarget> = {
             let mut guard = self.entries.lock().await;
             let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
             entry.cancel_pending_restart();
@@ -1161,19 +1377,45 @@ impl PluginManagerInner {
             entry.contributions = None;
             entry.state = PluginState::Disabled;
             entry.last_error = None;
-            let lease = entry.lease_counter.take();
-            let plugin = Arc::clone(&entry.plugin);
+            let mut list = Vec::new();
+            for (_, mut inst) in std::mem::take(&mut entry.stdio_instances) {
+                inst.cancel_pending_restart();
+                list.push(DrainTarget { plugin: inst.plugin, lease: inst.lease_counter });
+            }
+            if !mcp_config::is_mcp_stdio(&entry.manifest) {
+                let lease = entry.lease_counter.take();
+                list.push(DrainTarget { plugin: Arc::clone(&entry.plugin), lease });
+            }
             self.rebuild_snapshot(&guard);
-            (plugin, lease)
+            list
         };
         self.emit_event(PluginLifecycleEvent::Disabled { id: id.clone() });
-        self.drain_and_deactivate(plugin, lease).await;
+        for DrainTarget { plugin, lease } in drain {
+            self.drain_and_deactivate(plugin, lease).await;
+        }
         Ok(())
     }
 
     async fn reload_internal(self: &Arc<Self>, id: &PluginId) -> Result<(), PluginError> {
         self.ensure_supervisor_started();
         self.refresh_from_dir().await;
+
+        let stdio_cwds: Option<Vec<PathBuf>> = {
+            let guard = self.entries.lock().await;
+            let entry = guard.get(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            if mcp_config::is_mcp_stdio(&entry.manifest) {
+                Some(entry.stdio_instances.keys().cloned().collect())
+            } else {
+                None
+            }
+        };
+        if let Some(cwds) = stdio_cwds {
+            let targets = if cwds.is_empty() { vec![self.resolve_stdio_cwd(None)?] } else { cwds };
+            for cwd in targets {
+                self.enable_stdio_internal(id, &cwd, true).await?;
+            }
+            return Ok(());
+        }
 
         let (candidate_plugin, candidate_manifest, candidate_instance_id, fingerprint, expected_op_gen) = {
             let mut guard = self.entries.lock().await;
@@ -1184,18 +1426,16 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) =
-                    match self.build_process_candidate(dir, instance_id, &entry.manifest, entry.project_scope.as_ref())
-                    {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            entry.last_error = Some(err.to_string());
-                            let err_msg = err.to_string();
-                            drop(guard);
-                            self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
-                            return Err(err);
-                        }
-                    };
+                let (plugin, manifest) = match self.build_process_candidate(dir, instance_id, &entry.manifest) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        entry.last_error = Some(err.to_string());
+                        let err_msg = err.to_string();
+                        drop(guard);
+                        self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                        return Err(err);
+                    }
+                };
                 if manifest.id != *id {
                     let err = PluginError::Manifest(format!(
                         "manifest id changed from `{id}` to `{}` during reload",
@@ -1287,15 +1527,25 @@ impl PluginManagerInner {
     }
 
     async fn uninstall_internal(&self, id: &PluginId) -> Result<(), PluginError> {
-        let (plugin, lease) = {
+        let drain: Vec<DrainTarget> = {
             let mut guard = self.entries.lock().await;
             let mut entry = guard.remove(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
             entry.cancel_pending_restart();
+            let mut list = Vec::new();
+            for (_, mut inst) in entry.stdio_instances {
+                inst.cancel_pending_restart();
+                list.push(DrainTarget { plugin: inst.plugin, lease: inst.lease_counter });
+            }
+            if !mcp_config::is_mcp_stdio(&entry.manifest) {
+                list.push(DrainTarget { plugin: entry.plugin, lease: entry.lease_counter.take() });
+            }
             self.rebuild_snapshot(&guard);
-            (entry.plugin, entry.lease_counter.take())
+            list
         };
         self.emit_event(PluginLifecycleEvent::Uninstalled { id: id.clone() });
-        self.drain_and_deactivate(plugin, lease).await;
+        for DrainTarget { plugin, lease } in drain {
+            self.drain_and_deactivate(plugin, lease).await;
+        }
         Ok(())
     }
 
@@ -1326,6 +1576,42 @@ impl PluginManagerInner {
 
     async fn handle_crash_notice(self: &Arc<Self>, notice: CrashNotice) {
         let policy = self.config.restart_policy.clone();
+        // Check if the crash belongs to a per-project stdio MCP instance.
+        let stdio_crash_cwd: Option<PathBuf> = {
+            let mut guard = self.entries.lock().await;
+            let Some(entry) = guard.get_mut(&notice.plugin_id) else {
+                return;
+            };
+            if mcp_config::is_mcp_stdio(&entry.manifest) {
+                let matched = entry
+                    .stdio_instances
+                    .iter_mut()
+                    .find(|(_, inst)| {
+                        inst.instance_id == notice.instance_id
+                            && inst.state == PluginState::Active
+                            && inst.restart_cancel.is_none()
+                    })
+                    .map(|(cwd, inst)| {
+                        inst.state = PluginState::Failed;
+                        inst.contributions = None;
+                        inst.lease_counter = None;
+                        inst.last_error = Some(notice.reason.clone());
+                        cwd.clone()
+                    });
+                if matched.is_some() {
+                    self.rebuild_snapshot(&guard);
+                }
+                matched
+            } else {
+                None
+            }
+        };
+        if let Some(_cwd) = stdio_crash_cwd {
+            tracing::warn!(plugin = %notice.plugin_id, error = %notice.reason, "stdio MCP instance crashed; will restart on next turn");
+            self.emit_event(PluginLifecycleEvent::Failed { id: notice.plugin_id, error: notice.reason });
+            return;
+        }
+
         let (start_attempt, restart_cancel, exhausted_err) = {
             let mut guard = self.entries.lock().await;
             let Some(entry) = guard.get_mut(&notice.plugin_id) else {
@@ -1458,7 +1744,7 @@ impl PluginManagerInner {
             }
             let instance_id = self.alloc_instance_id();
             if let Some(dir) = &entry.plugin_dir {
-                match self.build_process_candidate(dir, instance_id, &entry.manifest, entry.project_scope.as_ref()) {
+                match self.build_process_candidate(dir, instance_id, &entry.manifest) {
                     Ok((plugin, manifest)) => {
                         if manifest.id != *id {
                             return RestartStep::RetryableError(format!(
@@ -1556,7 +1842,42 @@ impl PluginManagerInner {
     }
 }
 
-fn summarize_entry(entry: &ManagedPlugin) -> PluginSummary {
+fn summarize_entry(entry: &ManagedPlugin, project_root: Option<&Path>) -> PluginSummary {
+    if mcp_config::is_mcp_stdio(&entry.manifest) {
+        let scoped = project_root.and_then(|root| entry.stdio_instances.get(&normalize_cwd(root)));
+        let any_active = entry.stdio_instances.values().find(|inst| inst.state == PluginState::Active);
+        let any_failed = entry.stdio_instances.values().find(|inst| inst.state == PluginState::Failed);
+        let tools = scoped
+            .or(any_active)
+            .and_then(|inst| inst.contributions.as_ref())
+            .map(|c| c.tools.iter().map(|t| t.spec().name).collect())
+            .unwrap_or_default();
+        let state = scoped
+            .map(|inst| inst.state)
+            .or_else(|| any_active.map(|inst| inst.state))
+            .or_else(|| any_failed.map(|inst| inst.state))
+            .unwrap_or(entry.state);
+        let error = scoped
+            .and_then(|inst| inst.last_error.clone())
+            .or_else(|| any_failed.and_then(|inst| inst.last_error.clone()))
+            .or_else(|| entry.last_error.clone());
+        let restart_count = scoped.map_or(0, |inst| inst.consecutive_restarts);
+        let sandbox = scoped
+            .and_then(StdioInstance::sandbox_status)
+            .or_else(|| any_active.and_then(StdioInstance::sandbox_status));
+        return PluginSummary {
+            id: entry.manifest.id.clone(),
+            name: entry.manifest.name.clone(),
+            version: entry.manifest.version.clone(),
+            runtime: runtime_kind_label(&entry.manifest.runtime).into(),
+            state,
+            description: entry.manifest.description.clone(),
+            tools,
+            error,
+            restart_count,
+            sandbox,
+        };
+    }
     let tools =
         entry.contributions.as_ref().map(|c| c.tools.iter().map(|t| t.spec().name).collect()).unwrap_or_default();
     PluginSummary {
@@ -1671,7 +1992,6 @@ impl PluginHost for PluginManager {
                 plugin,
                 plugin_dir: None,
                 subdir_name: None,
-                project_scope: None,
                 state: PluginState::Installed,
                 contributions: None,
                 last_error: None,
@@ -1682,6 +2002,7 @@ impl PluginHost for PluginManager {
                 consecutive_restarts: 0,
                 restart_cancel: None,
                 op_gen: 0,
+                stdio_instances: BTreeMap::new(),
             },
         );
         Ok(())
@@ -1698,11 +2019,8 @@ impl PluginHost for PluginManager {
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
-        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
-            return Err(PluginError::Other("project MCP servers require a project override".into()));
-        }
         self.prefs().set_global(id, Some(true)).await?;
-        self.inner.enable_internal(id).await
+        self.ensure_active_for(id, None).await
     }
 
     /// Turn the plugin off globally (persisted override) and stop it.
@@ -1713,17 +2031,11 @@ impl PluginHost for PluginManager {
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
-        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
-            return Err(PluginError::Other("project MCP servers require a project override".into()));
-        }
         self.prefs().set_global(id, Some(false)).await?;
         self.inner.disable_internal(id).await
     }
 
     async fn reload(&self, id: &PluginId) -> Result<(), PluginError> {
-        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
-            return Err(PluginError::Other("project MCP servers reload when their project is scanned".into()));
-        }
         self.inner.reload_internal(id).await
     }
 
@@ -1779,16 +2091,16 @@ mod tests {
         }))
         .unwrap();
 
-        let global = manager.inner.build_process_plugin(home.path(), 1, &mcp_manifest, None).unwrap();
+        let global = manager.inner.build_process_plugin(home.path(), 1, &mcp_manifest).unwrap();
         let global_sb = global.plugin_sandbox(false);
         assert_eq!(global_sb.plugin_dir, None);
         assert_eq!(global_sb.cwd_override, Some(home.path().to_path_buf()));
 
         let project_dir = home.path().join("proj-kith");
-        let project_id = ProjectId::new("proj-1");
-        let project = manager.inner.build_process_plugin(&project_dir, 2, &mcp_manifest, Some(&project_id)).unwrap();
+        let project = manager.inner.build_stdio_mcp_plugin(&project_dir, 2, &mcp_manifest).unwrap();
         let project_sb = project.plugin_sandbox(false);
-        assert_eq!(project_sb.plugin_dir, Some(project_dir.clone()));
+        assert_eq!(project_sb.plugin_dir, None);
+        assert_eq!(project_sb.project_roots, vec![project_dir.clone()]);
         assert_eq!(project_sb.cwd_override, Some(project_dir));
 
         let plugin_dir = home.path().join("plugins").join("ordinary");
@@ -1800,7 +2112,7 @@ mod tests {
         .unwrap();
         let ordinary_manifest =
             ProcessPlugin::from_manifest_file(&plugin_dir.join(PLUGIN_MANIFEST_FILE)).unwrap().manifest().clone();
-        let ordinary = manager.inner.build_process_plugin(&plugin_dir, 3, &ordinary_manifest, None).unwrap();
+        let ordinary = manager.inner.build_process_plugin(&plugin_dir, 3, &ordinary_manifest).unwrap();
         let ordinary_sb = ordinary.plugin_sandbox(false);
         assert_eq!(ordinary_sb.plugin_dir, Some(plugin_dir));
         assert_eq!(ordinary_sb.cwd_override, None);

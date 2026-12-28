@@ -4,35 +4,42 @@ use serde::{Deserialize, Serialize};
 /// Version of the plugin<->host contract. Plugins declare the one they were built against.
 pub const PLUGIN_API_VERSION: u32 = 1;
 
+/// An MCP environment variable or HTTP header value: either a plain string stored directly in
+/// `mcp.json`, or a reference to a secret stored in `credentials/api-keys.toml` (or the daemon's
+/// environment).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum McpValue {
+    Plain(String),
+    Secret { secret: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginRuntime {
     /// Compiled into kithd (first-party plugins in the MVP; same trait, zero IPC).
     Builtin,
-    /// Child process speaking JSON-RPC over stdio (`kith-plugin-api` schema; MCP adapter planned).
+    /// Child process speaking JSON-RPC over stdio (`kith-plugin-api` schema).
     Process { command: String, args: Vec<String> },
     /// Child process speaking the MCP stdio protocol.
     McpStdio {
         command: String,
         #[serde(default)]
         args: Vec<String>,
-        /// Child environment variable names mapped to names in the daemon's environment.
+        /// Child environment variables (plain values or credential references).
         #[serde(default)]
-        env: std::collections::BTreeMap<String, String>,
+        env: std::collections::BTreeMap<String, McpValue>,
     },
-    /// Remote MCP server using Streamable HTTP.
+    /// Remote MCP server using Streamable HTTP or SSE.
     McpHttp {
         url: String,
         #[serde(default)]
         transport: McpHttpTransport,
-        /// HTTP header names mapped to credential names in the environment or api-keys.toml.
+        /// HTTP headers (plain values or credential references).
         #[serde(default)]
-        headers: std::collections::BTreeMap<String, String>,
-        /// Non-secret fixed header values.
-        #[serde(default)]
-        static_headers: std::collections::BTreeMap<String, String>,
+        headers: std::collections::BTreeMap<String, McpValue>,
     },
-    /// WASM component (WIT world `kith:plugin`), run in wasmtime. Planned for M3.
+    /// WASM component (WIT world `kith:plugin`), run in wasmtime.
     Wasm { component: String },
 }
 
@@ -76,11 +83,11 @@ pub struct PluginManifest {
     pub capabilities: Vec<Capability>,
     pub description: String,
     /// How the plugin's tools reach the model: listed in a short catalog and loaded with
-    /// `plugin_load` (default), or sent in full every turn (K-158 D5).
+    /// `plugin_load` (default), or sent in full every turn.
     #[serde(default)]
     pub load: PluginLoad,
     /// Prompt section added while the plugin is effective: in the system prompt for eager plugins,
-    /// in the `plugin_load` result for on-demand ones (K-158).
+    /// in the `plugin_load` result for on-demand ones.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
 }
@@ -140,5 +147,16 @@ mod tests {
         });
         let m: PluginManifest = serde_json::from_value(value).unwrap();
         assert_eq!(m.load, PluginLoad::OnDemand);
+    }
+
+    #[test]
+    fn mcp_value_round_trips_plain_and_secret() {
+        let plain: McpValue = serde_json::from_str(r#""info""#).unwrap();
+        assert_eq!(plain, McpValue::Plain("info".into()));
+        assert_eq!(serde_json::to_string(&plain).unwrap(), r#""info""#);
+
+        let secret: McpValue = serde_json::from_str(r#"{"secret":"mcp.abc"}"#).unwrap();
+        assert_eq!(secret, McpValue::Secret { secret: "mcp.abc".into() });
+        assert_eq!(serde_json::to_string(&secret).unwrap(), r#"{"secret":"mcp.abc"}"#);
     }
 }

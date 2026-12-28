@@ -46,6 +46,8 @@ pub(super) enum UiCmd {
     GitStatus(SessionId),
     TurnFiles(SessionId),
     SessionContext(SessionId),
+    /// Fetch the daemon's recent log lines for the developer-mode log viewer.
+    RecentLogs(usize),
     TurnFileContent {
         id: SessionId,
         turn: u32,
@@ -123,12 +125,9 @@ pub(super) enum UiCmd {
     RefreshSkills {
         project: Option<kith_protocol::ids::ProjectId>,
     },
-    RefreshMcp {
-        project: Option<ProjectId>,
-    },
+    RefreshMcp,
     SaveMcp {
-        project: Option<ProjectId>,
-        request: kith_protocol::mcp::SaveMcpDocument,
+        request: kith_protocol::mcp::SaveMcpConfig,
     },
     SetSkillGlobal {
         name: String,
@@ -283,6 +282,7 @@ pub(super) enum UiUpdate {
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     TurnFiles(SessionId, Result<Vec<kith_protocol::files::TurnFileResult>, String>),
     SessionContext(SessionId, kith_protocol::context::SessionContext),
+    RecentLogs(Result<kith_client::RecentLogs, String>),
     TurnFileContent {
         session: SessionId,
         turn: u32,
@@ -337,14 +337,8 @@ pub(super) enum UiUpdate {
     ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
     Skills(Vec<kith_client::SkillToggleState>),
-    McpDocument {
-        project: Option<ProjectId>,
-        result: Result<String, String>,
-    },
-    McpSaved {
-        project: Option<ProjectId>,
-        result: Result<String, String>,
-    },
+    McpConfig(Result<kith_protocol::mcp::McpConfig, String>),
+    McpSaved(Result<kith_protocol::mcp::McpConfig, String>),
     Link(String),
     Error(String),
     Sessions(Vec<SessionSummary>),
@@ -633,6 +627,15 @@ async fn apply_cmd(
             });
             CmdEffect::Stay
         }
+        UiCmd::RecentLogs(limit) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result = client.recent_logs(limit).await.map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::RecentLogs(result));
+            });
+            CmdEffect::Stay
+        }
         UiCmd::TurnFileContent { id, turn, path } => {
             let client = client.clone();
             let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
@@ -873,27 +876,19 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::RefreshMcp { project } => {
-            let result = client
-                .mcp_document(project.as_ref())
-                .await
-                .map(|value| value.document)
-                .map_err(|err| super::i18n::localize_client_error(&err));
-            out.send(UiUpdate::McpDocument { project, result });
+        UiCmd::RefreshMcp => {
+            let result = client.mcp_config().await.map_err(|err| super::i18n::localize_client_error(&err));
+            out.send(UiUpdate::McpConfig(result));
             CmdEffect::Stay
         }
-        UiCmd::SaveMcp { project, request } => {
-            let result = client
-                .save_mcp_document(project.as_ref(), &request)
-                .await
-                .map(|value| value.document)
-                .map_err(|err| super::i18n::localize_client_error(&err));
+        UiCmd::SaveMcp { request } => {
+            let result = client.save_mcp_config(&request).await.map_err(|err| super::i18n::localize_client_error(&err));
             if result.is_ok()
-                && let Ok(list) = client.list_plugins_for(project.as_ref()).await
+                && let Ok(list) = client.list_plugins_for(None).await
             {
                 out.send(UiUpdate::Plugins(list));
             }
-            out.send(UiUpdate::McpSaved { project, result });
+            out.send(UiUpdate::McpSaved(result));
             CmdEffect::Stay
         }
         UiCmd::SetSkillGlobal { name, enabled } => {

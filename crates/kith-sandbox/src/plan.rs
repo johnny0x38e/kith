@@ -19,6 +19,17 @@ pub struct SpawnPlan {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub status_line: String,
+    /// Enforcing backend when the plan wraps the command (`bubblewrap`, `seatbelt`, ...);
+    /// `None` for a direct (unsandboxed) plan. Used only for execution logging.
+    pub backend: Option<&'static str>,
+}
+
+impl SpawnPlan {
+    /// Backend label for log fields: the enforcing backend, or `off`/`unavailable` is the
+    /// caller's choice when this is a direct plan.
+    pub fn sandbox_backend(&self) -> &'static str {
+        self.backend.unwrap_or("direct")
+    }
 }
 
 impl SandboxRuntime {
@@ -37,15 +48,44 @@ pub fn plan_shell(
     args: &[OsString],
 ) -> Result<SpawnPlan, String> {
     if !runtime.enabled {
+        tracing::debug!(
+            kind = "shell",
+            backend = "off",
+            enforced = false,
+            network = ?runtime.network,
+            program = %program.to_string_lossy(),
+            cwd = %cwd.display(),
+            "sandbox plan"
+        );
         return Ok(direct(program, args, &status_line(&StatusKind::Off)));
     }
     match sandboxed(runtime, project_root, cwd, program, args) {
-        Ok(plan) => Ok(plan),
+        Ok(plan) => {
+            tracing::debug!(
+                kind = "shell",
+                backend = plan.sandbox_backend(),
+                enforced = true,
+                network = ?runtime.network,
+                program = %program.to_string_lossy(),
+                cwd = %cwd.display(),
+                "sandbox plan"
+            );
+            Ok(plan)
+        }
         Err(reason) if cfg!(windows) => Err(status_line(&StatusKind::Unavailable { reason })),
         Err(reason) => {
             // Unix falls back to an unsandboxed run (pre-existing rule, K-224 owns it); make it
             // visible instead of silently dropping confinement.
-            tracing::warn!(reason = %reason, "shell sandbox unavailable; running without OS sandbox");
+            tracing::warn!(
+                kind = "shell",
+                backend = "unavailable",
+                enforced = false,
+                network = ?runtime.network,
+                program = %program.to_string_lossy(),
+                cwd = %cwd.display(),
+                reason = %reason,
+                "shell sandbox unavailable; running without OS sandbox"
+            );
             Ok(direct(program, args, &status_line(&StatusKind::Unavailable { reason })))
         }
     }
@@ -98,13 +138,42 @@ pub fn plan_plugin(
     args: &[OsString],
 ) -> Result<SpawnPlan, String> {
     if !runtime.enabled {
+        tracing::debug!(
+            kind = "plugin",
+            backend = "off",
+            enforced = false,
+            network = ?runtime.network,
+            allow_network = plugin.allow_network,
+            program = %program.to_string_lossy(),
+            "sandbox plan"
+        );
         return Ok(direct(program, args, &status_line(&StatusKind::Off)));
     }
     match sandboxed_plugin(runtime, plugin, program, args) {
-        Ok(plan) => Ok(plan),
+        Ok(plan) => {
+            tracing::debug!(
+                kind = "plugin",
+                backend = plan.sandbox_backend(),
+                enforced = true,
+                network = ?runtime.network,
+                allow_network = plugin.allow_network,
+                program = %program.to_string_lossy(),
+                "sandbox plan"
+            );
+            Ok(plan)
+        }
         Err(reason) if cfg!(windows) => Err(status_line(&StatusKind::PluginUnavailable { reason })),
         Err(reason) => {
-            tracing::warn!(reason = %reason, "plugin sandbox unavailable; plugin running without OS sandbox");
+            tracing::warn!(
+                kind = "plugin",
+                backend = "unavailable",
+                enforced = false,
+                network = ?runtime.network,
+                allow_network = plugin.allow_network,
+                program = %program.to_string_lossy(),
+                reason = %reason,
+                "plugin sandbox unavailable; plugin running without OS sandbox"
+            );
             Ok(direct(program, args, &status_line(&StatusKind::PluginUnavailable { reason })))
         }
     }
@@ -132,6 +201,7 @@ fn sandboxed_plugin(
         program: helper.as_os_str().to_os_string(),
         args: planned,
         status_line: plugin_status_line(backend, runtime, plugin),
+        backend: Some(backend_label(backend)),
     })
 }
 
@@ -270,11 +340,24 @@ fn sandboxed(
         program: helper.as_os_str().to_os_string(),
         args: planned,
         status_line: status_line(&StatusKind::Active { backend, network, read_limited }),
+        backend: Some(backend_label(backend)),
     })
 }
 
 fn direct(program: &OsStr, args: &[OsString], status: &str) -> SpawnPlan {
-    SpawnPlan { program: program.to_os_string(), args: args.to_vec(), status_line: status.to_owned() }
+    SpawnPlan { program: program.to_os_string(), args: args.to_vec(), status_line: status.to_owned(), backend: None }
+}
+
+/// Stable backend label for log fields, matching the probe output names.
+fn backend_label(backend: BackendChoice) -> &'static str {
+    match backend {
+        BackendChoice::Bubblewrap => "bubblewrap",
+        BackendChoice::Landlock => "landlock",
+        BackendChoice::Seatbelt => "seatbelt",
+        BackendChoice::RestrictedToken => "restricted-token",
+        // `Auto` is a request marker, never a probed backend; keep the log total.
+        BackendChoice::Auto => "auto",
+    }
 }
 
 /// Ask the helper which backend this machine can enforce. The result is cached

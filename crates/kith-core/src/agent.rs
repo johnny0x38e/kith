@@ -424,6 +424,13 @@ impl Agent {
         }
         self.refresh_memory_block(session).await;
         let turn_start = tokio::time::Instant::now();
+        tracing::info!(
+            session = %session.id,
+            turn = session.turn,
+            depth = session.depth,
+            model = %self.config.model,
+            "turn started"
+        );
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
 
         let mut user_text = prompt.text();
@@ -588,6 +595,19 @@ impl Agent {
         if session.depth == 0 {
             session.active_checkpoint = None;
         }
+        tracing::info!(
+            session = %session.id,
+            turn = session.turn,
+            depth = session.depth,
+            reason = ?reason,
+            steps = session.last_turn_steps,
+            model_calls = session.turn_model_calls,
+            model_ms = session.turn_model_ms,
+            duration_ms = turn_start.elapsed().as_millis() as u64,
+            input_tokens = session.turn_usage.input_tokens,
+            output_tokens = session.turn_usage.output_tokens,
+            "turn finished"
+        );
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
     }
@@ -1020,11 +1040,45 @@ impl Agent {
                 Err(_) => session.turn_output_tokens = None,
             }
             match outcome {
-                Ok(sample) => return Ok(sample),
+                Ok(sample) => {
+                    tracing::debug!(
+                        session = %session.id,
+                        provider = %self.provider.id(),
+                        model = %req.model,
+                        attempt,
+                        duration_ms = request_started.elapsed().as_millis() as u64,
+                        interrupted = sample.interrupted,
+                        stop = ?sample.stop,
+                        tool_calls = sample.calls.len(),
+                        input_tokens = sample.usage.as_ref().map(|u| u.input_tokens),
+                        output_tokens = sample.usage.as_ref().map(|u| u.output_tokens),
+                        "model call finished"
+                    );
+                    return Ok(sample);
+                }
                 Err(e) if e.is_retryable() && attempt < policy.max_attempts => {
                     let Ok(delay) = policy.delay_after(attempt, e.retry_after()) else {
+                        tracing::warn!(
+                            session = %session.id,
+                            provider = %self.provider.id(),
+                            model = %req.model,
+                            attempt,
+                            max_attempts = policy.max_attempts,
+                            error = %e,
+                            "model call failed; retry budget exhausted"
+                        );
                         return Err(e.into());
                     };
+                    tracing::debug!(
+                        session = %session.id,
+                        provider = %self.provider.id(),
+                        model = %req.model,
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        delay_ms = delay.as_millis() as u64,
+                        error = %e,
+                        "model call failed; scheduling retry"
+                    );
                     self.sink.emit(AgentEvent::RetryScheduled {
                         attempt: attempt + 1,
                         max_attempts: policy.max_attempts,
@@ -1037,7 +1091,19 @@ impl Agent {
                         _ = tokio::time::sleep(delay) => {}
                     }
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    tracing::warn!(
+                        session = %session.id,
+                        provider = %self.provider.id(),
+                        model = %req.model,
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        retryable = e.is_retryable(),
+                        error = %e,
+                        "model call failed"
+                    );
+                    return Err(e.into());
+                }
             }
         }
         Err(ProviderError::Other("retry exhausted".into()).into())
@@ -1143,6 +1209,13 @@ impl Agent {
         }
         session.messages = msgs;
         session.last_input_tokens = None;
+        tracing::info!(
+            session = %session.id,
+            force = true,
+            tokens_before = before,
+            tokens_after = after,
+            "compaction finished"
+        );
         self.sink.emit(AgentEvent::ItemCompleted {
             item_id,
             item: ItemDone::Compaction { tokens_before: before, tokens_after: after },
@@ -1175,9 +1248,18 @@ impl Agent {
                     .await;
                 let item_id = ItemId::new(session.fresh_id("item"));
                 self.sink.emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Compaction });
+                let messages_before = session.messages.len();
                 if let Some((msgs, before, after)) = compact(&self.compaction, &session.messages, s.as_ref()).await? {
                     session.messages = msgs;
                     session.last_input_tokens = None;
+                    tracing::info!(
+                        session = %session.id,
+                        force,
+                        messages_before,
+                        tokens_before = before,
+                        tokens_after = after,
+                        "compaction finished"
+                    );
                     self.sink.emit(AgentEvent::ItemCompleted {
                         item_id,
                         item: ItemDone::Compaction { tokens_before: before, tokens_after: after },
@@ -2860,19 +2942,40 @@ async fn invoke_tool(
     ctx: &ToolContext,
     cancel: &CancellationToken,
 ) -> (String, ToolResultStatus) {
+    let started = tokio::time::Instant::now();
     let outcome = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(kith_tools::ToolError::Cancelled),
         r = tool.call(input, ctx) => r,
     };
-    match outcome {
+    let (content, status) = match outcome {
         Ok(out) => {
             let status = ToolResultStatus::from_is_error(out.is_error);
             (crate::redact::redact_secrets(&out.content), status)
         }
         Err(kith_tools::ToolError::Cancelled) => (TOOL_CANCELLED_RESULT.to_string(), ToolResultStatus::Cancelled),
         Err(e) => (crate::redact::redact_secrets(&format!("tool error: {e}")), ToolResultStatus::Error),
+    };
+    if status.is_error() {
+        tracing::warn!(
+            session = %ctx.session_id,
+            tool = %tool.spec().name,
+            status = ?status,
+            duration_ms = started.elapsed().as_millis() as u64,
+            output_bytes = content.len(),
+            "tool execution failed"
+        );
+    } else {
+        tracing::debug!(
+            session = %ctx.session_id,
+            tool = %tool.spec().name,
+            status = ?status,
+            duration_ms = started.elapsed().as_millis() as u64,
+            output_bytes = content.len(),
+            "tool execution finished"
+        );
     }
+    (content, status)
 }
 
 /// Content stored in a `tool_result` whose call was cancelled before or while running.

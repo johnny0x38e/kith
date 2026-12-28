@@ -3,8 +3,8 @@
 以编程为核心的 agent，办公通过可开关的插件兼顾。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。
 
 - **编程优先**：会话在项目目录里跑，标题旁显示分支和未提交改动，工具调用可审批、可沙箱。
-- **办公按需**：只有一种模式，办公能力（文档、表格、演示稿等）靠插件开关，不用的不占上下文。
-- **单 owner 多端**：桌面端、Web 和 CLI 连同一个 `kithd`，也可以从另一台电脑连过来。
+- **插件按需加载**：扩展能力通过可选插件开关控制，默认关闭，关闭时不向模型上下文注入工具、提示词或 skills。
+- **多端共用同一服务**：桌面端、Web 和 CLI 连同一个 `kithd`，也可以从另一台电脑连过来。
 
 ## 安装
 
@@ -119,7 +119,8 @@ kith status                         # 当前地址能否连接、默认模型和
 
 ## 文档
 
-- 产品目标、路线图、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
+- 待办任务：[`docs/TASKS.md`](docs/TASKS.md)。
+- 界面设计规范与 OS 沙箱：[`docs/design.md`](docs/design.md)、[`docs/sandbox.md`](docs/sandbox.md)。
 - 架构与实现：[`docs/architecture.md`](docs/architecture.md)；数据与配置：[`docs/data-model.md`](docs/data-model.md)；鉴权机制：[`docs/auth.md`](docs/auth.md)。
 - 界面操作：[`docs/usage.md`](docs/usage.md)；本地打包：[`docs/packaging.md`](docs/packaging.md)。
 - 命令行、HTTP API 和环境变量：[`docs/reference.md`](docs/reference.md)。

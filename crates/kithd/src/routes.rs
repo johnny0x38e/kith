@@ -418,6 +418,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/providers/openai/logout", post(crate::oauth::logout))
         .route("/v1/providers/models/refresh", post(refresh_provider_models))
         .route("/v1/usage", get(usage_report))
+        .route("/v1/logs", get(recent_logs))
         .route("/v1/artifacts", get(list_artifacts))
         .route("/v1/artifacts/{id}/content", get(artifact_content))
         .route("/v1/sessions/{id}/artifacts", get(list_session_artifacts))
@@ -468,7 +469,6 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/projects/{pid}/plugins/{id}", put(set_project_plugin))
         .route("/v1/skills", get(list_skills).put(set_global_skill))
         .route("/v1/mcp", get(get_global_mcp).put(put_global_mcp))
-        .route("/v1/projects/{pid}/mcp", get(get_project_mcp).put(put_project_mcp))
         .route("/v1/projects/{pid}/skills", get(list_project_skills).put(set_project_skill))
         .route("/v1/plugins/{id}/enable", post(enable_plugin))
         .route("/v1/plugins/{id}/disable", post(disable_plugin))
@@ -797,6 +797,49 @@ async fn usage_report(
     let session = query.session_id.map(SessionId::new);
     let project = query.project_id.map(ProjectId::new);
     Ok(Json(state.sessions.usage_report(session, project).await?))
+}
+
+/// Query parameters for `GET /v1/logs`.
+#[derive(Debug, Deserialize)]
+struct LogsQuery {
+    /// Number of trailing log lines to return (default 200, clamped to 1..=2000).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Response body for `GET /v1/logs`: the trailing lines of the daemon log file.
+#[derive(Debug, Serialize)]
+struct LogsResponse {
+    lines: Vec<String>,
+    /// Path of the log file the lines came from, for the UI's "open folder" hint.
+    path: String,
+}
+
+async fn recent_logs(
+    State(state): State<AppState>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<LogsResponse>, ApiError> {
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("logs unavailable".into()))?;
+    let limit = query.limit.unwrap_or(200).clamp(1, 2000);
+    let response = tokio::task::spawn_blocking(move || -> Result<LogsResponse, String> {
+        let path = crate::logging::LogConfig::from_env(&home).log_path();
+        let lines = if path.is_file() {
+            let text = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
+            let mut tail: std::collections::VecDeque<String> =
+                text.lines().map(kith_core::redact::redact_secrets).collect();
+            while tail.len() > limit {
+                tail.pop_front();
+            }
+            tail.into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        Ok(LogsResponse { lines, path: path.display().to_string() })
+    })
+    .await
+    .map_err(|err| ApiError::BadRequest(err.to_string()))?
+    .map_err(ApiError::BadRequest)?;
+    Ok(Json(response))
 }
 
 async fn provider_settings(State(state): State<AppState>) -> Result<Json<ProviderSettings>, ApiError> {
@@ -1490,10 +1533,11 @@ async fn list_plugins(
         Some(id) => Some(project_or_404(&state, ProjectId::new(id)).await?),
         None => None,
     };
-    if let Some(project) = &project {
-        state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
-    }
-    let mut plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id)).await?;
+    let mut plugins = state
+        .sessions
+        .plugins()
+        .toggle_states(project.as_ref().map(|p| &p.id), project.as_ref().map(|p| std::path::Path::new(&p.root_path)))
+        .await?;
     if let Some(memory) = plugins.iter_mut().find(|plugin| plugin.summary.id.as_str() == kith_protocol::plugins::MEMORY)
     {
         let config = state.sessions.config().await?;
@@ -1521,70 +1565,27 @@ async fn project_or_404(state: &AppState, id: ProjectId) -> Result<Project, ApiE
         .ok_or_else(|| ApiError::NotFound("project not found".into()))
 }
 
-async fn mcp_document(
-    state: &AppState,
-    project: Option<&Project>,
-) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
-    let root = match project {
-        Some(project) => PathBuf::from(&project.root_path),
-        None => state.sessions.home().ok_or_else(|| ApiError::BadRequest("MCP home is unavailable".into()))?,
-    };
-    let document = crate::plugins::mcp_config::load_document(&root, project.map(|p| &p.id))?;
-    Ok(Json(kith_protocol::mcp::McpDocument { document }))
-}
-
-async fn save_mcp_document(
-    state: &AppState,
-    project: Option<&Project>,
-    request: kith_protocol::mcp::SaveMcpDocument,
-) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
-    let _guard = state.mcp_write.lock().await;
-    let root = match project {
-        Some(project) => PathBuf::from(&project.root_path),
-        None => state.sessions.home().ok_or_else(|| ApiError::BadRequest("MCP home is unavailable".into()))?,
-    };
-    let id = project.map(|p| &p.id);
-    if crate::plugins::mcp_config::load_document(&root, id)? != request.previous {
-        return Err(ApiError::Session(SessionError::Store(StoreError::Conflict(
-            "MCP configuration changed; reload before saving".into(),
-        ))));
-    }
-    crate::plugins::mcp_config::save_document(&root, id, &request.document)?;
-    if let Some(project) = project {
-        state.sessions.plugins().discover_project(&project.id, &root).await;
-    } else {
-        state.sessions.plugins().refresh_from_dir().await;
-        state.sessions.plugins().sync_registry().await;
-    }
-    Ok(Json(kith_protocol::mcp::McpDocument { document: request.document }))
-}
-
-async fn get_global_mcp(State(state): State<AppState>) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
-    mcp_document(&state, None).await
+async fn get_global_mcp(State(state): State<AppState>) -> Result<Json<kith_protocol::mcp::McpConfig>, ApiError> {
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("MCP home is unavailable".into()))?;
+    let config = crate::plugins::mcp_config::load_config(&home)?;
+    Ok(Json(config))
 }
 
 async fn put_global_mcp(
     State(state): State<AppState>,
-    Json(req): Json<kith_protocol::mcp::SaveMcpDocument>,
-) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
-    save_mcp_document(&state, None, req).await
-}
-
-async fn get_project_mcp(
-    State(state): State<AppState>,
-    Path(pid): Path<String>,
-) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
-    let project = project_or_404(&state, ProjectId::new(pid)).await?;
-    mcp_document(&state, Some(&project)).await
-}
-
-async fn put_project_mcp(
-    State(state): State<AppState>,
-    Path(pid): Path<String>,
-    Json(req): Json<kith_protocol::mcp::SaveMcpDocument>,
-) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
-    let project = project_or_404(&state, ProjectId::new(pid)).await?;
-    save_mcp_document(&state, Some(&project), req).await
+    Json(req): Json<kith_protocol::mcp::SaveMcpConfig>,
+) -> Result<Json<kith_protocol::mcp::McpConfig>, ApiError> {
+    let _guard = state.mcp_write.lock().await;
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("MCP home is unavailable".into()))?;
+    let saved = crate::plugins::mcp_config::save_config(&home, req).map_err(|err| match err {
+        crate::plugins::mcp_config::SaveMcpError::Conflict => ApiError::Session(SessionError::Store(
+            StoreError::Conflict("MCP configuration changed; reload before saving".into()),
+        )),
+        crate::plugins::mcp_config::SaveMcpError::Plugin(err) => ApiError::from(err),
+    })?;
+    state.sessions.plugins().refresh_from_dir().await;
+    state.sessions.plugins().sync_registry().await;
+    Ok(Json(saved))
 }
 
 fn reject_builtin_toggle(id: &PluginId) -> Result<(), ApiError> {
@@ -1602,7 +1603,7 @@ async fn toggle_state_of(
     state
         .sessions
         .plugins()
-        .toggle_states(project.map(|p| &p.id))
+        .toggle_states(project.map(|p| &p.id), project.map(|p| std::path::Path::new(&p.root_path)))
         .await?
         .into_iter()
         .find(|p| &p.summary.id == id)
@@ -1632,9 +1633,12 @@ async fn set_project_plugin(
     let pid = PluginId::new(id);
     reject_builtin_toggle(&pid)?;
     let project = project_or_404(&state, ProjectId::new(project_id)).await?;
-    state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
     state.sessions.plugins().set_project_override(&project.id, &pid, req.enabled).await?;
-    toggle_state_of(&state, Some(&project), &pid).await
+    let next = toggle_state_of(&state, Some(&project), &pid).await?;
+    if !next.0.effective {
+        state.sessions.plugins().stop_stdio_for_cwd(std::path::Path::new(&project.root_path), Some(&pid)).await;
+    }
+    Ok(next)
 }
 
 async fn skill_states(state: &AppState, project: Option<&Project>) -> Result<Vec<SkillToggleState>, ApiError> {

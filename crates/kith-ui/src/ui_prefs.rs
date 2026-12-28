@@ -118,6 +118,8 @@ pub(super) struct UiPrefs {
     pub(super) notify_approval: bool,
     /// Notify when a session asks a question or needs input. Default on.
     pub(super) notify_question: bool,
+    /// Developer mode: show the daemon log viewer tab in Settings. Default off.
+    pub(super) developer_mode: bool,
     pub(super) sidebar_group_by: SidebarGroupBy,
     pub(super) sidebar_sort_by: SidebarSortBy,
     pub(super) sidebar_sort_order: SidebarSortOrder,
@@ -213,6 +215,7 @@ impl Default for UiPrefs {
             turn_finish_notify: TurnFinishNotify::default(),
             notify_approval: true,
             notify_question: true,
+            developer_mode: false,
             sidebar_group_by: SidebarGroupBy::default(),
             sidebar_sort_by: SidebarSortBy::default(),
             sidebar_sort_order: SidebarSortOrder::default(),

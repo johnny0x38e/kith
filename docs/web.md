@@ -1,12 +1,12 @@
 # Web 客户端
 
-Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自己的 kithd**：kithd 跑在家里或服务器上的开发机，你在别处用浏览器接着同一个会话干活。Web 端只有 owner 一个人用。浏览器通过同源 HTTP 和 SSE 连接 `kithd`；工具在运行 `kithd` 的机器上执行。
+Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自己的 kithd**：kithd 跑在家里或服务器上的开发机，你在别处用浏览器接着同一个会话干活。浏览器通过同源 HTTP 和 SSE 连接 `kithd`；工具在运行 `kithd` 的机器上执行。
 
-## 鉴权（单 owner）
+## 鉴权
 
-- 本机：从桌面端的服务菜单「在浏览器中打开」，或执行 `kith web` 自动登录。也可用用户目录中 `credentials/token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
-- 口令登录：通过 `kith password set`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
-- 设备令牌：通过 `kith device add "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销。撤销后该令牌、用它换取的浏览器会话和仍打开的事件流一并失效，本机 `token`、口令登录和其他设备不受影响。
+- 本机：从桌面端的服务菜单「在浏览器中打开」，或执行 `kith web` 自动登录。也可用用户目录中 `credentials/token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie，启用 TLS 或 HTTPS 来源时自动带 `Secure`。
+- 口令登录：通过 `kith password set`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
+- 设备令牌：通过 `kith device add "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要），可随时按 ID 查看和撤销。撤销后该令牌、用它换取的浏览器会话和仍打开的事件流一并失效，本机 `token`、口令登录和其他设备不受影响。
 - 本机远程入口：Desktop「设置 → 远程访问」可开关。默认只监听回环；重启后默认不恢复远程监听。也可用 `GET` / `PUT /v1/remote`。`--allow-remote` 仍可在启动时打开远程入口。
 - 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。全部鉴权机制见 [`auth.md`](auth.md)。
 
@@ -78,18 +78,6 @@ just kithd
 
 手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`manifest.webmanifest`、`sw.js`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
 
-### WASM 体积
-
-2026-12-23，在 Apple Silicon Mac 上使用 Binaryen 134（`version_134.a`）对现有 release WASM 执行 `wasm-opt -Oz`，并使用项目的 `precompress` 生成压缩文件。表中是同一份 WASM 优化前后的字节数，产物早于 K-263、K-265 的本轮改动。
-
-| 文件       | 优化前（字节） | 优化后（字节） |   减少 |
-| ---------- | -------------: | -------------: | -----: |
-| `.wasm`    |     37,355,995 |     24,846,035 | 33.49% |
-| `.wasm.br` |      6,797,621 |      6,514,595 |  4.16% |
-| `.wasm.gz` |     10,742,761 |      9,614,934 | 10.50% |
-
-优化前后的 `.br` 和 `.gz` 均已解压比对原始文件。最新源码的 release 构建和浏览器运行已验证。
-
 ## 跨域访问
 
 默认不为跨域请求返回 CORS 授权。浏览器同源请求（`Origin` 与 `Host` 一致）自动通过，不需要配置；只有真正需要跨域时才用 `KITHD_CORS_ORIGINS` 配置逗号分隔的完整来源，例如：
@@ -103,17 +91,17 @@ KITHD_CORS_ORIGINS=https://app.example.com,http://localhost:3000 just kithd
 ## PWA 与移动端布局
 
 - `crates/kith-web/www/` 提供 `manifest.webmanifest`、PNG 应用图标（`192x192`、`512x512`、maskable `512x512` 与 `180x180` `apple-touch-icon.png`）以及手写静态 `sw.js`（不引入 Node 工具链）。
-- `sw.js` 仅对静态应用壳（`/`、`/manifest.webmanifest`、`/pkg/*`、`/assets/*`）采用缓存策略，严格绕过所有 `/v1/*` 接口、SSE 流、非 `GET` 请求与登录流程；其中带版本参数的 `/pkg/*` 是缓存优先（直接命中缓存，未命中再取网络），其余壳资源仍为网络优先加缓存兜底。页面启动时把当前资源版本发给 Service Worker，旧的 `/pkg/*` 缓存条目会被清理（K-260）。
+- `sw.js` 仅对静态应用壳（`/`、`/manifest.webmanifest`、`/pkg/*`、`/assets/*`）采用缓存策略，严格绕过所有 `/v1/*` 接口、SSE 流、非 `GET` 请求与登录流程；其中带版本参数的 `/pkg/*` 是缓存优先（直接命中缓存，未命中再取网络），其余壳资源仍为网络优先加缓存兜底。页面启动时把当前资源版本发给 Service Worker，旧的 `/pkg/*` 缓存条目会被清理。
 - `kithd` 在客户端支持时用 brotli 或 gzip 压缩 JSON 和接口响应（SSE、图片和小于 32 字节的响应除外）；Web 构建会预压缩生成 `pkg/*.br` 和 `pkg/*.gz`，静态托管直接发送预压缩文件。带版本参数 `v` 的 `/pkg/*` 返回 `Cache-Control: public, max-age=31536000, immutable`，不带参数的 `/pkg/*`、`/`、`/index.html`、`sw.js`、`manifest.webmanifest` 返回 `no-cache`。
-- 打开未缓存的会话时，客户端对 `GET /v1/sessions/{id}?tail=true` 用 15 秒超时，失败后按 1 秒、2 秒、4 秒退避重试三次，等待期间对话区显示加载状态（K-260）。会话分页、内存缓存与失效规则见 [architecture.md](architecture.md#143-桌面和-web-的界面k-170k-205)。
+- 打开未缓存的会话时，客户端对 `GET /v1/sessions/{id}?tail=true` 用 15 秒超时，失败后按 1 秒、2 秒、4 秒退避重试三次，等待期间对话区显示加载状态。会话分页、内存缓存与失效规则见 [architecture.md](architecture.md#143-界面行为与状态)。
 - 视口宽度小于 `768px` 时，界面切换到独立的移动端外壳（`crates/kith-ui/src/mobile/`）：画布铺满状态栏和 home indicator 区域并按安全区留白（iOS 主屏独立 PWA 下修正视口高度不足造成的底部重复留白）、单行顶部栏、全宽对话与带标签条的预览、滑出式左侧会话与右侧面板抽屉、单行胶囊输入栏（`+` 打开添加图片、权限、模型（含思考强度）、上下文用量环与草稿项目的合并面板，点其他区域收起软键盘），以及列表/详情两段式设置页；桌面宽度布局保持不变。尺寸见[界面设计规范](design.md#移动端外壳)。
 - 页面背景、顶部状态栏条和 `theme-color` 跟随应用内当前主题更新，而不只跟随系统深浅色。
 - 事件流在页面回到前台（`visibilitychange` / `pageshow`）、网络恢复（`online`）时刷新会话列表并按最后收到的持久事件序号续订；前台超过 45 秒没有收到数据或心跳时中止这条可能已失效的连接并重连。
-- Web Push 长任务完成推送与真机中文输入法验证（K-118）尚未完成。
+- 未实现 Web Push 长任务完成推送。
 
 ## 当前限制
 
 - Web 通过服务端浏览接口选择项目目录、查看工作区文件树和文本预览，遵循 [architecture.md](architecture.md) §14 的远程浏览限制。
-- 长会话渲染采用与桌面端共用的虚拟列表，见 [architecture.md §14.3](architecture.md#143-桌面和-web-的界面k-170k-205)。登录后显示下载量、编译和图形界面初始化阶段，下载停滞或初始化超时可重新加载。登录页按深浅色自适应，显示应用图标和当前访问的主机名，凭据输入框带显示/隐藏按钮，并提示可在桌面端「设置 → 远程访问」获取访问令牌和快速登录链接。
+- 长会话渲染采用与桌面端共用的虚拟列表，见 [architecture.md §14.3](architecture.md#143-界面行为与状态)。登录后显示下载量、编译和图形界面初始化阶段，下载停滞或初始化超时可重新加载。登录页按深浅色自适应，显示应用图标和当前访问的主机名，凭据输入框带显示/隐藏按钮，并提示可在桌面端「设置 → 远程访问」获取访问令牌和快速登录链接。
 - 手机可直接通过 Tailscale Serve 的 HTTPS 地址用口令登录。使用设备 IP 的 HTTP 地址时，浏览器无法访问要求安全上下文的 WebGPU，Kith 使用 WebGL2。HTTPS 地址优先使用 WebGPU，可回退 WebGL2；最终取决于浏览器和设备的图形支持。
-- 聊天内容和控件尚未完整暴露到浏览器无障碍树，见 K-117。真实中文输入法的组字和候选框位置仍需真机验证，见 K-118。
+- 聊天内容和控件尚未完整暴露到浏览器无障碍树，计划见 [`TASKS.md`](TASKS.md)。

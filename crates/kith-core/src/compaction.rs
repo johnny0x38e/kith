@@ -4,7 +4,7 @@
 //!  2. [`compact`]: LLM summary of the head, keep a recent tail verbatim
 //!  3. overflow recovery: if the provider still rejects, compact once more and retry
 
-use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ThinkingMode};
+use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop};
 use async_trait::async_trait;
 use futures::StreamExt;
 use kith_protocol::memory::{MemoryChange, MemoryChangeOp, MemoryItem, MemoryScope};
@@ -219,15 +219,24 @@ pub fn format_transcript(messages: &[Message]) -> String {
     out
 }
 
-async fn collect_provider_text(provider: &dyn Provider, req: ChatRequest) -> Result<String, ProviderError> {
+async fn collect_provider_text(
+    provider: &dyn Provider,
+    req: ChatRequest,
+) -> Result<(String, ProviderStop), ProviderError> {
     let mut stream = provider.stream(req).await?;
     let mut text = String::new();
+    let mut stop = ProviderStop::EndTurn;
     while let Some(item) = stream.next().await {
-        if let ProviderEvent::TextDelta(delta) = item? {
-            text.push_str(&delta);
+        match item? {
+            ProviderEvent::TextDelta(delta) => text.push_str(&delta),
+            ProviderEvent::Done(reason) => {
+                stop = reason;
+                break;
+            }
+            _ => {}
         }
     }
-    Ok(text)
+    Ok((text, stop))
 }
 
 const COMPACTION_SYSTEM_PROMPT: &str = "\
@@ -247,8 +256,8 @@ pub const DEFAULT_SUMMARY_MAX_TOKENS: u32 = 2048;
 
 /// [`Summarizer`] backed by a configured [`Provider`] and model (typically the owner compaction model).
 ///
-/// Calls [`Provider::stream`] directly with no tools and thinking disabled so summary requests never
-/// invoke tools or recursively trigger compaction.
+/// Calls [`Provider::stream`] directly with no tools and thinking at the cheapest level the model
+/// supports so summary requests never invoke tools or recursively trigger compaction.
 pub struct ProviderSummarizer {
     provider: Arc<dyn Provider>,
     model: String,
@@ -292,11 +301,11 @@ impl Summarizer for ProviderSummarizer {
             tools: Vec::new(),
             max_tokens: self.max_tokens,
             temperature: Some(0.0),
-            thinking: ThinkingMode::Off,
+            thinking: crate::provider::cheapest_thinking_for(self.provider.as_ref(), &self.model),
             end_user: None,
             session_id: None,
         };
-        let raw = collect_provider_text(self.provider.as_ref(), req).await.map_err(|e| match e {
+        let (raw, _) = collect_provider_text(self.provider.as_ref(), req).await.map_err(|e| match e {
             ProviderError::ContextOverflow => SummarizeError::ContextOverflow,
             other => SummarizeError::Other(other.to_string()),
         })?;
@@ -373,6 +382,7 @@ impl MemoryExtractor for ProviderMemoryExtractor {
             existing_block.push_str("</existing_memories>\n\n");
         }
 
+        let thinking = crate::provider::cheapest_thinking_for(self.provider.as_ref(), &self.model);
         let mut current = sanitized.as_slice();
         loop {
             let transcript = format_transcript(current);
@@ -390,12 +400,22 @@ impl MemoryExtractor for ProviderMemoryExtractor {
                 tools: Vec::new(),
                 max_tokens: self.max_tokens,
                 temperature: Some(0.0),
-                thinking: ThinkingMode::Off,
+                thinking,
                 end_user: None,
                 session_id: None,
             };
             match collect_provider_text(self.provider.as_ref(), req).await {
-                Ok(raw) => return parse_memory_changes(&raw),
+                Ok((raw, stop)) => {
+                    if stop == ProviderStop::MaxTokens {
+                        tracing::warn!(
+                            model = %self.model,
+                            bytes = raw.len(),
+                            ?thinking,
+                            "memory extraction response was truncated at max_tokens"
+                        );
+                    }
+                    return parse_memory_changes(&raw);
+                }
                 Err(ProviderError::ContextOverflow) => {
                     current = drop_oldest_unit(current);
                     if current.is_empty() {
@@ -547,6 +567,7 @@ pub async fn compact(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ThinkingMode;
     use kith_protocol::ids::ToolCallId;
 
     fn tool_pair(i: usize, size: usize) -> [Message; 2] {

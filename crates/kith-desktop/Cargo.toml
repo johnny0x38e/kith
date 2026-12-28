@@ -21,6 +21,7 @@ gpui = ["dep:kith-ui", "kith-ui/gpui"]
 [dependencies]
 kith-paths.workspace = true
 kith-ui = { workspace = true, optional = true }
+time = { version = "0.3", features = ["formatting"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

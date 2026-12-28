@@ -1,5 +1,6 @@
 //! Browser HTTP and streaming SSE transport.
 
+use crate::RecentLogs;
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
@@ -323,6 +324,10 @@ impl FetchSse {
     pub async fn delete_memory(&self, id: &str) -> Result<(), ClientError> {
         self.request("DELETE", &format!("/v1/memory/{id}"), None, None, None).await?;
         Ok(())
+    }
+
+    pub async fn recent_logs(&self, limit: usize) -> Result<RecentLogs, ClientError> {
+        self.json("GET", &format!("/v1/logs?limit={limit}"), None).await
     }
 
     pub async fn usage_report(
@@ -650,21 +655,15 @@ impl FetchSse {
         self.json("GET", &path, None).await
     }
 
-    pub async fn mcp_document(
-        &self,
-        project: Option<&ProjectId>,
-    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
-        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
-        self.json("GET", &path, None).await
+    pub async fn mcp_config(&self) -> Result<kith_protocol::mcp::McpConfig, ClientError> {
+        self.json("GET", "/v1/mcp", None).await
     }
 
-    pub async fn save_mcp_document(
+    pub async fn save_mcp_config(
         &self,
-        project: Option<&ProjectId>,
-        request: &kith_protocol::mcp::SaveMcpDocument,
-    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
-        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
-        self.json("PUT", &path, Some(json!(request))).await
+        request: &kith_protocol::mcp::SaveMcpConfig,
+    ) -> Result<kith_protocol::mcp::McpConfig, ClientError> {
+        self.json("PUT", "/v1/mcp", Some(json!(request))).await
     }
 
     pub async fn set_skill_global(

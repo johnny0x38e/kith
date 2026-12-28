@@ -36,6 +36,7 @@ use std::rc::Rc;
 pub(super) enum ProjectDetailTab {
     General,
     Memory,
+    Permissions,
     Plugins,
     Skills,
     Mcp,
@@ -55,6 +56,8 @@ pub(super) struct SettingsPage {
     pub(super) models: super::model_settings::ModelSettingsState,
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) memory_saving: bool,
+    /// Memory list order; newest updated first unless the user switches to oldest first.
+    memory_oldest_first: bool,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_result: Option<kith_protocol::auth::IssuedDeviceToken>,
     pub(super) login_link: Option<kith_protocol::auth::IssuedLoginCode>,
@@ -72,20 +75,74 @@ pub(super) struct SettingsPage {
     pub(super) archive_filter: Option<Option<kith_protocol::ids::ProjectId>>,
 }
 
-fn scope_key(scope: RuleScope) -> &'static str {
-    match scope {
-        RuleScope::Global => "settings-rule-scope-global",
-        RuleScope::Project => "settings-rule-scope-project",
-        RuleScope::Session => "settings-rule-scope-session",
-    }
-}
-
 fn is_visible_plugin(plugin: &kith_client::PluginSummary) -> bool {
     plugin.id != kith_protocol::plugins::MEMORY && !matches!(plugin.runtime.as_str(), "mcp_stdio" | "mcp_http")
 }
 
 fn web_search_key_placeholder(settings: &kith_protocol::config::WebSearchSettings) -> SharedString {
     if settings.key_from_env || settings.has_stored_key { t("settings-web-search-keep-key") } else { "tvly-…".into() }
+}
+
+/// Log severity parsed from a `tracing` text line for the developer-mode viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogLevel {
+    fn label(self) -> &'static str {
+        match self {
+            LogLevel::Error => "ERROR",
+            LogLevel::Warn => "WARN",
+            LogLevel::Info => "INFO",
+            LogLevel::Debug => "DEBUG",
+            LogLevel::Trace => "TRACE",
+        }
+    }
+}
+
+/// One parsed daemon log line: `time`, `level`, and the rest (`target: message fields`).
+struct ParsedLogLine<'a> {
+    time: &'a str,
+    level: LogLevel,
+    message: &'a str,
+}
+
+/// Short display form for the viewer: `2026-12-28T19:46:04.058+08:00` -> `12-28 19:46:04`.
+/// The log file keeps the full RFC 3339 stamp; only the desktop column is shortened
+/// (year, milliseconds and offset are not needed to scan recent lines).
+fn short_log_time(time: &str) -> String {
+    let Some((date, clock)) = time.split_once('T') else {
+        return time.to_owned();
+    };
+    let month_day = date.get(5..).unwrap_or(date);
+    let seconds = clock.get(..8).unwrap_or(clock);
+    format!("{month_day} {seconds}")
+}
+
+/// Parse a `tracing` fmt line (`2026-12-28T01:44:04.123+08:00  INFO target: message`).
+/// Returns `None` for continuation lines and anything that does not start with a
+/// timestamp followed by a known level word.
+fn parse_log_line(line: &str) -> Option<ParsedLogLine<'_>> {
+    let (time, rest) = line.split_once(' ')?;
+    if time.is_empty() || !time.contains('T') {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (word, message) = rest.split_once(char::is_whitespace)?;
+    let level = match word {
+        "ERROR" => LogLevel::Error,
+        "WARN" => LogLevel::Warn,
+        "INFO" => LogLevel::Info,
+        "DEBUG" => LogLevel::Debug,
+        "TRACE" => LogLevel::Trace,
+        _ => return None,
+    };
+    Some(ParsedLogLine { time, level, message: message.trim_start() })
 }
 
 pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
@@ -175,10 +232,13 @@ impl AppView {
             SettingsTab::Plugins => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: None });
             }
-            SettingsTab::Mcp => {
-                page.mcp.reset(None);
+            SettingsTab::Permissions => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: None });
-                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshMcp { project: None });
+            }
+            SettingsTab::Mcp => {
+                page.mcp.reset();
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: None });
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshMcp);
             }
             SettingsTab::Skills => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshSkills { project: None });
@@ -200,8 +260,17 @@ impl AppView {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
             }
+            SettingsTab::Logs => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RecentLogs(200));
+            }
             _ => {}
         }
+        cx.notify();
+    }
+
+    /// Re-fetch the daemon's recent log lines for the developer-mode log viewer.
+    pub(super) fn refresh_recent_logs(&mut self, cx: &mut Context<Self>) {
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RecentLogs(200));
         cx.notify();
     }
 
@@ -264,6 +333,7 @@ impl AppView {
             proxy_url,
             rule_editor: None,
             memory_saving: false,
+            memory_oldest_first: false,
             archive_search,
             archive_filter: None,
         });
@@ -467,7 +537,10 @@ impl AppView {
             let tab_choices: Vec<(SettingsTab, Option<&'static str>, SettingsChoice)> = SETTINGS_TABS
                 .iter()
                 .copied()
-                .filter(|(tab, _)| *tab != SettingsTab::Connection || can_manage_services)
+                .filter(|(tab, _)| {
+                    (*tab != SettingsTab::Connection || can_manage_services)
+                        && (*tab != SettingsTab::Logs || self.ui_prefs.developer_mode)
+                })
                 .map(|(tab, key)| {
                     let handler = cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx));
                     (tab, tab.group_heading(), choice(t(key), page.tab == tab, handler))
@@ -631,7 +704,8 @@ impl AppView {
                                         .iter()
                                         .copied()
                                         .filter(|(tab, _)| {
-                                            *tab != SettingsTab::Connection || self.can_manage_services()
+                                            (*tab != SettingsTab::Connection || self.can_manage_services())
+                                                && (*tab != SettingsTab::Logs || self.ui_prefs.developer_mode)
                                         })
                                         .map(|(tab, key)| {
                                             self.settings_nav_item(tab, key, page.tab == tab, &theme, cx)
@@ -866,6 +940,7 @@ impl AppView {
             SettingsTab::Skills => self.global_skills_cards(theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
+            SettingsTab::Logs => self.logs_cards(theme, kit, cx),
             SettingsTab::About => self.about_cards(page, theme, kit, cx),
             SettingsTab::Connection => vec![self.connection_panel(&page.connection, cx)],
         }
@@ -1108,6 +1183,21 @@ impl AppView {
                     cx,
                     |this, value, window, cx| {
                         this.ui_prefs.notify_question = value;
+                        this.save_ui_prefs(window, cx);
+                        cx.notify();
+                    },
+                ),
+            ));
+            rows.push(settings_row(
+                theme,
+                t("settings-developer-mode"),
+                Some(t("settings-developer-mode-hint")),
+                settings_switch(
+                    "setting-developer-mode",
+                    self.ui_prefs.developer_mode,
+                    cx,
+                    |this, value, window, cx| {
+                        this.ui_prefs.developer_mode = value;
                         this.save_ui_prefs(window, cx);
                         cx.notify();
                     },
@@ -1677,7 +1767,14 @@ impl AppView {
         if self.listed_memories.is_empty() {
             rows.push(settings_empty_row(IconName::Inbox, t("settings-memory-empty")));
         }
-        for (index, item) in self.listed_memories.iter().enumerate() {
+        let oldest_first = self.settings.as_ref().is_some_and(|page| page.memory_oldest_first);
+        let mut memories: Vec<_> = self.listed_memories.iter().collect();
+        // Sort a view of the list only; ties fall back to the id so the order stays stable.
+        memories.sort_by(|a, b| {
+            let order = a.updated_at.cmp(&b.updated_at).then_with(|| a.id.cmp(&b.id));
+            if oldest_first { order } else { order.reverse() }
+        });
+        for (index, item) in memories.into_iter().enumerate() {
             let id = item.id.clone();
             let content = item.content.clone();
             let edit_id = id.clone();
@@ -1685,8 +1782,25 @@ impl AppView {
             let edit_project = project.clone();
             let delete_project = project.clone();
             let delete_description = kith_protocol::history::summary_excerpt(&content, 180);
+            // updated_at is Unix milliseconds.
+            let updated = super::time_fmt::format_archive_time(item.updated_at);
+            let updated_full: SharedString = super::time_fmt::format_datetime_hms(item.updated_at).into();
             let controls = h_flex()
+                .items_center()
                 .gap(px(tokens::SPACE_1))
+                .when(!updated.is_empty(), |controls| {
+                    controls.child(
+                        div()
+                            .id(SharedString::from(format!("memory-updated-{}", item.id)))
+                            .flex_none()
+                            .text_caption()
+                            .text_color(kit.text_faint)
+                            .tooltip(move |window, cx| {
+                                super::tooltip::caption_tooltip(updated_full.clone(), window, cx)
+                            })
+                            .child(updated),
+                    )
+                })
                 .child(
                     settings_icon_button(("memory-edit", index), gpui_kit::assets::IconName::Pencil, t("memory-edit"))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1732,10 +1846,54 @@ impl AppView {
                         );
                     })),
                 );
-            rows.push(settings_row(theme, SharedString::from(content), None, controls.into_any_element()));
+            // One fixed-height line; newlines would otherwise wrap the row.
+            let line = content.split_whitespace().collect::<Vec<_>>().join(" ");
+            rows.push(
+                h_flex()
+                    .id(SharedString::from(format!("memory-row-{}", item.id)))
+                    .test_support()
+                    .w_full()
+                    .h(px(tokens::SETTINGS_ROW_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::SPACE_4))
+                    .overflow_hidden()
+                    .child(div().flex_1().min_w_0().truncate().text_ui_medium().child(line))
+                    .child(div().flex_none().child(controls))
+                    .into_any_element(),
+            );
         }
         let title = if project.is_some() { t("settings-memory-project") } else { t("settings-memory-global") };
-        vec![settings_card(theme, kit, title, rows)]
+        // listed_memories is the full scope list; list_scope has no limit.
+        let count = (!self.listed_memories.is_empty()).then(|| {
+            let count = t_args(
+                "settings-memory-count",
+                &[("count", kith_i18n::FluentValue::from(self.listed_memories.len() as u32))],
+            );
+            div().text_caption().text_color(kit.text_faint).child(count).into_any_element()
+        });
+        let sort = (self.listed_memories.len() >= 2).then(|| {
+            let (icon, tip) = if oldest_first {
+                (gpui_kit::assets::IconName::SortAscending, t("settings-memory-sort-newest"))
+            } else {
+                (gpui_kit::assets::IconName::SortDescending, t("settings-memory-sort-oldest"))
+            };
+            settings_icon_button("memory-sort", icon, tip)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(page) = &mut this.settings {
+                        page.memory_oldest_first = !page.memory_oldest_first;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        });
+        let header_action = match (count, sort) {
+            (Some(count), Some(sort)) => {
+                Some(h_flex().items_center().gap(px(tokens::SPACE_2)).child(count).child(sort).into_any_element())
+            }
+            (count, sort) => count.or(sort),
+        };
+        vec![settings_card_with_header(theme, kit, title, header_action, rows)]
     }
 
     fn open_memory_editor(
@@ -1764,7 +1922,7 @@ impl AppView {
                         &this.memory_edit,
                         Textarea::new(&this.memory_edit)
                             .rounded(px(tokens::CARD_RADIUS))
-                            .max_h(px(220.))
+                            .max_h(px(440.))
                             .disabled(saving),
                     ))
                     .when_some(this.settings.as_ref(), |body, page| {
@@ -1821,6 +1979,80 @@ impl AppView {
             cx,
         );
         self.memory_edit.focus_handle(cx).focus(window, cx);
+    }
+
+    /// One styled log line for the developer-mode viewer: faint mono timestamp, bold
+    /// level-colored level, mono message. Unparsable lines fall back to plain body text.
+    fn log_line_row(theme: &Theme, kit: &KithTokens, line: &str) -> AnyElement {
+        let parsed = parse_log_line(line);
+        let (time_text, level_text, level_color, message) = match &parsed {
+            Some(parts) => {
+                let color = match parts.level {
+                    LogLevel::Error => theme.danger,
+                    LogLevel::Warn => theme.warning_foreground,
+                    LogLevel::Info => theme.success_foreground,
+                    LogLevel::Debug | LogLevel::Trace => kit.text_faint,
+                };
+                (short_log_time(parts.time), parts.level.label().to_owned(), color, parts.message.to_owned())
+            }
+            None => (String::new(), String::new(), kit.text_faint, line.to_owned()),
+        };
+        let mut row = h_flex().w_full().min_w_0().gap(px(tokens::SPACE_2));
+        if parsed.is_some() {
+            row = row.child(
+                div().flex_none().text_code(theme).text_color(kit.text_faint).child(SharedString::from(time_text)),
+            );
+            row = row.child(
+                div()
+                    .flex_none()
+                    .min_w(px(56.))
+                    .text_code(theme)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(level_color)
+                    .child(SharedString::from(level_text)),
+            );
+        }
+        row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_code(theme)
+                .text_color(theme.foreground)
+                .child(super::error_ui::selectable("log-line", message)),
+        )
+        .into_any_element()
+    }
+
+    /// Developer-mode daemon log viewer (K-281): trailing lines from `GET /v1/logs`,
+    /// newest first so the latest entry is visible without scrolling to the end.
+    fn logs_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let refresh = action_button(Button::new("refresh-logs")).label(t("settings-logs-refresh")).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.refresh_recent_logs(cx);
+            }),
+        );
+        let header_detail = match (&self.recent_log_path, &self.recent_log_error) {
+            (Some(path), _) => Some(SharedString::from(path.clone())),
+            (None, Some(message)) => Some(SharedString::from(message.clone())),
+            (None, None) => None,
+        };
+        let mut rows =
+            vec![settings_row(theme, self.settings_current_service_label(), header_detail, refresh.into_any_element())];
+        if self.recent_log_lines.is_empty() {
+            let empty = if self.recent_log_error.is_some() {
+                t("settings-logs-error")
+            } else if self.recent_log_path.is_some() {
+                t("settings-logs-empty")
+            } else {
+                t("settings-logs-not-loaded")
+            };
+            rows.push(settings_detail_row(theme, t("settings-logs-title"), Some(empty), div().into_any_element()));
+        } else {
+            for line in self.recent_log_lines.iter().rev() {
+                rows.push(Self::log_line_row(theme, kit, line));
+            }
+        }
+        vec![settings_card(theme, kit, t("settings-tab-logs"), rows)]
     }
 
     fn device_cards(
@@ -2291,7 +2523,7 @@ impl AppView {
         let mut total = 0;
         let mut enabled = 0;
         for (index, plugin) in self.plugins.iter().enumerate() {
-            if !is_visible_plugin(plugin) || (project.is_none() && plugin.project_only) {
+            if !is_visible_plugin(plugin) {
                 continue;
             }
             total += 1;
@@ -2324,7 +2556,7 @@ impl AppView {
                         }
                     },
                 ));
-            } else if !plugin.project_only {
+            } else {
                 let id = plugin.id.clone();
                 let project = project.clone();
                 control = control.child(settings_switch(
@@ -2722,9 +2954,18 @@ impl AppView {
         let tab_label = |label: SharedString, count: usize| -> SharedString {
             if count > 0 { format!("{label} · {count}").into() } else { label }
         };
+        let rule_count = self
+            .rules
+            .iter()
+            .filter(|rule| {
+                rule.scope == kith_protocol::permission::RuleScope::Project
+                    && rule.scope_id.as_deref() == Some(project_id.as_str())
+            })
+            .count();
         let detail_tabs = [
             (ProjectDetailTab::General, t("settings-tab-general")),
             (ProjectDetailTab::Memory, tab_label(t("settings-tab-memory"), memory_count)),
+            (ProjectDetailTab::Permissions, tab_label(t("settings-tab-permissions"), rule_count)),
             (ProjectDetailTab::Plugins, tab_label(t("settings-plugins"), plugin_count)),
             (ProjectDetailTab::Skills, tab_label(t("settings-skills"), skill_count)),
             (ProjectDetailTab::Mcp, tab_label(t("settings-tab-mcp"), mcp_count)),
@@ -2740,11 +2981,6 @@ impl AppView {
                             page.expanded_skills.clear();
                         }
                         page.project_tab = tab;
-                        if changed && tab == ProjectDetailTab::Mcp {
-                            let project = page.project_id.clone();
-                            page.mcp.reset(project.clone());
-                            let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshMcp { project });
-                        }
                     }
                     cx.notify();
                 }),
@@ -2883,6 +3119,9 @@ impl AppView {
             }
             ProjectDetailTab::Memory => {
                 cards.extend(self.memory_cards(Some(project_id), theme, kit, cx));
+            }
+            ProjectDetailTab::Permissions => {
+                cards.push(self.project_rules_card(&project_id, theme, kit, cx));
             }
             ProjectDetailTab::Plugins => {
                 cards.extend(self.plugin_cards(Some(project_id), theme, kit, cx));
@@ -3589,13 +3828,45 @@ fn project_status_summary(project: &kith_protocol::model::Project, default_sandb
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::{SETTINGS_TABS, SettingsTab, tokens};
+    use super::{LogLevel, SETTINGS_TABS, SettingsTab, parse_log_line, short_log_time, tokens};
     use crate::app::AppView;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Focusable as _, ScrollDelta, TestAppContext, point, px};
+
+    #[test]
+    fn log_line_parsing_splits_time_level_and_message() {
+        let parsed = parse_log_line("2026-12-28T01:44:04.123+08:00  INFO kith_core::agent: turn finished").unwrap();
+        assert_eq!(parsed.time, "2026-12-28T01:44:04.123+08:00");
+        assert_eq!(parsed.level, LogLevel::Info);
+        assert_eq!(parsed.message, "kith_core::agent: turn finished");
+
+        let parsed = parse_log_line("2026-12-28T01:44:04.123+08:00 ERROR kithd::routes: boom").unwrap();
+        assert_eq!(parsed.level, LogLevel::Error);
+        assert_eq!(parsed.message, "kithd::routes: boom");
+
+        let parsed = parse_log_line("2026-12-28T01:44:04.123+08:00 WARN kithd: retrying").unwrap();
+        assert_eq!(parsed.level, LogLevel::Warn);
+        let parsed = parse_log_line("2026-12-28T01:44:04.123+08:00 DEBUG kithd: detail").unwrap();
+        assert_eq!(parsed.level, LogLevel::Debug);
+        let parsed = parse_log_line("2026-12-28T01:44:04.123+08:00 TRACE kithd: detail").unwrap();
+        assert_eq!(parsed.level, LogLevel::Trace);
+
+        // Continuation lines and unknown words are not log records.
+        assert!(parse_log_line("    at /some/path.rs:10").is_none());
+        assert!(parse_log_line("no timestamp here").is_none());
+        assert!(parse_log_line("2026-12-28 blah").is_none());
+    }
+
+    #[test]
+    fn short_log_time_drops_year_millis_and_offset() {
+        assert_eq!(short_log_time("2026-12-28T19:46:04.058+08:00"), "12-28 19:46:04");
+        assert_eq!(short_log_time("2026-12-28T19:46:04.058-05:00"), "12-28 19:46:04");
+        assert_eq!(short_log_time("2026-12-28T19:46:04.058Z"), "12-28 19:46:04");
+        assert_eq!(short_log_time("not-a-time"), "not-a-time");
+    }
 
     #[test]
     fn plugin_list_excludes_mcp_servers_and_builtin_memory() {
@@ -3610,7 +3881,6 @@ mod tests {
             error: None,
             sandbox: None,
             toggleable: true,
-            project_only: false,
             global: None,
             project: None,
             effective: Some(false),
@@ -4833,6 +5103,67 @@ mod tests {
             assert!(window.try_find("app-wallpaper-scrim").is_none());
             assert!(window.try_find("setting-wallpaper-clear").is_none());
             assert!(window.try_find("setting-wallpaper-overlay").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn memory_list_shows_newest_first_and_toggles_sort_order(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
+
+        let memory = |id: &str, updated_at: i64| MemoryRecord {
+            id: id.into(),
+            scope: MemoryScope::Global,
+            project_id: None,
+            content: format!("{id} content"),
+            tags: Vec::new(),
+            source: MemorySource::User,
+            status: MemoryStatus::Active,
+            source_session_id: None,
+            source_entry_id: None,
+            source_note: None,
+            created_at: updated_at,
+            updated_at,
+        };
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Memory, None, window, cx));
+            app.update(cx, |view, cx| {
+                // Stored oldest first; the list should still show the newest update at the top.
+                let memories = vec![memory("old", 1_000), memory("mid", 2_000), memory("new", 3_000)];
+                view.apply_update(0, UiUpdate::ScopedMemories(memories), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("memory-sort").is_some());
+            assert!(window.find("memory-row-new").bounds().top() < window.find("memory-row-mid").bounds().top());
+            assert!(window.find("memory-row-mid").bounds().top() < window.find("memory-row-old").bounds().top());
+
+            window.click("memory-sort", cx);
+            window.render_frame(cx);
+            assert!(window.find("memory-row-old").bounds().top() < window.find("memory-row-mid").bounds().top());
+            assert!(window.find("memory-row-mid").bounds().top() < window.find("memory-row-new").bounds().top());
+
+            window.click("memory-sort", cx);
+            window.render_frame(cx);
+            assert!(window.find("memory-row-new").bounds().top() < window.find("memory-row-old").bounds().top());
+
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::ScopedMemories(vec![memory("only", 1_000)]), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("memory-sort").is_none());
         });
     }
 }

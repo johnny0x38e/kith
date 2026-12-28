@@ -87,6 +87,9 @@ impl AppView {
             if tab == SettingsTab::Connection && !can_manage_services {
                 continue;
             }
+            if tab == SettingsTab::Logs && !self.ui_prefs.developer_mode {
+                continue;
+            }
             if let Some(heading) = tab.group_heading() {
                 list = list.child(
                     div()

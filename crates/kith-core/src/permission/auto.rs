@@ -1,5 +1,5 @@
 use super::{AutoApprover, ClassifierVerdict, SubagentCheck};
-use crate::provider::{ChatRequest, ModelInfo, Provider, ProviderEvent, ProviderStop, ReasoningEffort, ThinkingMode};
+use crate::provider::{ChatRequest, Provider, ProviderEvent, ProviderStop, ReasoningEffort, ThinkingMode};
 use async_trait::async_trait;
 use futures::StreamExt;
 use kith_protocol::message::{ContentBlock, Message, Role};
@@ -32,43 +32,6 @@ Reply with exactly ALLOW, BLOCK, or UNSURE. Use UNSURE whenever the text is uncl
 pub struct ProviderAutoApprover {
     provider: Arc<dyn Provider>,
     model: String,
-}
-
-fn effort_rank(level: ReasoningEffort) -> u8 {
-    match level {
-        ReasoningEffort::None => 0,
-        ReasoningEffort::Minimal => 1,
-        ReasoningEffort::Low => 2,
-        ReasoningEffort::Medium => 3,
-        ReasoningEffort::High => 4,
-        ReasoningEffort::Xhigh => 5,
-        ReasoningEffort::Max => 6,
-    }
-}
-
-/// Pick the cheapest thinking mode the classifier model actually supports. Effort models with a
-/// `none` level must use `Effort(None)`: `ThinkingMode::Off` is not a valid selection for them.
-fn classifier_thinking(model: Option<&ModelInfo>) -> ThinkingMode {
-    use kith_protocol::reasoning::Reasoning;
-    let Some(reasoning) = model.and_then(|info| info.capabilities.reasoning.value()) else {
-        return ThinkingMode::Off;
-    };
-    match reasoning {
-        Reasoning::Toggle { .. } => ThinkingMode::Off,
-        Reasoning::Effort { levels, .. } => {
-            let choices = levels.choices();
-            if choices.contains(&ReasoningEffort::None) {
-                ThinkingMode::Effort(ReasoningEffort::None)
-            } else {
-                choices
-                    .iter()
-                    .copied()
-                    .min_by_key(|level| effort_rank(*level))
-                    .map(ThinkingMode::Effort)
-                    .unwrap_or(ThinkingMode::Off)
-            }
-        }
-    }
 }
 
 fn parse_decision(raw: &str) -> Option<String> {
@@ -226,11 +189,7 @@ impl ProviderAutoApprover {
         instruction: &str,
         session_id: &str,
     ) -> Option<String> {
-        let info = self.provider.models().into_iter().find(|model| model.id == self.model).or_else(|| {
-            let resolved = crate::provider::catalog::lookup(self.provider.id(), &self.model);
-            resolved.info.capabilities.reasoning.value().is_some().then_some(resolved.info)
-        });
-        let thinking = classifier_thinking(info.as_ref());
+        let thinking = crate::provider::cheapest_thinking_for(self.provider.as_ref(), &self.model);
         let temperature = match thinking {
             ThinkingMode::On => None,
             ThinkingMode::Effort(level) if level != ReasoningEffort::None => None,
@@ -514,38 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn classifier_thinking_picks_cheapest_supported_mode() {
-        use kith_protocol::reasoning::Capabilities;
-        use kith_protocol::reasoning::{Capability, Efforts, Reasoning, Source};
-        let info = |reasoning| ModelInfo {
-            id: "m".into(),
-            context_window: 1000,
-            max_output: 1000,
-            capabilities: Capabilities { reasoning, ..Default::default() },
-        };
-        let effort = |levels: Vec<ReasoningEffort>| Capability::Supported {
-            source: Source::Catalog,
-            value: Reasoning::Effort { levels: Efforts::List(levels), default: None },
-        };
-        assert_eq!(
-            classifier_thinking(Some(&info(effort(vec![ReasoningEffort::Low, ReasoningEffort::High])))),
-            ThinkingMode::Effort(ReasoningEffort::Low)
-        );
-        assert_eq!(
-            classifier_thinking(Some(&info(effort(vec![ReasoningEffort::None, ReasoningEffort::High])))),
-            ThinkingMode::Effort(ReasoningEffort::None)
-        );
-        assert_eq!(
-            classifier_thinking(Some(&info(Capability::Supported {
-                source: Source::Catalog,
-                value: Reasoning::Toggle { default: false },
-            }))),
-            ThinkingMode::Off
-        );
-        assert_eq!(classifier_thinking(None), ThinkingMode::Off);
-    }
-
-    #[test]
     fn decision_parser_accepts_wrapping_but_not_prose() {
         assert_eq!(parse_decision(" ALLOW\n").as_deref(), Some("ALLOW"));
         assert_eq!(parse_decision("```text\nBLOCK\n```").as_deref(), Some("BLOCK"));
@@ -592,7 +519,7 @@ mod tests {
             fn id(&self) -> &str {
                 self.id
             }
-            fn models(&self) -> Vec<ModelInfo> {
+            fn models(&self) -> Vec<crate::provider::ModelInfo> {
                 Vec::new()
             }
             async fn stream(&self, req: ChatRequest) -> Result<crate::provider::ProviderStream, ProviderError> {

@@ -63,7 +63,7 @@ fn main() {
         test_mcp_http_lifecycle_and_headers().await;
         test_mcp_adapter_binary_entry().await;
         test_mcp_legacy_sse_and_origin_validation().await;
-        test_project_mcp_requires_explicit_enable().await;
+        test_global_stdio_mcp_runs_per_project_with_project_cwd().await;
         test_process_plugin_lifecycle_tools_hooks_and_reload().await;
         test_process_plugin_crash_isolation().await;
         test_directory_watcher_discover_auto_reload_broken_manifest_and_uninstall().await;
@@ -248,8 +248,8 @@ async fn test_mcp_legacy_sse_and_origin_validation() {
     manifest.runtime = PluginRuntime::McpHttp {
         url: format!("http://{addr}/events"),
         transport: kith_plugin_api::manifest::McpHttpTransport::Sse,
-        headers: [("x-api-key".into(), "mcp.api_key".into())].into(),
-        static_headers: Default::default(),
+        headers: [("x-api-key".into(), kith_plugin_api::manifest::McpValue::Secret { secret: "mcp.api_key".into() })]
+            .into(),
     };
     manifest.capabilities = vec![Capability::ProvideTools];
     write_mcp(tmp.path(), &manifest);
@@ -376,8 +376,11 @@ async fn test_mcp_http_lifecycle_and_headers() {
     manifest.runtime = PluginRuntime::McpHttp {
         url: format!("http://{addr}/mcp"),
         transport: Default::default(),
-        headers: [("x-api-key".into(), "mcp.api_key".into())].into(),
-        static_headers: [("x-client".into(), "kith-test".into())].into(),
+        headers: [
+            ("x-api-key".into(), kith_plugin_api::manifest::McpValue::Secret { secret: "mcp.api_key".into() }),
+            ("x-client".into(), kith_plugin_api::manifest::McpValue::Plain("kith-test".into())),
+        ]
+        .into(),
     };
     manifest.capabilities = vec![Capability::ProvideTools];
     write_mcp(tmp.path(), &manifest);
@@ -465,33 +468,33 @@ fn run_test_mcp_server() {
     }
 }
 
-async fn test_project_mcp_requires_explicit_enable() {
+async fn test_global_stdio_mcp_runs_per_project_with_project_cwd() {
     let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
-    let root = tmp.path().join("project-a");
-    let other_root = tmp.path().join("project-b");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::create_dir_all(&other_root).unwrap();
+    let root_a = tmp.path().join("project-a");
+    let root_b = tmp.path().join("project-b");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
     let marker = tmp.path().join("mcp-started");
     let mut manifest = test_manifest("local", &exe, "", PluginLoad::Eager, "");
     manifest.runtime = PluginRuntime::McpStdio {
         command: exe,
         args: vec!["--kith-test-mcp-server".into(), marker.to_string_lossy().into_owned()],
-        env: Default::default(),
+        env: [("KITH_PLAIN_ENV".into(), kith_plugin_api::manifest::McpValue::Plain("hello".into()))].into(),
     };
     manifest.capabilities = vec![Capability::ProvideTools];
-    write_mcp(&root.join(".kith"), &manifest);
+    write_mcp(tmp.path(), &manifest);
     let store = open_and_reconcile_store(tmp.path()).unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
     let provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::text("off"),
-        FakeOutcome::text("on"),
-        FakeOutcome::text("off again"),
-        FakeOutcome::text("new declaration"),
+        FakeOutcome::text("a1"),
+        FakeOutcome::text("b1"),
+        FakeOutcome::text("a-off"),
+        FakeOutcome::text("no-project"),
     ]));
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
-    cfg.data_layout = Some(layout);
+    cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;
     let sessions = SessionManager::new(store, cfg);
     let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
@@ -501,56 +504,57 @@ async fn test_project_mcp_requires_explicit_enable() {
         let _ = axum::serve(listener, app).await;
     });
     let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
-    let cwd = Some(root.to_string_lossy().into_owned());
-    let session =
-        client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
-    let project = session.project_id.clone().unwrap();
-    let plugin_id = format!("project_mcp.{project}.local");
-    let list = client.list_plugins_for(Some(&project)).await.unwrap();
-    let entry = list.iter().find(|entry| entry.id == plugin_id).unwrap();
-    assert!(entry.project_only);
-    assert_eq!(entry.effective, Some(false));
-    assert!(client.enable_plugin(&plugin_id).await.is_err());
-    assert!(client.set_plugin_global(&plugin_id, Some(true)).await.is_err());
-    assert!(client.reload_plugin(&plugin_id).await.is_err());
-    assert!(!marker.exists());
-    let mut events = client.subscribe_events(&session.id, None).await.unwrap();
-    client.send_message(&session.id, "off").await.unwrap();
-    collect_turn(&mut events).await;
-    assert!(!marker.exists());
-    assert!(!serde_json::to_string(&provider.requests()[0].tools).unwrap().contains(&plugin_id));
-    let other = client
+
+    let session_a = client
         .create_session(kith_client::CreateSessionOpts {
-            cwd: Some(other_root.to_string_lossy().into_owned()),
+            cwd: Some(root_a.to_string_lossy().into_owned()),
             ..Default::default()
         })
         .await
         .unwrap();
-    assert!(client.set_project_plugin(other.project_id.as_ref().unwrap(), &plugin_id, Some(true)).await.is_err());
-    assert!(!client.list_plugins_for(other.project_id.as_ref()).await.unwrap().iter().any(|p| p.id == plugin_id));
-    assert!(!client.list_plugins().await.unwrap().iter().any(|p| p.id == plugin_id));
-    client.set_project_plugin(&project, &plugin_id, Some(true)).await.unwrap();
-    client.send_message(&session.id, "on").await.unwrap();
-    collect_turn(&mut events).await;
-    assert!(marker.exists());
-    assert_eq!(std::fs::canonicalize(std::fs::read_to_string(&marker).unwrap()).unwrap(), root.canonicalize().unwrap());
-    assert!(provider.requests()[1].tools.iter().any(|tool| tool.name == format!("{plugin_id}.echo")));
-    client.set_project_plugin(&project, &plugin_id, Some(false)).await.unwrap();
-    std::fs::remove_file(&marker).unwrap();
-    client.send_message(&session.id, "off again").await.unwrap();
-    collect_turn(&mut events).await;
-    assert!(!marker.exists());
-    assert!(!serde_json::to_string(&provider.requests()[2].tools).unwrap().contains(&plugin_id));
-    manifest.id = PluginId::new("renamed");
-    write_mcp(&root.join(".kith"), &manifest);
-    let renamed_id = format!("project_mcp.{project}.renamed");
-    let list = client.list_plugins_for(Some(&project)).await.unwrap();
-    assert!(!list.iter().any(|entry| entry.id == plugin_id));
-    assert_eq!(list.iter().find(|entry| entry.id == renamed_id).unwrap().effective, Some(false));
-    client.send_message(&session.id, "new declaration").await.unwrap();
-    collect_turn(&mut events).await;
-    assert!(!marker.exists());
-    assert!(!serde_json::to_string(&provider.requests()[3].tools).unwrap().contains(&renamed_id));
+    let project_a = session_a.project_id.clone().unwrap();
+    let list_a = client.list_plugins_for(Some(&project_a)).await.unwrap();
+    assert_eq!(list_a.iter().find(|entry| entry.id == "local").unwrap().effective, Some(true));
+    let mut events_a = client.subscribe_events(&session_a.id, None).await.unwrap();
+    client.send_message(&session_a.id, "a1").await.unwrap();
+    collect_turn(&mut events_a).await;
+    assert_eq!(
+        std::fs::canonicalize(std::fs::read_to_string(&marker).unwrap()).unwrap(),
+        root_a.canonicalize().unwrap()
+    );
+    assert!(provider.requests()[0].tools.iter().any(|tool| tool.name == "local.echo"));
+
+    let session_b = client
+        .create_session(kith_client::CreateSessionOpts {
+            cwd: Some(root_b.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut events_b = client.subscribe_events(&session_b.id, None).await.unwrap();
+    client.send_message(&session_b.id, "b1").await.unwrap();
+    collect_turn(&mut events_b).await;
+    assert_eq!(
+        std::fs::canonicalize(std::fs::read_to_string(&marker).unwrap()).unwrap(),
+        root_b.canonicalize().unwrap()
+    );
+    assert!(provider.requests()[1].tools.iter().any(|tool| tool.name == "local.echo"));
+
+    client.set_project_plugin(&project_a, "local", Some(false)).await.unwrap();
+    client.send_message(&session_a.id, "a-off").await.unwrap();
+    collect_turn(&mut events_a).await;
+    assert!(!provider.requests()[2].tools.iter().any(|tool| tool.name == "local.echo"));
+
+    let session_none = client.create_session(kith_client::CreateSessionOpts::default()).await.unwrap();
+    let mut events_none = client.subscribe_events(&session_none.id, None).await.unwrap();
+    client.send_message(&session_none.id, "no-project").await.unwrap();
+    collect_turn(&mut events_none).await;
+    assert_eq!(
+        std::fs::canonicalize(std::fs::read_to_string(&marker).unwrap()).unwrap(),
+        layout.ensure_workspace_dir().unwrap().canonicalize().unwrap()
+    );
+    assert!(provider.requests()[3].tools.iter().any(|tool| tool.name == "local.echo"));
+
     server.abort();
     sessions.plugins().shutdown().await;
 }
@@ -782,12 +786,12 @@ fn write_plugin_manifest_with(
 fn write_mcp(home: &Path, manifest: &PluginManifest) {
     let mut entry = match &manifest.runtime {
         PluginRuntime::McpStdio { command, args, env } => json!({"command": command, "args": args, "env": env}),
-        PluginRuntime::McpHttp { url, transport, headers, static_headers } => {
+        PluginRuntime::McpHttp { url, transport, headers } => {
             let kind = match transport {
                 kith_plugin_api::manifest::McpHttpTransport::Streamable => "http",
                 kith_plugin_api::manifest::McpHttpTransport::Sse => "sse",
             };
-            json!({"type":kind, "url":url, "headers":headers, "staticHeaders":static_headers})
+            json!({"type":kind, "url":url, "headers":headers})
         }
         _ => panic!("expected an MCP server"),
     };
@@ -1419,7 +1423,8 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
         manifest.runtime = PluginRuntime::McpStdio {
             command: exe.clone(),
             args: vec!["--kith-test-mcp-server".into()],
-            env: [("KITH_TEST_MCP_PATH".into(), "PATH".into())].into(),
+            env: [("KITH_TEST_MCP_PATH".into(), kith_plugin_api::manifest::McpValue::Secret { secret: "PATH".into() })]
+                .into(),
         };
         manifest.capabilities = vec![Capability::ProvideTools];
         write_mcp(tmp.path(), &manifest);

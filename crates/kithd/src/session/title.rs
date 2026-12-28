@@ -2,7 +2,7 @@ use super::{LiveSession, RegistryProvider, SessionError, SessionManager};
 use futures::StreamExt as _;
 use kith_core::agent::EventSink as _;
 use kith_core::audit::now_ms;
-use kith_core::provider::{ChatRequest, Provider, ProviderEvent, ProviderStop, ThinkingMode};
+use kith_core::provider::{ChatRequest, Provider, ProviderEvent, ProviderStop};
 use kith_core::session::EntryKind;
 use kith_protocol::event::AgentEvent;
 use kith_protocol::ids::SessionId;
@@ -268,6 +268,7 @@ fn clean_title(raw: &str) -> Option<String> {
 
 async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str) -> Result<String, String> {
     let prompt: String = kith_core::redact::redact_secrets(prompt).chars().take(1000).collect();
+    let thinking = kith_core::provider::cheapest_thinking_for(provider.as_ref(), &model);
     let request = ChatRequest {
         model,
         system: TITLE_SYSTEM.into(),
@@ -275,7 +276,7 @@ async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str
         tools: Vec::new(),
         max_tokens: 256,
         temperature: None,
-        thinking: ThinkingMode::Off,
+        thinking,
         end_user: None,
         session_id: None,
     };

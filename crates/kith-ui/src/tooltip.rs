@@ -6,13 +6,24 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
+/// Widest a caption tooltip grows before its text wraps onto the next line.
+/// Keeps long permission/hint copy inside the window on narrow panes.
+const CAPTION_TOOLTIP_MAX_WIDTH: f32 = 420.;
+
 /// Caption-sized muted tooltip matching the default permission-mode help.
+/// Long hints wrap at [`CAPTION_TOOLTIP_MAX_WIDTH`] instead of stretching past the window.
 pub(crate) fn caption_tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
     caption_tooltip_element(
         {
             let text = text.into();
             move |_, cx| {
-                div().text_caption().text_color(cx.theme().kit().text_muted).child(text.clone()).into_any_element()
+                div()
+                    .max_w(px(CAPTION_TOOLTIP_MAX_WIDTH))
+                    .whitespace_normal()
+                    .text_caption()
+                    .text_color(cx.theme().kit().text_muted)
+                    .child(text.clone())
+                    .into_any_element()
             }
         },
         window,

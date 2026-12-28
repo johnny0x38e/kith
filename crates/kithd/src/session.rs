@@ -885,20 +885,17 @@ impl LiveSession {
     /// Build the agent for one turn (`announce = true`) or for a manual compaction.
     async fn turn_agent(&self, state: &mut SessionState, announce: bool) -> TurnAgent {
         self.refresh_sandbox().await;
-        if let Some(project) = state.project_id.as_ref() {
-            self.plugins.discover_project(project, &self.project_root).await;
-        }
         let effective = self.plugins.effective_ids(state.project_id.as_ref()).await;
         if announce {
-            // D3: start effective plugins on demand; a failed start only drops that plugin.
+            // Start effective plugins on demand; a failed start only drops that plugin.
             for id in &effective {
-                if let Err(err) = self.plugins.ensure_active(id).await {
+                if let Err(err) = self.plugins.ensure_active_for(id, Some(&self.project_root)).await {
                     tracing::warn!(session_id = %self.id, plugin = %id, error = %err, "plugin unavailable this turn");
                     self.hub.emit(AgentEvent::PluginUnavailable { plugin_id: id.clone(), error: err.to_string() });
                 }
             }
         }
-        let plugin_snap = self.plugins.snapshot_for(&effective);
+        let plugin_snap = self.plugins.snapshot_for(&effective, Some(&self.project_root));
         let skill_project = state.project_id.clone();
         let skill_prefs = self
             .store
@@ -2227,11 +2224,17 @@ impl SessionManager {
             }
         }
         let pid = project_id.clone();
+        let root_path =
+            self.inner.store.call(move |s| Ok(ProjectRepository::new(&s.conn).get(&pid)?.map(|p| p.root_path))).await?;
+        let pid = project_id.clone();
         let Some(deleted_sessions) =
             self.inner.store.call(move |s| ProjectRepository::new(&s.conn).delete(&pid)).await?
         else {
             return Err(SessionError::NotFound("project"));
         };
+        if let Some(root_path) = root_path {
+            self.inner.plugins.stop_stdio_for_cwd(std::path::Path::new(&root_path), None).await;
+        }
         {
             let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for sid in &deleted_sessions {

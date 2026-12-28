@@ -184,6 +184,7 @@ gpui_kit::assets::icon_assets!(
         QrCode,
         RotateCcw,
         Rows2,
+        ScrollText,
         Server,
         ShieldCheck,
         ShieldQuestionMark,

@@ -3,8 +3,8 @@
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState,
-    Transport,
+    InterruptResult, PluginSummary, RecentLogs, SendResult, SessionSnapshot, SessionSummary, SetModeResult,
+    SkillToggleState, Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -457,6 +457,12 @@ impl HttpSseTransport {
             .map_err(|err| ClientError::Transport(err.to_string()))?;
         Self::check_response(resp).await?;
         Ok(())
+    }
+
+    pub async fn recent_logs(&self, limit: usize) -> Result<RecentLogs, ClientError> {
+        let req = self.with_auth(self.client.get(self.url("/v1/logs"))).query(&[("limit", limit.to_string())]);
+        let resp = req.send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
     pub async fn usage_report(
@@ -1232,27 +1238,21 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
-    pub async fn mcp_document(
-        &self,
-        project: Option<&ProjectId>,
-    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
-        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
+    pub async fn mcp_config(&self) -> Result<kith_protocol::mcp::McpConfig, ClientError> {
         let response = self
-            .with_auth(self.client.get(self.url(&path)))
+            .with_auth(self.client.get(self.url("/v1/mcp")))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;
         Self::check_response(response).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
-    pub async fn save_mcp_document(
+    pub async fn save_mcp_config(
         &self,
-        project: Option<&ProjectId>,
-        request: &kith_protocol::mcp::SaveMcpDocument,
-    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
-        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
+        request: &kith_protocol::mcp::SaveMcpConfig,
+    ) -> Result<kith_protocol::mcp::McpConfig, ClientError> {
         let response = self
-            .with_auth(self.client.put(self.url(&path)))
+            .with_auth(self.client.put(self.url("/v1/mcp")))
             .json(request)
             .send()
             .await

@@ -41,6 +41,56 @@ pub struct ModelInfo {
 
 pub use kith_protocol::reasoning::{ReasoningEffort, ThinkingMode};
 
+fn effort_rank(level: ReasoningEffort) -> u8 {
+    match level {
+        ReasoningEffort::None => 0,
+        ReasoningEffort::Minimal => 1,
+        ReasoningEffort::Low => 2,
+        ReasoningEffort::Medium => 3,
+        ReasoningEffort::High => 4,
+        ReasoningEffort::Xhigh => 5,
+        ReasoningEffort::Max => 6,
+    }
+}
+
+/// Pick the cheapest thinking mode `model` actually supports for short utility requests
+/// (permission classifier, compaction summary, memory extraction, session titles, connection
+/// tests). Effort models with a `none` level must use `Effort(None)`: `ThinkingMode::Off` is not a
+/// valid selection for them, and providers that send no effort field for `Off` let the model think
+/// at its default level until the small output budget is gone.
+pub fn cheapest_thinking(model: Option<&ModelInfo>) -> ThinkingMode {
+    use kith_protocol::reasoning::Reasoning;
+    let Some(reasoning) = model.and_then(|info| info.capabilities.reasoning.value()) else {
+        return ThinkingMode::Off;
+    };
+    match reasoning {
+        Reasoning::Toggle { .. } => ThinkingMode::Off,
+        Reasoning::Effort { levels, .. } => {
+            let choices = levels.choices();
+            if choices.contains(&ReasoningEffort::None) {
+                ThinkingMode::Effort(ReasoningEffort::None)
+            } else {
+                choices
+                    .iter()
+                    .copied()
+                    .min_by_key(|level| effort_rank(*level))
+                    .map(ThinkingMode::Effort)
+                    .unwrap_or(ThinkingMode::Off)
+            }
+        }
+    }
+}
+
+/// [`cheapest_thinking`] for `model` on `provider`: uses the provider's live model list first and
+/// falls back to the built-in catalog when the model reports no reasoning capability.
+pub fn cheapest_thinking_for(provider: &dyn Provider, model: &str) -> ThinkingMode {
+    let info = provider.models().into_iter().find(|info| info.id == model).or_else(|| {
+        let resolved = catalog::lookup(provider.id(), model);
+        resolved.info.capabilities.reasoning.value().is_some().then_some(resolved.info)
+    });
+    cheapest_thinking(info.as_ref())
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub model: String,
@@ -174,5 +224,86 @@ mod tests {
         }
 
         assert_ne!(resolve_session_id(None), resolve_session_id(None));
+    }
+
+    #[test]
+    fn cheapest_thinking_picks_lowest_supported_effort() {
+        use kith_protocol::reasoning::{Capabilities, Capability, Efforts, Reasoning, Source};
+        let info = |reasoning| ModelInfo {
+            id: "m".into(),
+            context_window: 1000,
+            max_output: 1000,
+            capabilities: Capabilities { reasoning, ..Default::default() },
+        };
+        let effort = |levels: Vec<ReasoningEffort>| Capability::Supported {
+            source: Source::Catalog,
+            value: Reasoning::Effort { levels: Efforts::List(levels), default: None },
+        };
+        assert_eq!(
+            cheapest_thinking(Some(&info(effort(vec![ReasoningEffort::Low, ReasoningEffort::High])))),
+            ThinkingMode::Effort(ReasoningEffort::Low)
+        );
+        assert_eq!(
+            cheapest_thinking(Some(&info(effort(vec![ReasoningEffort::None, ReasoningEffort::High])))),
+            ThinkingMode::Effort(ReasoningEffort::None)
+        );
+        assert_eq!(
+            cheapest_thinking(Some(&info(Capability::Supported {
+                source: Source::Catalog,
+                value: Reasoning::Toggle { default: false },
+            }))),
+            ThinkingMode::Off
+        );
+        assert_eq!(cheapest_thinking(None), ThinkingMode::Off);
+    }
+
+    #[test]
+    fn cheapest_thinking_for_reads_provider_models_then_catalog() {
+        struct NamedProvider {
+            id: &'static str,
+            models: Vec<ModelInfo>,
+        }
+        #[async_trait]
+        impl Provider for NamedProvider {
+            fn id(&self) -> &str {
+                self.id
+            }
+            fn models(&self) -> Vec<ModelInfo> {
+                self.models.clone()
+            }
+            async fn stream(&self, _req: ChatRequest) -> Result<ProviderStream, ProviderError> {
+                Err(ProviderError::Other("unused".into()))
+            }
+        }
+
+        // Live model list wins: a model that reports effort with `none` gets Effort(None).
+        let effort_model = ModelInfo {
+            id: "custom/effort".into(),
+            context_window: 1000,
+            max_output: 1000,
+            capabilities: kith_protocol::reasoning::Capabilities {
+                reasoning: kith_protocol::reasoning::Capability::Supported {
+                    source: kith_protocol::reasoning::Source::Api,
+                    value: kith_protocol::reasoning::Reasoning::Effort {
+                        levels: kith_protocol::reasoning::Efforts::List(vec![
+                            ReasoningEffort::None,
+                            ReasoningEffort::High,
+                        ]),
+                        default: None,
+                    },
+                },
+                ..Default::default()
+            },
+        };
+        let provider = NamedProvider { id: "commandcode", models: vec![effort_model] };
+        assert_eq!(cheapest_thinking_for(&provider, "custom/effort"), ThinkingMode::Effort(ReasoningEffort::None));
+
+        // Empty model list falls back to the bundled catalog (effort with `none` on Command Code).
+        let catalog_only = NamedProvider { id: "commandcode", models: Vec::new() };
+        assert_eq!(
+            cheapest_thinking_for(&catalog_only, "deepseek/deepseek-v4.1-flash"),
+            ThinkingMode::Effort(ReasoningEffort::None)
+        );
+        assert_eq!(cheapest_thinking_for(&catalog_only, "unknown/model"), ThinkingMode::Off);
     }
 }
