@@ -678,6 +678,7 @@ mod tests {
                     title: Some("磁盘备份，在备份完成后继续处理后续任务".into()),
                     title_generating: false,
                     archived_at: None,
+                    pinned_at: None,
                     cwd: None,
                     model: None,
                     permission_mode: Default::default(),

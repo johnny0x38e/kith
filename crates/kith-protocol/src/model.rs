@@ -18,6 +18,9 @@ pub struct Project {
     /// `None` follows `[memory] global`.
     #[serde(default)]
     pub use_global_memory: Option<bool>,
+    /// Unix milliseconds when the project was pinned, if pinned.
+    #[serde(default)]
+    pub pinned_at: Option<i64>,
     pub created_at: i64,
     pub last_used_at: i64,
 }
@@ -39,6 +42,7 @@ mod tests {
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
+            pinned_at: None,
             created_at: 1,
             last_used_at: 2,
         };

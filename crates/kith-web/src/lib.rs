@@ -121,6 +121,7 @@ gpui_kit::assets::icon_assets!(
         PanelsTopLeft,
         Pause,
         Pencil,
+        Pin,
         Play,
         Plug,
         PlugZap,

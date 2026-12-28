@@ -369,6 +369,10 @@ enum SessionCmd {
     },
     /// Change a session title.
     Rename { id: String, title: String },
+    /// Pin a session.
+    Pin { id: String },
+    /// Unpin a session.
+    Unpin { id: String },
     /// Archive a session.
     Archive { id: String },
     /// Restore an archived session.
@@ -412,6 +416,10 @@ enum PasswordCmd {
 enum ProjectCmd {
     /// List registered projects with their IDs and paths.
     List,
+    /// Pin a project.
+    Pin { id: String },
+    /// Unpin a project.
+    Unpin { id: String },
     /// Show or set this project's sandbox override.
     Sandbox {
         id: String,
@@ -570,11 +578,15 @@ async fn main() -> ExitCode {
                         Ok(sessions) => {
                             for session in sessions {
                                 let title = session.title.unwrap_or_else(|| i18n.t(locale, "session-untitled"));
-                                let suffix = if session.archived_at.is_some() {
-                                    format!(" {}", i18n.t(locale, "cli-session-archived"))
-                                } else {
-                                    String::new()
-                                };
+                                let mut suffix = String::new();
+                                if session.pinned_at.is_some() {
+                                    suffix.push(' ');
+                                    suffix.push_str(&i18n.t(locale, "cli-session-pinned"));
+                                }
+                                if session.archived_at.is_some() {
+                                    suffix.push(' ');
+                                    suffix.push_str(&i18n.t(locale, "cli-session-archived"));
+                                }
                                 println!("{}\t{title}{suffix}", session.id);
                             }
                             Ok(())
@@ -586,6 +598,18 @@ async fn main() -> ExitCode {
                     let id = SessionId::new(id);
                     client.rename_session(&id, &title).await.map(|()| {
                         println!("{}", i18n.t(locale, "cli-session-renamed"));
+                    })
+                }
+                SessionCmd::Pin { id } => {
+                    let id = SessionId::new(id);
+                    client.set_session_pinned(&id, true).await.map(|()| {
+                        println!("{}", i18n.t(locale, "cli-session-pinned-done"));
+                    })
+                }
+                SessionCmd::Unpin { id } => {
+                    let id = SessionId::new(id);
+                    client.set_session_pinned(&id, false).await.map(|()| {
+                        println!("{}", i18n.t(locale, "cli-session-unpinned"));
                     })
                 }
                 SessionCmd::Archive { id } => {
@@ -682,16 +706,58 @@ async fn main() -> ExitCode {
         }
         Cmd::Project { action: ProjectCmd::List } => {
             let client = HttpSseTransport::new(ep);
+            let i18n = kith_i18n::I18n::global();
             match client.list_projects().await {
                 Ok(projects) => {
                     for project in projects {
-                        println!("{}	{}", project.id, project.root_path);
+                        let suffix = if project.pinned_at.is_some() {
+                            format!(" {}", i18n.t(locale, "cli-project-pinned"))
+                        } else {
+                            String::new()
+                        };
+                        println!("{}\t{}{suffix}", project.id, project.root_path);
                     }
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
                     let rendered = kith::localize_client_error(locale, &err);
-                    let msg = kith_i18n::I18n::global().t_args(
+                    let msg = i18n.t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Project { action: action @ (ProjectCmd::Pin { .. } | ProjectCmd::Unpin { .. }) } => {
+            let client = HttpSseTransport::new(ep);
+            let i18n = kith_i18n::I18n::global();
+            let (id, pinned) = match action {
+                ProjectCmd::Pin { id } => (id, true),
+                ProjectCmd::Unpin { id } => (id, false),
+                ProjectCmd::List | ProjectCmd::Sandbox { .. } => unreachable!(),
+            };
+            let project_id = ProjectId::new(id);
+            match client.set_project_pinned(&project_id, pinned).await {
+                Ok(_) => {
+                    let key = if pinned { "cli-project-pinned-done" } else { "cli-project-unpinned" };
+                    println!("{}", i18n.t(locale, key));
+                    ExitCode::SUCCESS
+                }
+                Err(kith_client::ClientError::NotFound(_)) => {
+                    let msg = i18n.t_args(
+                        locale,
+                        "cli-project-not-found",
+                        &[("project", kith_i18n::FluentValue::from(project_id.as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+                Err(err) => {
+                    let rendered = kith::localize_client_error(locale, &err);
+                    let msg = i18n.t_args(
                         locale,
                         "cli-error",
                         &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],

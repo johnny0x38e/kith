@@ -187,6 +187,7 @@ gpui_kit::assets::icon_assets!(
         MonitorSmartphone,
         PanelsTopLeft,
         Pencil,
+        Pin,
         Plug,
         PlugZap,
         Puzzle,

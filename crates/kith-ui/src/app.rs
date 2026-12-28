@@ -158,6 +158,8 @@ pub struct AppView {
     pub(super) projects: Vec<Project>,
     /// Projects folded in the sidebar (K-170).
     pub(super) collapsed_projects: HashSet<kith_protocol::ids::ProjectId>,
+    /// Whether the Pinned section is folded in the sidebar.
+    pub(super) collapsed_pinned: bool,
     /// Whether Kith Space is folded in the sidebar.
     pub(super) collapsed_space: bool,
     /// Whether the Projects section is folded in the sidebar.
@@ -566,6 +568,7 @@ impl AppView {
             archived_sessions: Vec::new(),
             projects: Vec::new(),
             collapsed_projects: HashSet::new(),
+            collapsed_pinned: false,
             collapsed_space: false,
             collapsed_project_list: false,
             collapsed_time_buckets: HashSet::new(),
@@ -1206,6 +1209,7 @@ impl AppView {
             file_refs: self.file_refs.clone(),
             tabs: self.tabs.clone(),
             collapsed_projects: self.collapsed_projects.clone(),
+            collapsed_pinned: self.collapsed_pinned,
             collapsed_space: self.collapsed_space,
             collapsed_project_list: self.collapsed_project_list,
             collapsed_time_buckets: self.collapsed_time_buckets.clone(),
@@ -1228,6 +1232,7 @@ impl AppView {
         self.link = view.link;
         self.tabs = view.tabs;
         self.collapsed_projects = view.collapsed_projects;
+        self.collapsed_pinned = view.collapsed_pinned;
         self.collapsed_space = view.collapsed_space;
         self.collapsed_project_list = view.collapsed_project_list;
         self.collapsed_time_buckets = view.collapsed_time_buckets;

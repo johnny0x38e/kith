@@ -233,10 +233,18 @@ pub(super) enum UiCmd {
         id: SessionId,
         archived: bool,
     },
+    PinSession {
+        id: SessionId,
+        pinned: bool,
+    },
     ListArchivedSessions,
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
     AddProject(String),
+    PinProject {
+        id: ProjectId,
+        pinned: bool,
+    },
     DeleteProject(ProjectId),
     BrowseWorkspace(u64),
     CompactSession(SessionId),
@@ -1222,6 +1230,17 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
+        UiCmd::PinSession { id, pinned } => {
+            match client.set_session_pinned(&id, pinned).await {
+                Ok(()) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Error(super::i18n::localize_client_error(&err)));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::ListArchivedSessions => {
             publish_archived(client, out).await;
             CmdEffect::Stay
@@ -1313,6 +1332,16 @@ async fn apply_cmd(
                         out.send(UiUpdate::ProjectAdded(added));
                         out.send(UiUpdate::Link(String::new()));
                     }
+                    Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
+                },
+                Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::PinProject { id, pinned } => {
+            match client.set_project_pinned(&id, pinned).await {
+                Ok(_) => match client.list_projects().await {
+                    Ok(projects) => out.send(UiUpdate::Projects(projects)),
                     Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
                 },
                 Err(err) => out.send(UiUpdate::Error(super::i18n::localize_client_error(&err))),
@@ -2126,10 +2155,18 @@ async fn watch_lists(client: HttpSseTransport, tx: UnboundedSender<(u64, UiUpdat
                             if let Ok(sessions) = client.list_sessions(None, Some(200)).await {
                                 out.send(UiUpdate::Sessions(sessions));
                             }
+                            if kind == kith_client::SummaryChangeKind::List
+                                && let Ok(projects) = client.list_projects().await
+                            {
+                                out.send(UiUpdate::Projects(projects));
+                            }
                         }
                         Ok(kith_client::ServiceSummaryEvent::Resync) => {
                             if let Ok(sessions) = client.list_sessions(None, Some(200)).await {
                                 out.send(UiUpdate::Sessions(sessions));
+                            }
+                            if let Ok(projects) = client.list_projects().await {
+                                out.send(UiUpdate::Projects(projects));
                             }
                         }
                         Err(err) => {

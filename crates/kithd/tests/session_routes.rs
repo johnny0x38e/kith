@@ -2638,3 +2638,100 @@ async fn web_search_config_routes_save_and_clear_key_without_returning_secret() 
     let raw_keys = std::fs::read_to_string(home.join(kith_paths::API_KEYS)).unwrap();
     assert!(!raw_keys.contains("TAVILY_API_KEY"));
 }
+
+#[tokio::test]
+async fn patch_session_pinned_orders_first_clears_on_archive_and_rejects_archived() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let first: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let second: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let (status, _) =
+        send_json(&app, Method::PATCH, &format!("/v1/sessions/{}", first.id), Some(json!({ "pinned": true })), None)
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = send_json(&app, Method::GET, "/v1/sessions", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(listed.sessions[0].id, first.id);
+    assert!(listed.sessions[0].pinned_at.is_some());
+    assert_eq!(listed.sessions[1].id, second.id);
+    assert_eq!(listed.sessions[1].pinned_at, None);
+
+    // Archiving clears pinned_at, and pinning an archived session returns 409.
+    let (status, _) =
+        send_json(&app, Method::PATCH, &format!("/v1/sessions/{}", first.id), Some(json!({ "archived": true })), None)
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = send_json(&app, Method::GET, "/v1/sessions?include_archived=true", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    let archived = listed.sessions.iter().find(|s| s.id == first.id).unwrap();
+    assert!(archived.archived_at.is_some());
+    assert_eq!(archived.pinned_at, None);
+
+    let (status, _) =
+        send_json(&app, Method::PATCH, &format!("/v1/sessions/{}", first.id), Some(json!({ "pinned": true })), None)
+            .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn patch_project_pinned_sets_clears_and_orders_pinned_first() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/projects", Some(json!({ "path": dir_a.path() })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project_a: kith_protocol::model::Project = serde_json::from_value(body).unwrap();
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/projects", Some(json!({ "path": dir_b.path() })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project_b: kith_protocol::model::Project = serde_json::from_value(body).unwrap();
+
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/projects/{}", project_a.id),
+        Some(json!({ "pinned": true })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pinned_a: kith_protocol::model::Project = serde_json::from_value(body).unwrap();
+    assert!(pinned_a.pinned_at.is_some());
+    assert_eq!(pinned_a.last_used_at, project_a.last_used_at);
+
+    let (status, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed: ListProjectsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(listed.projects[0].id, project_a.id);
+    assert!(listed.projects[0].pinned_at.is_some());
+    assert_eq!(listed.projects[1].id, project_b.id);
+    assert_eq!(listed.projects[1].pinned_at, None);
+
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/projects/{}", project_a.id),
+        Some(json!({ "pinned": false })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let unpinned_a: kith_protocol::model::Project = serde_json::from_value(body).unwrap();
+    assert_eq!(unpinned_a.pinned_at, None);
+    assert_eq!(unpinned_a.last_used_at, project_a.last_used_at);
+}

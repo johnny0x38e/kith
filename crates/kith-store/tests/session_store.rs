@@ -784,3 +784,86 @@ async fn rewind_session_before_moves_leaf_preserves_old_branch_and_returns_image
     assert!(rebuilt.is_empty());
     assert!(images.is_empty());
 }
+
+#[test]
+fn project_pinning_preserves_last_used_at_and_orders_pinned_first() {
+    let store = Store::open_in_memory().unwrap();
+    let repo = ProjectRepository::new(&store.conn);
+    let p1 = ProjectId::new("p1");
+    let p2 = ProjectId::new("p2");
+    let p3 = ProjectId::new("p3");
+    repo.create(&p1, "/p1", "one", 100).unwrap();
+    repo.create(&p2, "/p2", "two", 200).unwrap();
+    repo.create(&p3, "/p3", "three", 300).unwrap();
+
+    assert!(repo.set_pinned(&p1, Some(1000)).unwrap());
+    assert!(repo.set_pinned(&p2, Some(2000)).unwrap());
+    assert!(!repo.set_pinned(&ProjectId::new("missing"), Some(3000)).unwrap());
+
+    let fetched = repo.get(&p1).unwrap().unwrap();
+    assert_eq!(fetched.pinned_at, Some(1000));
+    assert_eq!(fetched.last_used_at, 100);
+
+    let ordered: Vec<_> = repo.list().unwrap().into_iter().map(|p| p.id.as_str().to_owned()).collect();
+    assert_eq!(ordered, vec!["p2", "p1", "p3"]);
+
+    assert!(repo.set_pinned(&p2, None).unwrap());
+    assert_eq!(repo.get(&p2).unwrap().unwrap().last_used_at, 200);
+    let ordered: Vec<_> = repo.list().unwrap().into_iter().map(|p| p.id.as_str().to_owned()).collect();
+    assert_eq!(ordered, vec!["p1", "p3", "p2"]);
+}
+
+#[test]
+fn session_pinning_preserves_updated_at_orders_pinned_first_and_clears_on_archive() {
+    let store = Store::open_in_memory().unwrap();
+    let project = ProjectId::new("project");
+    ProjectRepository::new(&store.conn).create(&project, "/repo", "repo", 100).unwrap();
+    let repo = SessionRepository::new(&store.conn);
+    let make = |id: &str, parent: Option<&SessionId>, created_at: i64| {
+        let sid = SessionId::new(id);
+        repo.create(NewSessionRecord {
+            id: &sid,
+            project_id: Some(&project),
+            parent_session_id: parent,
+            subagent: parent.map(|_| "explore"),
+            cwd: Some("/repo"),
+            model: Some("mock-1"),
+            permission_mode: PermissionMode::Ask,
+            config: Default::default(),
+            created_at,
+        })
+        .unwrap();
+        sid
+    };
+    let s1 = make("s1", None, 100);
+    let s2 = make("s2", None, 200);
+    let _s3 = make("s3", None, 300);
+    let child = make("child", Some(&s1), 400);
+
+    assert!(repo.set_pinned(&s1, Some(1000)).unwrap());
+    assert!(repo.set_pinned(&s2, Some(2000)).unwrap());
+    assert!(!repo.set_pinned(&SessionId::new("missing"), Some(3000)).unwrap());
+    assert!(matches!(repo.set_pinned(&child, Some(3000)), Err(StoreError::Invalid(_))));
+
+    let fetched = repo.get(&s1).unwrap().unwrap();
+    assert_eq!(fetched.pinned_at, Some(1000));
+    assert_eq!(fetched.updated_at, 100);
+
+    let ordered: Vec<_> =
+        repo.list_with_archived(None, false, 50).unwrap().into_iter().map(|s| s.id.as_str().to_owned()).collect();
+    assert_eq!(ordered, vec!["s2", "s1", "s3"]);
+
+    // Archiving clears pinned_at, and pinning an archived session returns Conflict.
+    assert!(repo.set_archived(&s2, Some(5000), 5000).unwrap());
+    let archived = repo.get(&s2).unwrap().unwrap();
+    assert_eq!(archived.archived_at, Some(5000));
+    assert_eq!(archived.pinned_at, None);
+    assert!(matches!(repo.set_pinned(&s2, Some(6000)), Err(StoreError::Conflict(_))));
+
+    // Unpinning keeps updated_at untouched.
+    assert!(repo.set_pinned(&s1, None).unwrap());
+    assert_eq!(repo.get(&s1).unwrap().unwrap().updated_at, 100);
+    let ordered: Vec<_> =
+        repo.list_with_archived(None, false, 50).unwrap().into_iter().map(|s| s.id.as_str().to_owned()).collect();
+    assert_eq!(ordered, vec!["s3", "s1"]);
+}

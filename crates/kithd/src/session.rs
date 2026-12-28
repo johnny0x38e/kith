@@ -2200,6 +2200,18 @@ impl SessionManager {
         Ok(())
     }
 
+    pub async fn set_session_pinned(&self, session_id: &SessionId, pinned: bool) -> Result<(), SessionError> {
+        let sid = session_id.clone();
+        let pinned_at = pinned.then_some(now_ms());
+        let changed =
+            self.inner.store.call(move |s| SessionRepository::new(&s.conn).set_pinned(&sid, pinned_at)).await?;
+        if !changed {
+            return Err(SessionError::NotFound("session"));
+        }
+        self.notify_summary(SummaryChange::list(session_id.clone()));
+        Ok(())
+    }
+
     pub async fn delete_session(&self, session_id: &SessionId) -> Result<(), SessionError> {
         {
             let ctrl = {
@@ -2934,6 +2946,29 @@ impl SessionManager {
             })
             .await
             .map_err(SessionError::from)
+    }
+
+    /// Pin or unpin a project without changing `last_used_at`.
+    pub async fn set_project_pinned(
+        &self,
+        project_id: &ProjectId,
+        pinned: bool,
+    ) -> Result<kith_protocol::model::Project, SessionError> {
+        let pid = project_id.clone();
+        let pinned_at = pinned.then_some(now_ms());
+        let project = self
+            .inner
+            .store
+            .call(move |s| {
+                let repo = ProjectRepository::new(&s.conn);
+                if !repo.set_pinned(&pid, pinned_at)? {
+                    return Err(StoreError::NotFound("project"));
+                }
+                repo.get(&pid)?.ok_or(StoreError::NotFound("project"))
+            })
+            .await?;
+        self.notify_summary(SummaryChange::list(SessionId::new("")));
+        Ok(project)
     }
 
     /// What the next turn would send to the model: tool schemas, system prompt sections, skills,

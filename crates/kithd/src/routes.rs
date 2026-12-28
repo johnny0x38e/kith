@@ -211,6 +211,9 @@ pub struct UpdateProjectRequest {
     /// `inherit` follows `[memory] global`. Absent leaves it unchanged.
     #[serde(default)]
     pub use_global_memory: Option<kith_protocol::config::ProjectSandboxSetting>,
+    /// Pin (`true`) or unpin (`false`) the project. Absent leaves it unchanged.
+    #[serde(default)]
+    pub pinned: Option<bool>,
 }
 
 /// Query parameters for `GET /v1/sessions`.
@@ -232,6 +235,8 @@ pub struct UpdateSessionRequest {
     pub title: Option<String>,
     #[serde(default)]
     pub archived: Option<bool>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
 }
 
 /// Summary row returned inside `GET /v1/sessions`.
@@ -243,6 +248,8 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_generating: bool,
     pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub pinned_at: Option<i64>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
@@ -682,7 +689,8 @@ async fn update_project(
     Json(req): Json<UpdateProjectRequest>,
 ) -> Result<Json<Project>, ApiError> {
     let project_id = ProjectId::new(id);
-    if req.sandbox.is_none() && req.memory_enabled.is_none() && req.use_global_memory.is_none() {
+    if req.sandbox.is_none() && req.memory_enabled.is_none() && req.use_global_memory.is_none() && req.pinned.is_none()
+    {
         return Err(ApiError::BadRequest("nothing to update".into()));
     }
     let mut project = None;
@@ -694,6 +702,9 @@ async fn update_project(
     }
     if let Some(setting) = req.use_global_memory {
         project = Some(state.sessions.set_project_use_global_memory(&project_id, setting.override_value()).await?);
+    }
+    if let Some(pinned) = req.pinned {
+        project = Some(state.sessions.set_project_pinned(&project_id, pinned).await?);
     }
     project.ok_or_else(|| ApiError::BadRequest("nothing to update".into())).map(Json)
 }
@@ -1044,6 +1055,9 @@ async fn update_session(
     if let Some(archived) = request.archived {
         state.sessions.set_session_archived(&session, archived).await?;
     }
+    if let Some(pinned) = request.pinned {
+        state.sessions.set_session_pinned(&session, pinned).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1079,6 +1093,7 @@ async fn list_sessions(
                 title: m.title,
                 title_generating,
                 archived_at: m.archived_at,
+                pinned_at: m.pinned_at,
                 cwd: m.cwd,
                 model: m.model,
                 permission_mode: m.permission_mode,
@@ -1538,6 +1553,7 @@ async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiEr
                 title: m.title,
                 title_generating,
                 archived_at: m.archived_at,
+                pinned_at: m.pinned_at,
                 cwd: m.cwd,
                 model: m.model,
                 permission_mode: m.permission_mode,

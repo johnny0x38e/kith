@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Add server-persisted session and project pinning (`pinned_at` in SQLite, `pinned` on `PATCH /v1/sessions/{id}` and `PATCH /v1/projects/{id}`): pinning does not alter `updated_at` or `last_used_at`, archiving clears `pinned_at`, and archived or subagent sessions cannot be pinned. Show pinned sessions in a collapsible top Pinned sidebar section ordered by `pinned_at DESC` (removed from other groups to avoid duplicates), keep pinned projects at the top of Projects ordered by `pinned_at DESC`, surface pinned sessions first in the command palette with a pin icon, bundle Lucide `Pin` on desktop and Web, and add `kith session pin|unpin` and `kith project pin|unpin`.
 - Add structured hover cards (`detail_tooltip`) for sidebar sessions (full title plus status-dot, folder, and clock metadata rows) and service cards (globe address, OS, server-icon `kithd` version, and optional status-dot rows without repeating the service name); add a matching clock icon to the conversation history preview timestamp.
 - Add inline `/` command and `@` reference completion to desktop and mobile composers, including the draft page. `/` lists built-in commands (`/new`, `/mode`, `/compact`, `/fork`, `/rewind`, `/settings`), custom `commands/*.md`, and enabled skills; `@` lists built-in and custom subagents plus workspace files and directories (with subsequence fuzzy matching via `Browse::ProjectSearch` and `Browse::Search`). Add `GET /v1/extensions` (optional `project_id`) and expand `/<skill>` server-side only when the skill is enabled and not shadowed by a custom command.
 - Keep task previews inside the composer tray, align task rows with file rows, and use danger-colored stop buttons. Task tabs separate commands, output, activity, and summaries.
@@ -173,6 +174,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 新增服务端持久化的会话与项目置顶功能（SQLite `pinned_at` 列、`PATCH /v1/sessions/{id}` 与 `PATCH /v1/projects/{id}` 支持 `pinned` 字段）：置顶与取消置顶不修改 `updated_at` / `last_used_at`，归档会话自动清除 `pinned_at`，禁止置顶已归档或子会话。侧栏顶部新增可折叠的「置顶」分组（按置顶时间倒序跨项目聚合，不再在原分组重复显示），置顶项目按置顶时间倒序排在项目列表最前，命令面板将置顶会话排在前面并显示图钉图标，桌面端和 Web 打包 Lucide `Pin` 图标，CLI 新增 `kith session pin|unpin` 和 `kith project pin|unpin`。
 - 侧栏会话和左下角服务卡片改用结构化悬停卡片（会话展示完整标题以及状态圆点、文件夹、时钟元信息行；服务卡片不重复显示服务名，直接展示地址、系统、带服务器图标的 `kithd` 版本和可选状态圆点），并在对话历史导航预览时间前补充时钟图标。
 - 桌面端与移动端输入框新增内联 `/` 命令与 `@` 引用补全，并支持草稿页。`/` 列出内置命令（`/new`、`/mode`、`/compact`、`/fork`、`/rewind`、`/settings`）、自定义 `commands/*.md` 和已开启的 skills；`@` 列出内置与自定义 subagent 以及工作区文件和目录（`Browse::Search` 与新增的 `Browse::ProjectSearch` 支持子序列模糊匹配）。新增 `GET /v1/extensions`（可选 `project_id`）；服务端在没有同名自定义命令时把已开启的 `/<skill>` 展开为调用 `skill` 工具的提示。
 - 任务详情在输入框托盘内限高预览，右侧任务行与文件行对齐，停止按钮统一使用危险色。任务标签页按内容分区展示命令、输出、过程和摘要。

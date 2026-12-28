@@ -8,7 +8,7 @@ use kith_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const PROJECT_COLUMNS: &str =
-    "id, root_path, name, sandbox_override, memory_enabled, use_global_memory, created_at, last_used_at";
+    "id, root_path, name, sandbox_override, memory_enabled, use_global_memory, pinned_at, created_at, last_used_at";
 
 pub struct ProjectRepository<'a> {
     conn: &'a Connection,
@@ -57,10 +57,18 @@ impl<'a> ProjectRepository<'a> {
     }
 
     pub fn list(&self) -> Result<Vec<Project>, StoreError> {
-        let mut stmt =
-            self.conn.prepare(&format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY last_used_at DESC, id"))?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY (pinned_at IS NULL), pinned_at DESC, last_used_at DESC, id"
+        ))?;
         let projects = stmt.query_map([], project_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(projects)
+    }
+
+    /// Pin or unpin a project without changing `last_used_at`.
+    pub fn set_pinned(&self, id: &ProjectId, pinned_at: Option<i64>) -> Result<bool, StoreError> {
+        let count =
+            self.conn.execute("UPDATE projects SET pinned_at = ?1 WHERE id = ?2", params![pinned_at, id.as_str()])?;
+        Ok(count != 0)
     }
 
     /// `None` clears the override so the project follows the global sandbox switch.
@@ -156,8 +164,9 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         sandbox: tri_bool(row, 3)?,
         memory_enabled: row.get::<_, i64>(4)? != 0,
         use_global_memory: tri_bool(row, 5)?,
-        created_at: row.get(6)?,
-        last_used_at: row.get(7)?,
+        pinned_at: row.get(6)?,
+        created_at: row.get(7)?,
+        last_used_at: row.get(8)?,
     })
 }
 

@@ -227,10 +227,18 @@ pub(super) enum UiCmd {
         id: SessionId,
         archived: bool,
     },
+    PinSession {
+        id: SessionId,
+        pinned: bool,
+    },
     ListArchivedSessions,
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
     AddProject(String),
+    PinProject {
+        id: ProjectId,
+        pinned: bool,
+    },
     DeleteProject(ProjectId),
     BrowseWorkspace(u64),
     CompactSession(SessionId),
@@ -1404,6 +1412,17 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
+        UiCmd::PinSession { id, pinned } => {
+            match client.set_session_pinned(&id, pinned).await {
+                Ok(()) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        report_error(out, err);
+                    }
+                }
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::ListArchivedSessions => {
             publish_archived(client, out).await;
             CmdEffect::Stay
@@ -1510,6 +1529,16 @@ async fn apply_cmd(
                         out.send(UiUpdate::ProjectAdded(added));
                         out.send(UiUpdate::Link(String::new()));
                     }
+                    Err(err) => report_error(out, err),
+                },
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::PinProject { id, pinned } => {
+            match client.set_project_pinned(&id, pinned).await {
+                Ok(_) => match client.list_projects().await {
+                    Ok(projects) => out.send(UiUpdate::Projects(projects)),
                     Err(err) => report_error(out, err),
                 },
                 Err(err) => report_error(out, err),

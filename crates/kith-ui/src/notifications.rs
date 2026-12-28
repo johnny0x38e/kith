@@ -301,6 +301,7 @@ mod tests {
             title: Some(title.into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),

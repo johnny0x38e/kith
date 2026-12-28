@@ -10,6 +10,7 @@ use super::transcript::Transcript;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -89,6 +90,65 @@ impl<'a> TaskItem<'a> {
             Self::Todo(_) => IconName::CircleCheck,
         };
         Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted)
+    }
+
+    /// Leading icon for a row in the right-hand Tasks panel.
+    /// Todos reflect status directly so the row does not repeat a trailing status label.
+    pub(super) fn row_leading(self, theme: &Theme) -> AnyElement {
+        match self {
+            Self::Todo(item) => match item.status {
+                TodoStatus::Completed => Icon::new(IconName::Check)
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(theme.kit().text_muted)
+                    .into_any_element(),
+                TodoStatus::InProgress => Spinner::new().xsmall().color(theme.primary).into_any_element(),
+                TodoStatus::Pending => div()
+                    .flex_none()
+                    .size(px(6.))
+                    .mx(px(4.))
+                    .rounded_full()
+                    .bg(theme.kit().text_muted.opacity(0.5))
+                    .into_any_element(),
+            },
+            Self::Shell(_) | Self::Subagent(_) => self.icon(theme).into_any_element(),
+        }
+    }
+
+    pub(super) fn row_label_color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Todo(item) if item.status == TodoStatus::Completed => theme.kit().text_muted,
+            _ => theme.foreground,
+        }
+    }
+
+    /// Compact trailing status indicator for a row in the right-hand Tasks panel.
+    /// Shows text only when stopped or failed; running and completed stay icon-only.
+    pub(super) fn row_trailing(self, theme: &Theme) -> Option<AnyElement> {
+        let status = match self {
+            Self::Todo(_) => return None,
+            Self::Shell(item) => item.status(),
+            Self::Subagent(run) => run.status,
+        };
+        match status {
+            TaskStatus::Running => Some(Spinner::new().xsmall().color(theme.primary).into_any_element()),
+            TaskStatus::Completed => Some(
+                Icon::new(IconName::Check)
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(theme.kit().text_faint)
+                    .into_any_element(),
+            ),
+            TaskStatus::Failed => Some(
+                div().flex_none().text_caption().text_color(theme.danger).child(t(status.key())).into_any_element(),
+            ),
+            TaskStatus::Stopped => Some(
+                div()
+                    .flex_none()
+                    .text_caption()
+                    .text_color(theme.kit().text_muted)
+                    .child(t(status.key()))
+                    .into_any_element(),
+            ),
+        }
     }
 
     pub(super) fn status(self, theme: &Theme) -> Div {

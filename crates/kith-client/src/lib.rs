@@ -246,6 +246,8 @@ pub struct SessionSummary {
     pub title_generating: bool,
     #[serde(default)]
     pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub pinned_at: Option<i64>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,

@@ -380,11 +380,19 @@ impl AppView {
                 }
             }
         }
+        // Show pinned sessions first (most recently pinned first), keeping relative order otherwise.
+        palette_sessions.sort_by(|(_, a, _), (_, b, _)| match (a.pinned_at, b.pinned_at) {
+            (Some(ap), Some(bp)) => bp.cmp(&ap),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
         let (session_items, session_ids): (Vec<_>, Vec<_>) = palette_sessions
             .into_iter()
             .map(|(service, session, project_label)| {
                 let id = session.id.clone();
                 let title = session_label(&session);
+                let is_pinned = session.pinned_at.is_some();
                 #[cfg(feature = "gpui")]
                 let shown = super::live::service_key(&self.server);
                 #[cfg(not(feature = "gpui"))]
@@ -405,6 +413,10 @@ impl AppView {
                             Icon::new(gpui_kit::component::IconName::Check)
                                 .size(px(tokens::ICON_SIZE_SMALL))
                                 .text_color(theme.primary)
+                        } else if is_pinned {
+                            Icon::new(gpui_kit::assets::IconName::Pin)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.kit().text_muted)
                         } else {
                             Icon::new(gpui_kit::assets::IconName::MessageSquare)
                                 .size(px(tokens::ICON_SIZE_SMALL))
@@ -575,6 +587,7 @@ mod tests {
                         title: Some("Review".into()),
                         title_generating: false,
                         archived_at: None,
+                        pinned_at: None,
                         cwd: None,
                         model: None,
                         permission_mode: Default::default(),

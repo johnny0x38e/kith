@@ -181,8 +181,8 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
         conn.execute_batch(
-            "INSERT INTO projects VALUES ('p1','/repo1','repo1',NULL,1,NULL,0,0);
-             INSERT INTO projects VALUES ('p2','/repo2','repo2',NULL,1,NULL,0,0);
+            "INSERT INTO projects(id,root_path,name,created_at,last_used_at) VALUES ('p1','/repo1','repo1',0,0);
+             INSERT INTO projects(id,root_path,name,created_at,last_used_at) VALUES ('p2','/repo2','repo2',0,0);
              INSERT INTO sessions(id,project_id,created_at,updated_at) VALUES ('s1','p1',0,0);
              INSERT INTO sessions(id,project_id,created_at,updated_at) VALUES ('s2','p2',0,0);",
         )

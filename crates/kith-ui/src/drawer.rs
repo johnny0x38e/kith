@@ -875,12 +875,20 @@ impl AppView {
                     .hover(|style| style.bg(theme.sidebar_accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_content(kind.clone(), cx)))
             })
-            .child(item.icon(&theme))
-            .child(div().flex_1().min_w_0().truncate().text_ui_small().child(item.label()))
+            .child(item.row_leading(&theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ui_small()
+                    .text_color(item.row_label_color(&theme))
+                    .child(item.label()),
+            )
             .when_some(item.elapsed(), |row, secs| {
                 row.child(super::prompt_cards::process_elapsed(("panel-task-elapsed", index), secs, &theme))
             })
-            .child(item.status(&theme))
+            .children(item.row_trailing(&theme))
             .when_some(stop, |row, button| {
                 row.child(
                     div()
@@ -1249,6 +1257,7 @@ mod tests {
             title: Some(id.into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: Some(cwd.display().to_string()),
             model: None,
             permission_mode: Default::default(),

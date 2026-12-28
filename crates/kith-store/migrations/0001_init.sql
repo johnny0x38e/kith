@@ -1,6 +1,7 @@
 -- Timestamps are Unix milliseconds.
 
 -- A unique root_path groups sessions under one project. last_used_at tracks recency.
+-- pinned_at marks pinned projects and orders them most recently pinned first.
 -- NULL sandbox_override and use_global_memory inherit the corresponding global settings.
 -- memory_enabled controls the project memory layer independently of global memory.
 CREATE TABLE projects (
@@ -10,13 +11,14 @@ CREATE TABLE projects (
   sandbox_override  TEXT CHECK (sandbox_override IS NULL OR sandbox_override IN ('on', 'off')),
   memory_enabled    INTEGER NOT NULL DEFAULT 1 CHECK (memory_enabled IN (0, 1)),
   use_global_memory TEXT CHECK (use_global_memory IS NULL OR use_global_memory IN ('on', 'off')),
+  pinned_at         INTEGER,
   created_at        INTEGER NOT NULL,
   last_used_at      INTEGER NOT NULL
 );
 
 -- A session can run without a project. cwd records its working directory.
--- Child sessions name their subagent and are deleted with their parent. Archiving sets
--- archived_at and keeps the conversation available for later use.
+-- Archiving sets archived_at, clears pinned_at, and keeps the conversation available for later use.
+-- pinned_at marks pinned top-level sessions and orders them most recently pinned first.
 -- config stores Config as JSON. permission_mode controls tool approval.
 -- leaf_entry_id selects the active branch. last_event_seq tracks the separate event stream.
 CREATE TABLE sessions (
@@ -26,6 +28,7 @@ CREATE TABLE sessions (
   subagent          TEXT,
   title             TEXT,
   archived_at       INTEGER,
+  pinned_at         INTEGER,
   cwd               TEXT,
   provider          TEXT,
   model             TEXT,

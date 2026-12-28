@@ -261,6 +261,12 @@ impl FetchSse {
         Ok(())
     }
 
+    pub async fn set_session_pinned(&self, session: &SessionId, pinned: bool) -> Result<(), ClientError> {
+        self.request("PATCH", &format!("/v1/sessions/{session}"), Some(json!({ "pinned": pinned })), None, None)
+            .await?;
+        Ok(())
+    }
+
     pub async fn delete_session(&self, session: &SessionId) -> Result<(), ClientError> {
         self.request("DELETE", &format!("/v1/sessions/{session}"), None, None, None).await?;
         Ok(())
@@ -622,6 +628,10 @@ impl FetchSse {
         setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "use_global_memory": setting }))).await
+    }
+
+    pub async fn set_project_pinned(&self, project: &ProjectId, pinned: bool) -> Result<Project, ClientError> {
+        self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "pinned": pinned }))).await
     }
 
     pub async fn session_context(&self, session: &SessionId) -> Result<SessionContext, ClientError> {

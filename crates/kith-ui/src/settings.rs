@@ -4412,6 +4412,7 @@ mod tests {
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
+            pinned_at: None,
             created_at: 0,
             last_used_at: 10,
         };
@@ -4422,6 +4423,7 @@ mod tests {
             sandbox: Some(false),
             memory_enabled: false,
             use_global_memory: Some(true),
+            pinned_at: None,
             created_at: 0,
             last_used_at: 20,
         };
@@ -4772,6 +4774,7 @@ mod tests {
                 sandbox: None,
                 memory_enabled: true,
                 use_global_memory: None,
+                pinned_at: None,
                 created_at: 0,
                 last_used_at: 10,
             };

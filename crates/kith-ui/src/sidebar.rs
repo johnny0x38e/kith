@@ -110,6 +110,15 @@ fn session_detail_tooltip(
     DetailTooltip { title: Some(session_label(session).into()), rows }
 }
 
+pub(super) fn sort_pinned_sessions(sessions: &mut [SessionSummary]) {
+    sessions.sort_by(|a, b| {
+        b.pinned_at
+            .cmp(&a.pinned_at)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
+}
+
 pub(super) fn sort_sessions(sessions: &mut [SessionSummary], sort_by: SidebarSortBy, order: SidebarSortOrder) {
     sessions.sort_by(|a, b| {
         let cmp = match sort_by {
@@ -132,6 +141,17 @@ pub(super) fn sort_projects(
     order: SidebarSortOrder,
 ) {
     projects.sort_by(|a, b| {
+        match (a.pinned_at, b.pinned_at) {
+            (Some(ap), Some(bp)) => {
+                return bp
+                    .cmp(&ap)
+                    .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+                    .then_with(|| a.id.as_str().cmp(b.id.as_str()));
+            }
+            (Some(_), None) => return std::cmp::Ordering::Less,
+            (None, Some(_)) => return std::cmp::Ordering::Greater,
+            (None, None) => {}
+        }
         let cmp = match sort_by {
             SidebarSortBy::Updated => {
                 let latest = |project: &Project| {
@@ -676,6 +696,22 @@ impl AppView {
         }
     }
 
+    fn pinned_collapsed(&self, key: &str) -> bool {
+        #[cfg(feature = "gpui")]
+        {
+            let shown = super::live::service_key(&self.server);
+            if key == shown {
+                return self.collapsed_pinned;
+            }
+            self.service_views.get(key).is_some_and(|view| view.collapsed_pinned)
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            let _ = key;
+            self.collapsed_pinned
+        }
+    }
+
     fn space_collapsed(&self, key: &str) -> bool {
         #[cfg(feature = "gpui")]
         {
@@ -740,11 +776,15 @@ impl AppView {
         }
     }
 
-    /// Ensure the active session is visible if its sidebar group exceeds the preview limit.
+    /// Ensure the active session is visible if its sidebar group is collapsed or past the preview limit.
     pub(super) fn reveal_session_in_sidebar(&mut self, id: &SessionId) {
         let Some(target) = self.sessions.iter().find(|s| &s.id == id).cloned() else {
             return;
         };
+        if target.pinned_at.is_some() {
+            self.collapsed_pinned = false;
+            return;
+        }
         let group_by = self.ui_prefs.sidebar_group_by;
         let sort_by = self.ui_prefs.sidebar_sort_by;
         let order = self.ui_prefs.sidebar_sort_order;
@@ -754,10 +794,21 @@ impl AppView {
                 if let Some(pid) = target.project_id.clone() {
                     (
                         format!("project:{pid}"),
-                        self.sessions.iter().filter(|s| s.project_id.as_ref() == Some(&pid)).cloned().collect(),
+                        self.sessions
+                            .iter()
+                            .filter(|s| s.pinned_at.is_none() && s.project_id.as_ref() == Some(&pid))
+                            .cloned()
+                            .collect(),
                     )
                 } else {
-                    ("space".to_owned(), self.sessions.iter().filter(|s| s.project_id.is_none()).cloned().collect())
+                    (
+                        "space".to_owned(),
+                        self.sessions
+                            .iter()
+                            .filter(|s| s.pinned_at.is_none() && s.project_id.is_none())
+                            .cloned()
+                            .collect(),
+                    )
                 }
             }
             SidebarGroupBy::Time => {
@@ -767,7 +818,10 @@ impl AppView {
                 let rows = self
                     .sessions
                     .iter()
-                    .filter(|s| time_bucket_at(session_sort_timestamp(s, sort_by), now, offset) == bucket)
+                    .filter(|s| {
+                        s.pinned_at.is_none()
+                            && time_bucket_at(session_sort_timestamp(s, sort_by), now, offset) == bucket
+                    })
                     .cloned()
                     .collect();
                 (format!("bucket:{}", bucket.key()), rows)
@@ -813,6 +867,77 @@ impl AppView {
         div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(button).into_any_element()
     }
 
+    fn pinned_sidebar_group(
+        &self,
+        pinned: Vec<SessionSummary>,
+        service_id: Option<String>,
+        key: &str,
+        view: &WeakEntity<Self>,
+        theme: &Theme,
+    ) -> SidebarSectionGroup {
+        let collapsed = self.pinned_collapsed(key);
+        let (running, waiting) = list_badges(&pinned, &self.compacting);
+        let toggle_service = service_id.clone();
+        let header_theme = theme.clone();
+        let header_id = SharedString::from(format!("pinned-{key}"));
+        let header_view = view.clone();
+        let header: SectionHeader = Rc::new(move |_, _| {
+            let toggle_view = header_view.clone();
+            let toggle_service = toggle_service.clone();
+            let badge_theme = header_theme.clone();
+            h_flex()
+                .id(header_id.clone())
+                .test_support()
+                .w_full()
+                .h(px(tokens::SIDEBAR_SECTION_ROW_HEIGHT))
+                .px(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_2))
+                .items_center()
+                .cursor_pointer()
+                .text_ui()
+                .text_color(badge_theme.kit().text_muted)
+                .on_click(move |_, _, cx| {
+                    let _ =
+                        toggle_view.update(cx, |this, cx| this.toggle_pinned_on_service(toggle_service.clone(), cx));
+                })
+                .child(div().min_w_0().truncate().child(t("sidebar-pinned")))
+                .child(
+                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                        .flex_none()
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(badge_theme.kit().text_muted),
+                )
+                .child(div().flex_1())
+                .when(collapsed && running > 0, |row| {
+                    row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
+                })
+                .when(collapsed && waiting > 0, |row| {
+                    row.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &badge_theme))
+                })
+                .into_any_element()
+        });
+        let pinned_sessions = (!collapsed).then(|| SessionRows {
+            rows: pinned,
+            service: service_id,
+            service_key: key.to_owned(),
+            group_key: None,
+            show_project_in_tip: true,
+            view: view.clone(),
+        });
+        SidebarSectionGroup::new(
+            t("sidebar-pinned"),
+            SidebarBlocks {
+                sections: vec![SidebarSection {
+                    header: None,
+                    custom_header: Some(header),
+                    sessions: pinned_sessions,
+                    sessions_collapsed: false,
+                }],
+            },
+        )
+        .hide_header()
+    }
+
     fn project_sidebar_groups(
         &self,
         service_id: Option<String>,
@@ -822,12 +947,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<SidebarSectionGroup> {
         let key = key.to_owned();
-        let (mut sessions, mut projects, _) = self.lists_for_service(&key);
+        let (all_sessions, mut projects, _) = self.lists_for_service(&key);
         let group_by = self.ui_prefs.sidebar_group_by;
         let sort_by = self.ui_prefs.sidebar_sort_by;
         let order = self.ui_prefs.sidebar_sort_order;
+        // Compute project recency from all sessions (including pinned) so pinning does not lower a project's rank.
+        sort_projects(&mut projects, &all_sessions, sort_by, order);
+        let (mut pinned, mut sessions): (Vec<SessionSummary>, Vec<SessionSummary>) =
+            all_sessions.into_iter().partition(|session| session.pinned_at.is_some());
+        sort_pinned_sessions(&mut pinned);
         sort_sessions(&mut sessions, sort_by, order);
-        sort_projects(&mut projects, &sessions, sort_by, order);
+        let pinned_group =
+            (!pinned.is_empty()).then(|| self.pinned_sidebar_group(pinned, service_id.clone(), &key, view, theme));
 
         let add_project_view = view.clone();
         let add_service = service_id.clone();
@@ -982,9 +1113,12 @@ impl AppView {
                 sessions_collapsed: false,
             }];
             all_sections.append(&mut body_sections);
-            return vec![
-                SidebarSectionGroup::new(header_label, SidebarBlocks { sections: all_sections }).hide_header(),
-            ];
+            let mut groups = Vec::new();
+            if let Some(group) = pinned_group {
+                groups.push(group);
+            }
+            groups.push(SidebarSectionGroup::new(header_label, SidebarBlocks { sections: all_sections }).hide_header());
+            return groups;
         }
 
         let mut sections = Vec::new();
@@ -993,6 +1127,7 @@ impl AppView {
             for (project_ix, project) in projects.iter().enumerate() {
                 let collapsed = self.project_collapsed(&key, &project.id);
                 let (running, waiting) = project_badges(&sessions, &project.id, &self.compacting);
+                let is_pinned = project.pinned_at.is_some();
                 let toggle_id = project.id.clone();
                 let toggle_service = service_id.clone();
                 let suffix_project = project.clone();
@@ -1005,6 +1140,7 @@ impl AppView {
                 let actions_group: SharedString = format!("project-actions-{key}-{}", project.id).into();
                 let suffix_group = actions_group.clone();
                 let header_theme = theme.clone();
+                let pin_id = SharedString::from(format!("project-pin-icon-{key}-{}", project.id));
                 let header = SidebarMenuItem::new(project.name.clone())
                     .id(SharedString::from(format!("project-{key}-{}", project.id)))
                     .rounded(px(tokens::CONTROL_RADIUS))
@@ -1022,9 +1158,19 @@ impl AppView {
                         let new_view = suffix_view.clone();
                         let badge_theme = header_theme.clone();
                         let new_service = new_service.clone();
+                        let pin_id = pin_id.clone();
                         h_flex()
                             .gap_1()
                             .items_center()
+                            .when(is_pinned, |row| {
+                                row.child(
+                                    div().id(pin_id).test_support().flex_none().child(
+                                        Icon::new(gpui_kit::assets::IconName::Pin)
+                                            .size(px(tokens::ICON_SIZE_SMALL))
+                                            .text_color(badge_theme.kit().text_faint),
+                                    ),
+                                )
+                            })
                             .when(collapsed && running > 0, |row| {
                                 row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
                             })
@@ -1088,6 +1234,9 @@ impl AppView {
         let unassigned: Vec<SessionSummary> =
             sessions.iter().filter(|session| session.project_id.is_none()).cloned().collect();
         let mut groups = Vec::new();
+        if let Some(group) = pinned_group {
+            groups.push(group);
+        }
         if !unassigned.is_empty() {
             let collapsed = self.space_collapsed(&key);
             let (running, waiting) = space_badges(&sessions, &self.compacting);
@@ -1326,6 +1475,17 @@ impl AppView {
                                     .test_support()
                                     .child(Spinner::new().xsmall().color(theme.kit().text_muted)),
                             )
+                        } else if session.pinned_at.is_some() {
+                            slot.child(
+                                div()
+                                    .id(SharedString::from(format!("session-pin-icon-{service_key}-{}", session.id)))
+                                    .test_support()
+                                    .child(
+                                        Icon::new(gpui_kit::assets::IconName::Pin)
+                                            .size(px(tokens::ICON_SIZE_SMALL))
+                                            .text_color(theme.kit().text_faint),
+                                    ),
+                            )
                         } else {
                             slot
                         }
@@ -1418,6 +1578,24 @@ impl AppView {
         if !self.collapsed_projects.remove(project) {
             self.collapsed_projects.insert(project.clone());
         }
+        cx.notify();
+    }
+
+    fn toggle_pinned_on_service(&mut self, service: Option<String>, cx: &mut Context<Self>) {
+        #[cfg(feature = "gpui")]
+        {
+            let shown = super::live::service_key(&self.server);
+            let key = service.clone().unwrap_or_default();
+            if !key.is_empty() && key != shown {
+                let view = self.service_views.entry(key).or_default();
+                view.collapsed_pinned = !view.collapsed_pinned;
+                cx.notify();
+                return;
+            }
+        }
+        #[cfg(not(feature = "gpui"))]
+        let _ = service;
+        self.collapsed_pinned = !self.collapsed_pinned;
         cx.notify();
     }
 
@@ -2266,14 +2444,30 @@ fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project, 
     let new_view = view.clone();
     let new_project = project.clone();
     let new_service = service.clone();
-    let menu = menu.item(PopupMenuItem::new(t("sidebar-new-session")).on_click(move |_, window, cx| {
-        let project = new_project.clone();
-        let service = new_service.clone();
-        let _ = new_view.update(cx, |this, cx| {
-            this.focus_service(service, window, cx);
-            this.new_session_for_project(Some(project), cx);
-        });
-    }));
+    let pin_view = view.clone();
+    let pin_id = project.id.clone();
+    let pin_service = service.clone();
+    let pinned = project.pinned_at.is_some();
+    let menu = menu
+        .item(PopupMenuItem::new(t("sidebar-new-session")).on_click(move |_, window, cx| {
+            let project = new_project.clone();
+            let service = new_service.clone();
+            let _ = new_view.update(cx, |this, cx| {
+                this.focus_service(service, window, cx);
+                this.new_session_for_project(Some(project), cx);
+            });
+        }))
+        .item(PopupMenuItem::new(t(if pinned { "project-unpin" } else { "project-pin" })).on_click(
+            move |_, window, cx| {
+                let _ = pin_view.update(cx, |this, cx| {
+                    this.focus_service(pin_service.clone(), window, cx);
+                    if this.cmd_tx.unbounded_send(UiCmd::PinProject { id: pin_id.clone(), pinned: !pinned }).is_err() {
+                        super::error_ui::push_error(t("settings-link-closed"), window, cx);
+                        cx.notify();
+                    }
+                });
+            },
+        ));
     project_settings_and_remove(menu, view.clone(), project.clone(), service)
 }
 
@@ -2320,6 +2514,7 @@ fn session_menu(
     let delete_service = service.clone();
     let id = session.id.clone();
     let archived = session.archived_at.is_some();
+    let pinned = session.pinned_at.is_some();
     let action = |label, command: UiCmd| {
         let view = view.clone();
         let service = service.clone();
@@ -2344,7 +2539,13 @@ fn session_menu(
             });
         })
     };
-    menu.item(PopupMenuItem::new(t("session-rename")).on_click(move |_, window, cx| {
+    menu.when(!archived, |menu| {
+        menu.item(action(
+            if pinned { "session-unpin" } else { "session-pin" },
+            UiCmd::PinSession { id: id.clone(), pinned: !pinned },
+        ))
+    })
+    .item(PopupMenuItem::new(t("session-rename")).on_click(move |_, window, cx| {
         let _ = rename_view.update(cx, |this, cx| {
             this.focus_service(rename_service.clone(), window, cx);
             this.rename_session_dialog(rename_session.clone(), window, cx);
@@ -2534,6 +2735,7 @@ mod tests {
             title: None,
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -2603,6 +2805,7 @@ mod tests {
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
+            pinned_at: None,
             created_at: 0,
             last_used_at: 0,
         };
@@ -2615,6 +2818,7 @@ mod tests {
                     title: None,
                     title_generating: false,
                     archived_at: None,
+                    pinned_at: None,
                     cwd: Some(project.root_path.clone()),
                     model: None,
                     permission_mode: Default::default(),
@@ -2667,6 +2871,7 @@ mod tests {
             title: Some(title.into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -2718,6 +2923,7 @@ mod tests {
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
+            pinned_at: None,
             created_at: 0,
             last_used_at: 0,
         };
@@ -2727,6 +2933,7 @@ mod tests {
             title: Some(id.into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -2875,6 +3082,7 @@ mod tests {
             title: Some("Broken run".into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -2993,6 +3201,7 @@ mod tests {
             title: Some("Original title".into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -3076,6 +3285,7 @@ mod tests {
             title: Some("Fix parser bug".into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -3190,6 +3400,7 @@ mod tests {
             title: Some(title.into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -3226,6 +3437,7 @@ mod tests {
                 sandbox: None,
                 memory_enabled: true,
                 use_global_memory: None,
+                pinned_at: None,
                 created_at: 100,
                 last_used_at: 100,
             },
@@ -3236,6 +3448,7 @@ mod tests {
                 sandbox: None,
                 memory_enabled: true,
                 use_global_memory: None,
+                pinned_at: None,
                 created_at: 200,
                 last_used_at: 500,
             },
@@ -3291,6 +3504,7 @@ mod tests {
                 title: Some(format!("Session {i}")),
                 title_generating: false,
                 archived_at: None,
+                pinned_at: None,
                 cwd: None,
                 model: None,
                 permission_mode: Default::default(),
@@ -3308,6 +3522,7 @@ mod tests {
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
+            pinned_at: None,
             created_at: 1,
             last_used_at: now,
         };
@@ -3382,6 +3597,7 @@ mod tests {
             title: Some("Original".into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: None,
             permission_mode: Default::default(),
@@ -3417,6 +3633,158 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(!window.has_active_dialog(cx));
+        });
+    }
+
+    #[test]
+    fn sort_pinned_sessions_and_projects_order_by_pinned_at_desc() {
+        use super::{sort_pinned_sessions, sort_projects};
+        use crate::ui_prefs::{SidebarSortBy, SidebarSortOrder};
+
+        let mk_session = |id: &str, pinned_at: Option<i64>, updated_at: i64| SessionSummary {
+            id: SessionId::new(id),
+            project_id: None,
+            title: Some(id.into()),
+            title_generating: false,
+            archived_at: None,
+            pinned_at,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            pending_attention: false,
+            last_event_seq: 0,
+            created_at: 1,
+            updated_at,
+        };
+        let mut pinned =
+            vec![mk_session("a", Some(100), 999), mk_session("b", Some(300), 100), mk_session("c", Some(200), 500)];
+        sort_pinned_sessions(&mut pinned);
+        assert_eq!(pinned.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["b", "c", "a"]);
+
+        let mk_project = |id: &str, name: &str, pinned_at: Option<i64>, last_used_at: i64| Project {
+            id: ProjectId::new(id),
+            root_path: format!("/{id}"),
+            name: name.into(),
+            sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
+            pinned_at,
+            created_at: 1,
+            last_used_at,
+        };
+        let mut projects = vec![
+            mk_project("u1", "Zulu", None, 1000),
+            mk_project("p1", "Beta", Some(100), 10),
+            mk_project("u2", "Alpha", None, 200),
+            mk_project("p2", "Omega", Some(300), 5),
+        ];
+        // Pinned projects always stay first by pinned_at DESC; unpinned follow the selected sort.
+        sort_projects(&mut projects, &[], SidebarSortBy::Name, SidebarSortOrder::Asc);
+        assert_eq!(projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["p2", "p1", "u2", "u1"]);
+    }
+
+    #[gpui::test]
+    fn sidebar_pinned_section_deduplicates_collapses_and_reveals(cx: &mut TestAppContext) {
+        use crate::ui_prefs::SidebarGroupBy;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_kit::init);
+        let (tx, _cmd_rx) = unbounded();
+        let (_update_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let pid = ProjectId::new("p-pin");
+        let now = crate::time_fmt::now_ms();
+        let project = Project {
+            id: pid.clone(),
+            root_path: "/pin".into(),
+            name: "pin-proj".into(),
+            sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
+            pinned_at: Some(now),
+            created_at: 1,
+            last_used_at: now,
+        };
+        let mk = |id: &str, project_id: Option<ProjectId>, pinned_at: Option<i64>| SessionSummary {
+            id: SessionId::new(id),
+            project_id,
+            title: Some(id.into()),
+            title_generating: false,
+            archived_at: None,
+            pinned_at,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            pending_attention: false,
+            last_event_seq: 0,
+            created_at: now,
+            updated_at: now,
+        };
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            let service_key = crate::live::service_key(&app.read(cx).server);
+            let pinned_header: SharedString = format!("pinned-{service_key}").into();
+            let pinned_row: SharedString = format!("session-pin-icon-{service_key}-s-pin").into();
+            let project_pin_icon: SharedString = format!("project-pin-icon-{service_key}-{pid}").into();
+
+            // Hidden when no session is pinned.
+            app.update(cx, |view, cx| {
+                view.projects = vec![project];
+                view.sessions = vec![mk("s-unpin", Some(pid.clone()), None)];
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(pinned_header.clone()).is_none());
+            assert!(window.try_find(project_pin_icon.clone()).is_some());
+
+            // Appears when a session is pinned, and collapses on click.
+            app.update(cx, |view, cx| {
+                view.sessions = vec![mk("s-pin", Some(pid.clone()), Some(now)), mk("s-unpin", Some(pid.clone()), None)];
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(pinned_header.clone()).is_some());
+            assert!(window.try_find(pinned_row.clone()).is_some());
+
+            window.click(pinned_header.clone(), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).collapsed_pinned);
+            assert!(window.try_find(pinned_row.clone()).is_none());
+
+            // reveal_session_in_sidebar expands the collapsed pinned section.
+            app.update(cx, |view, cx| {
+                view.reveal_session_in_sidebar(&SessionId::new("s-pin"));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(!app.read(cx).collapsed_pinned);
+            assert!(window.try_find(pinned_row.clone()).is_some());
+
+            // Still rendered above Time and None groupings.
+            app.update(cx, |view, cx| {
+                view.ui_prefs.sidebar_group_by = SidebarGroupBy::Time;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(pinned_header.clone()).is_some());
+            assert!(window.try_find(pinned_row.clone()).is_some());
+
+            app.update(cx, |view, cx| {
+                view.ui_prefs.sidebar_group_by = SidebarGroupBy::None;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(pinned_header).is_some());
+            assert!(window.try_find(pinned_row).is_some());
         });
     }
 }

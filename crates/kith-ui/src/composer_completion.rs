@@ -26,8 +26,6 @@ const MENTION_SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
 const MAX_MENTION_FILE_ITEMS: usize = 25;
 const POPUP_MAX_HEIGHT_DESKTOP: f32 = 260.;
 const POPUP_MAX_HEIGHT_MOBILE: f32 = 220.;
-const POPUP_ROW_HEIGHT_DESKTOP: f32 = 30.;
-const POPUP_ROW_HEIGHT_MOBILE: f32 = 38.;
 
 /// Active inline completion mode triggered by the text left of the composer cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -944,7 +942,8 @@ impl AppView {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let selected = if entries.is_empty() { 0 } else { self.completion.selected.min(entries.len() - 1) };
-        let row_height = if compact { POPUP_ROW_HEIGHT_MOBILE } else { POPUP_ROW_HEIGHT_DESKTOP };
+        let row_height =
+            if compact { tokens::MOBILE_COMPOSER_TRIGGER_HEIGHT } else { tokens::COMPOSER_TRAY_ROW_HEIGHT };
         let max_height = if compact { POPUP_MAX_HEIGHT_MOBILE } else { POPUP_MAX_HEIGHT_DESKTOP };
         let scroll = self.completion.scroll.clone();
 
@@ -964,6 +963,7 @@ impl AppView {
             let label = if loading { t("completion-searching") } else { t("completion-empty") };
             scroll_area = scroll_area.child(
                 div()
+                    .flex_none()
                     .w_full()
                     .px(px(tokens::SPACE_2))
                     .py(px(tokens::SPACE_2))
@@ -978,6 +978,7 @@ impl AppView {
                     last_group = Some(entry.group);
                     scroll_area = scroll_area.child(
                         div()
+                            .flex_none()
                             .w_full()
                             .px(px(tokens::SPACE_2))
                             .pt(px(if index == 0 { tokens::SPACE_1 } else { tokens::SPACE_2 }))
@@ -993,9 +994,11 @@ impl AppView {
                 if is_selected {
                     selected_child_ix = Some(child_ix);
                 }
+                // Keep rows and headers rigid so Taffy scrolls instead of compressing them inside `max_h`.
                 let row = h_flex()
                     .id(("completion-item", index))
                     .test_support()
+                    .flex_none()
                     .w_full()
                     .min_w_0()
                     .h(px(row_height))
@@ -1187,6 +1190,7 @@ mod ui_tests {
             title: Some("Test".into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: Some("/tmp/kith".into()),
             model: Some("fake-model".into()),
             permission_mode: PermissionMode::Ask,
@@ -1278,6 +1282,7 @@ mod ui_tests {
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
+            pinned_at: None,
             created_at: 0,
             last_used_at: 0,
         };

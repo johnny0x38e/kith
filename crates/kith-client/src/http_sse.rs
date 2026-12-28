@@ -402,6 +402,17 @@ impl HttpSseTransport {
         Ok(())
     }
 
+    pub async fn set_session_pinned(&self, session: &SessionId, pinned: bool) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.patch(self.url(&format!("/v1/sessions/{session}"))))
+            .json(&json!({ "pinned": pinned }))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn regenerate_session_title(&self, session: &SessionId) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/regenerate-title"))))
@@ -1322,6 +1333,11 @@ impl HttpSseTransport {
         setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.patch_project(project, json!({ "use_global_memory": setting })).await
+    }
+
+    /// Pin or unpin a project.
+    pub async fn set_project_pinned(&self, project: &ProjectId, pinned: bool) -> Result<Project, ClientError> {
+        self.patch_project(project, json!({ "pinned": pinned })).await
     }
 
     async fn patch_project(&self, project: &ProjectId, body: Value) -> Result<Project, ClientError> {

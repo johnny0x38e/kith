@@ -550,6 +550,7 @@ mod tests {
             title: Some("Picker".into()),
             title_generating: false,
             archived_at: None,
+            pinned_at: None,
             cwd: None,
             model: Some("deepseek/model-1".into()),
             permission_mode: Default::default(),
