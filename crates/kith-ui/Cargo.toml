@@ -9,20 +9,29 @@ publish.workspace = true
 
 [features]
 default = []
+document-rendering = ["dep:merman", "dep:ratex-parser", "dep:ratex-layout", "dep:ratex-types", "dep:ratex-svg", "dep:roxmltree"]
 ui-tests = ["gpui", "gpui-kit/test-support"]
 # Real views. Off by default so `cargo check --workspace` does not pull GPUI.
 gpui = [
+    "document-rendering",
     "dep:regex", "dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "dep:base64",
     "kith-client/desktop", "gpui-kit/syntect", "gpui-kit/x11",
     "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation",
     "dep:raw-window-handle", "dep:x11rb", "dep:resvg",
 ]
 web = [
+    "document-rendering",
     "dep:regex", "dep:gpui-kit", "gpui-kit/syntect", "dep:futures", "dep:serde", "dep:base64", "dep:gloo-timers",
     "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys",
 ]
 
 [dependencies]
+merman = { version = "0.14", default-features = false, features = ["diagram-flowchart", "diagram-state", "diagram-sequence", "layout-shoal", "native-compact", "parity-svg"], optional = true }
+ratex-parser = { version = "0.1.16", default-features = false, optional = true }
+ratex-layout = { version = "0.1.16", default-features = false, optional = true }
+ratex-types = { version = "0.1.16", optional = true }
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"], optional = true }
+roxmltree = { version = "0.21", optional = true }
 regex = { workspace = true, optional = true }
 kith-paths.workspace = true
 kith-protocol.workspace = true
@@ -49,7 +58,7 @@ wasm-bindgen-futures = { version = "0.4.80", optional = true }
 web-sys = { version = "0.3.107", features = [
     "AddEventListenerOptions", "Blob", "BlobPropertyBag", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem",
     "DataTransferItemList", "Document", "Element", "Event", "EventTarget", "File", "FileList",
-    "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "HtmlMetaElement", "Location", "MediaQueryList", "Navigator", "Node",
+    "CanvasRenderingContext2d", "HtmlCanvasElement", "HtmlImageElement", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "HtmlMetaElement", "Location", "MediaQueryList", "Navigator", "Node",
     "NodeList", "Screen", "Storage", "Url", "VisibilityState", "Window",
 ], optional = true }
 

@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Keep task previews inside the composer tray, align task rows with file rows, and use danger-colored stop buttons. Task tabs separate commands, output, activity, and summaries.
+- Render common Mermaid diagrams and inline and display math locally in Markdown file and artifact previews.
 - Show the number of memories in the memory settings header, keep each memory on one truncated line, and give the memory editor a taller text area. Each memory shows its update time in faint small text just left of the edit button, with the full time on hover; the list shows the most recently updated memory first by default, and a sort button beside the header count switches to oldest first when there are at least two memories.
 - Rework permission rules UI: clarify how deny, allow, and ask rules apply across permission modes and scopes, replace the free-text action field with a two-level picker (common builtin categories plus searchable MCP/plugin server and tool pickers with `<server>.*` wildcard support, dynamic resource placeholders, and custom action round-tripping), and display friendly action labels in the saved rules list.
 - Match `net.fetch` rules written as a bare host (`api.github.com`, `*.example.com`) against the requested URL's host, case-insensitively and only for the host (no substring matches; `*.example.com` covers subdomains only). Full-URL and `*` patterns keep matching the whole URL, and the settings hints now note that `shell.exec` rules match the whole command line so blocking `curl` or `wget` needs its own rule.
@@ -169,6 +171,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 任务详情在输入框托盘内限高预览，右侧任务行与文件行对齐，停止按钮统一使用危险色。任务标签页按内容分区展示命令、输出、过程和摘要。
+- Markdown 文件和产物预览支持在本地渲染常用 Mermaid 图表、行内公式与块级公式。
 - 记忆设置卡片标题旁显示记忆条数，每条记忆固定显示一行并在超出时截断，编辑记忆的文本域加高。每条记忆在编辑按钮左侧以浅色小字显示更新时间，悬停可查看完整时间；列表默认按更新时间从新到旧排列，两条及以上时标题旁的排序按钮可切换为从旧到新。
 - 改进权限规则界面：补充拒绝、允许、询问三种效果在各权限模式与作用域下的说明；将自由填写的动作文本框改为两级选择器（常用内置类别 + 可搜索的 MCP/插件服务与工具选择，支持「全部工具」`<server>.*` 通配、按动作动态切换匹配提示以及未知自定义动作无损回填），并在规则列表展示友好名称。
 - `net.fetch` 规则写裸主机名（`api.github.com`、`*.example.com`）时改为按请求 URL 的主机名匹配，大小写不敏感且只匹配主机名（不做子串匹配，`*.example.com` 只覆盖子域名）；完整 URL 与含 `*` 的模式仍按整条 URL 匹配。设置页提示补充说明「执行命令」匹配整条命令行，拦 `curl`、`wget` 需要单独建「执行命令」规则。

@@ -2,6 +2,7 @@ use super::app::AppView;
 use super::empty::empty_state;
 use super::i18n::{t, t_args};
 use super::tabs::TabKind;
+use super::task_ui::TaskItem;
 use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
@@ -13,7 +14,6 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::event::ShellJobStatus;
 use kith_protocol::files::GitChange;
 use std::ops::Range;
 
@@ -45,15 +45,6 @@ fn panel_group_header(id: &'static str, label: SharedString, theme: &Theme) -> A
         .text_color(theme.kit().text_muted)
         .child(label)
         .into_any_element()
-}
-
-fn task_status_color(status: super::tasks::TaskStatus, theme: &Theme) -> Hsla {
-    match status {
-        super::tasks::TaskStatus::Running => theme.primary,
-        super::tasks::TaskStatus::Completed => theme.success_foreground,
-        super::tasks::TaskStatus::Failed => theme.danger,
-        super::tasks::TaskStatus::Stopped => theme.kit().text_muted,
-    }
 }
 
 fn change_stat(label: impl Into<SharedString>, color: Hsla) -> Div {
@@ -529,7 +520,7 @@ impl AppView {
         } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
-            self.session_panel(tab, cx).into_any_element()
+            self.session_panel(tab, window, cx).into_any_element()
         };
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let footer = if tab == CHANGES {
@@ -860,23 +851,48 @@ impl AppView {
         v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(list).into_any_element()
     }
 
-    pub(super) fn task_detail(&self, kind: &TabKind) -> Option<(&str, &'static str, Option<&str>)> {
-        use kith_protocol::event::TodoStatus;
-        match kind {
-            TabKind::Todo(id) => {
-                let item = self.transcript.todos.iter().find(|item| &item.id == id)?;
-                let status = match item.status {
-                    TodoStatus::Pending => "drawer-pending",
-                    TodoStatus::InProgress => "drawer-running",
-                    TodoStatus::Completed => "drawer-done",
-                };
-                Some((&item.content, status, None))
-            }
-            _ => None,
-        }
+    fn panel_task_row(&self, index: usize, item: TaskItem<'_>, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kind = item.key().tab();
+        let active = self.current_tabs().and_then(|tabs| tabs.active_tab()) == Some(&kind);
+        let group = SharedString::from(format!("panel-task-{index}"));
+        let stop = item.stop_button(("panel-task-stop", index), cx);
+        h_flex()
+            .id(("panel-task", index))
+            .test_support()
+            .group(group.clone())
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
+            .items_center()
+            .gap(px(tokens::SPACE_1_5))
+            .px(px(tokens::SPACE_1_5))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .when(active, |row| row.bg(theme.sidebar_accent))
+            .when(item.ready(), |row| {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(theme.sidebar_accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_content(kind.clone(), cx)))
+            })
+            .child(item.icon(&theme))
+            .child(div().flex_1().min_w_0().truncate().text_ui_small().child(item.label()))
+            .when_some(item.elapsed(), |row, secs| {
+                row.child(super::prompt_cards::process_elapsed(("panel-task-elapsed", index), secs, &theme))
+            })
+            .child(item.status(&theme))
+            .when_some(stop, |row, button| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .when(!compact, |el| el.invisible().group_hover(group, |style| style.visible()))
+                        .child(button.h(px(tokens::SPACE_6)).w(px(tokens::SPACE_6))),
+                )
+            })
+            .into_any_element()
     }
 
-    fn session_panel(&self, tab: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn session_panel(&self, tab: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mut rows = Vec::new();
         if tab == TERMINAL {
@@ -889,183 +905,25 @@ impl AppView {
                     .into_any_element(),
             );
         }
+        let mut task_count = 0;
         if tab == TASKS {
-            let mut index = 0usize;
-            let running_shell: Vec<super::tasks::ShellJobItem> = self
-                .transcript
-                .shell_jobs
-                .iter()
-                .filter(|item| item.job.status == ShellJobStatus::Running)
-                .cloned()
-                .collect();
-            let finished_shell: Vec<super::tasks::ShellJobItem> = self
-                .transcript
-                .shell_jobs
-                .iter()
-                .rev()
-                .filter(|item| item.job.status != ShellJobStatus::Running)
-                .cloned()
-                .collect();
-            if !running_shell.is_empty() || !finished_shell.is_empty() {
-                rows.push(super::drawer::panel_group_header("panel-group-shell", t("task-group-shell"), &theme));
-                for item in running_shell.into_iter().chain(finished_shell) {
-                    let job_id = item.job.id.clone();
-                    let label: String = item.job.command.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let elapsed = if item.job.status == ShellJobStatus::Running {
-                        Some(super::tasks::elapsed_secs(item.job.started_at, crate::time_fmt::now_ms()))
-                    } else {
-                        None
-                    };
-                    let color = task_status_color(item.status(), &theme);
-                    let mut row = h_flex()
-                        .id(("panel-task", index))
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .p_2()
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.sidebar_accent))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_content(TabKind::ShellJob(job_id.clone()), cx);
-                        }))
-                        .child(Icon::new(IconName::SquareTerminal).size(px(14.)).text_color(theme.kit().text_muted))
-                        .child(div().flex_1().min_w_0().truncate().text_ui().child(label))
-                        .when_some(elapsed, |row, elapsed| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .text_ui_small()
-                                    .text_color(theme.kit().text_muted)
-                                    .child(t_args("task-elapsed", &[("secs", (elapsed as u32).into())])),
-                            )
-                        })
-                        .child(div().flex_none().text_ui_small().text_color(color).child(t(item.status().key())));
-                    if item.status().is_running() {
-                        let stop_id = item.job.id.clone();
-                        row = row.child(
-                            Button::new(("panel-task-stop", index))
-                                .ghost()
-                                .small()
-                                .icon(IconName::Square)
-                                .caption_tooltip(t("task-stop"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.stop_shell_job(stop_id.clone(), cx);
-                                })),
-                        );
+            let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
+            let mut add_group = |id, label, items: Vec<TaskItem<'_>>| {
+                if !items.is_empty() {
+                    rows.push(panel_group_header(id, t(label), &theme));
+                    for item in items {
+                        rows.push(self.panel_task_row(task_count, item, compact, cx));
+                        task_count += 1;
                     }
-                    rows.push(row.into_any_element());
-                    index += 1;
                 }
-            }
-            let subagents: Vec<super::tasks::SubagentRun> = self.transcript.subagents.iter().rev().cloned().collect();
-            if !subagents.is_empty() {
-                rows.push(super::drawer::panel_group_header(
-                    "panel-group-subagents",
-                    t("task-group-subagents"),
-                    &theme,
-                ));
-                for run in subagents {
-                    let child = run.child.clone();
-                    let label = if run.task.trim().is_empty() { run.name.clone() } else { run.task.clone() };
-                    let elapsed = if run.status.is_running() {
-                        Some(super::tasks::elapsed_secs(run.started_at, crate::time_fmt::now_ms()))
-                    } else {
-                        None
-                    };
-                    let color = task_status_color(run.status, &theme);
-                    let can_stop = run.status.is_running() && !child.as_str().starts_with("pending:");
-                    let open_child = child.clone();
-                    let mut row = h_flex()
-                        .id(("panel-task", index))
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .p_2()
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.sidebar_accent))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_content(TabKind::Subagent(open_child.clone()), cx);
-                        }))
-                        .child(Icon::new(IconName::Bot).size(px(14.)).text_color(theme.kit().text_muted))
-                        .child(div().flex_1().min_w_0().truncate().text_ui().child(label))
-                        .when_some(elapsed, |row, elapsed| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .text_ui_small()
-                                    .text_color(theme.kit().text_muted)
-                                    .child(t_args("task-elapsed", &[("secs", (elapsed as u32).into())])),
-                            )
-                        })
-                        .child(div().flex_none().text_ui_small().text_color(color).child(t(run.status.key())));
-                    if can_stop {
-                        let stop_child = child.clone();
-                        row = row.child(
-                            Button::new(("panel-task-stop", index))
-                                .ghost()
-                                .small()
-                                .icon(IconName::Square)
-                                .caption_tooltip(t("task-stop"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.stop_subagent(stop_child.clone(), cx);
-                                })),
-                        );
-                    }
-                    rows.push(row.into_any_element());
-                    index += 1;
-                }
-            }
-            if !self.transcript.todos.is_empty() {
-                rows.push(super::drawer::panel_group_header("panel-group-todos", t("tray-todos"), &theme));
-                for item in &self.transcript.todos {
-                    let todo_id = item.id.clone();
-                    let status = match item.status {
-                        kith_protocol::event::TodoStatus::Pending => super::tasks::TaskStatus::Running,
-                        kith_protocol::event::TodoStatus::InProgress => super::tasks::TaskStatus::Running,
-                        kith_protocol::event::TodoStatus::Completed => super::tasks::TaskStatus::Completed,
-                    };
-                    let _ = status;
-                    let color = match item.status {
-                        kith_protocol::event::TodoStatus::Completed => theme.success_foreground,
-                        kith_protocol::event::TodoStatus::InProgress => theme.primary,
-                        kith_protocol::event::TodoStatus::Pending => theme.kit().text_muted,
-                    };
-                    let status_key = match item.status {
-                        kith_protocol::event::TodoStatus::Pending => "drawer-pending",
-                        kith_protocol::event::TodoStatus::InProgress => "drawer-running",
-                        kith_protocol::event::TodoStatus::Completed => "drawer-done",
-                    };
-                    rows.push(
-                        h_flex()
-                            .id(("panel-task", index))
-                            .test_support()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .p_2()
-                            .rounded(px(tokens::RADIUS_PILL))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.sidebar_accent))
-                            .child(Icon::new(IconName::CircleCheck).size(px(14.)).text_color(theme.kit().text_muted))
-                            .child(div().flex_1().min_w_0().truncate().text_ui().child(item.content.clone()))
-                            .child(div().flex_none().text_ui_small().text_color(color).child(t(status_key)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_content(TabKind::Todo(todo_id.clone()), cx);
-                            }))
-                            .into_any_element(),
-                    );
-                    index += 1;
-                }
-            }
+            };
+            let mut jobs: Vec<_> = self.transcript.shell_jobs.iter().rev().map(TaskItem::Shell).collect();
+            let mut agents: Vec<_> = self.transcript.subagents.iter().rev().map(TaskItem::Subagent).collect();
+            jobs.sort_by_key(|item| !item.running());
+            agents.sort_by_key(|item| !item.running());
+            add_group("panel-group-shell", "task-group-shell", jobs);
+            add_group("panel-group-subagents", "task-group-subagents", agents);
+            add_group("panel-group-todos", "tray-todos", self.transcript.todos.iter().map(TaskItem::Todo).collect());
         }
         if tab == ARTIFACTS {
             for (index, artifact) in self.session_artifacts.iter().enumerate() {
@@ -1131,7 +989,7 @@ impl AppView {
         }
         let (header, title_key, count) = match tab {
             CHANGES => (h_flex().id("drawer-changes-header"), "drawer-tab-changes", Some(rows.len())),
-            TASKS => (h_flex().id("drawer-tasks-header"), "drawer-tab-tasks", Some(rows.len())),
+            TASKS => (h_flex().id("drawer-tasks-header"), "drawer-tab-tasks", Some(task_count)),
             TERMINAL => (h_flex().id("drawer-terminal-header"), "drawer-tab-terminal", None),
             _ => (h_flex().id("drawer-artifacts-header"), "drawer-tab-artifacts", Some(rows.len())),
         };
@@ -1152,7 +1010,7 @@ impl AppView {
                 .px(px(tokens::SPACE_2))
                 .pt(px(tokens::SPACE_1))
                 .pb(px(tokens::SPACE_3))
-                .child(v_flex().w_full().gap_1().children(rows))
+                .child(v_flex().w_full().when(tab != TASKS, |col| col.gap_1()).children(rows))
         };
         v_flex().flex_1().min_h_0().w_full().child(header).child(body)
     }
@@ -2700,7 +2558,14 @@ mod tests {
                 view.session_artifacts = vec![artifact.clone()];
                 view.artifact_previews.insert(
                     artifact.id.clone(),
-                    crate::artifacts::ArtifactPreviewState::Text("---\ntitle: Guide\n---\n\n# Guide\n\nBody".into()),
+                    crate::artifacts::ArtifactPreviewState::Text(
+                        concat!(
+                            "---\ntitle: Guide\n---\n\n# Guide\n\nBody $x^2$\n\n",
+                            "$5 and $10\n\n`$literal$`\n\n$$\n\\frac{1}{2}\n$$\n\n",
+                            "```mermaid\ngraph LR\nA --> B\n```"
+                        )
+                        .into(),
+                    ),
                 );
                 view.open_artifact(&artifact, window, cx);
             });
@@ -2723,6 +2588,14 @@ mod tests {
             window.render_frame(cx);
             let col_full = window.find("artifact-markdown-preview-column").bounds();
             assert!(f32::from(col_full.size.width) > f32::from(col_700.size.width) + 100.);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let rendered = app.read(cx).artifact_markdown[&artifact.id].read(cx).rendered_text();
+            assert!(rendered.as_str().contains("$5 and $10"));
+            assert!(rendered.as_str().contains("$literal$"));
+            assert!(!rendered.as_str().contains("$x^2$"));
         });
     }
 

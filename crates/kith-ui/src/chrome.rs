@@ -404,9 +404,12 @@ impl AppView {
             for (index, kind) in tabs.tabs.iter().enumerate() {
                 let label = match kind {
                     TabKind::Terminal => t("drawer-tab-terminal").to_string(),
-                    TabKind::Todo(_) => self
-                        .task_detail(kind)
-                        .and_then(|(text, _, _)| text.lines().next())
+                    TabKind::Todo(id) => self
+                        .transcript
+                        .todos
+                        .iter()
+                        .find(|item| &item.id == id)
+                        .and_then(|item| item.content.lines().next())
                         .map(|line| line.chars().take(48).collect())
                         .unwrap_or_else(|| kind.title()),
                     TabKind::ShellJob(id) => self

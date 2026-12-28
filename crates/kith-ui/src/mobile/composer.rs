@@ -159,6 +159,7 @@ impl AppView {
         let nested = top_tray.is_some();
         let input = v_flex()
             .id("mobile-composer-frame")
+            .test_support()
             .w_full()
             .min_w_0()
             .children(attachment_strip)

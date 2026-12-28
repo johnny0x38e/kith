@@ -6,6 +6,7 @@ use super::i18n::{t, t_args};
 use super::model_picker::ModelPickerPopover;
 use super::prompt_cards::process_elapsed;
 use super::run_status::Phase;
+use super::task_ui::TaskItem;
 use super::tasks::TaskStatus;
 use super::tooltip::CaptionTooltipExt as _;
 use super::transcript::{stop_notice_key, tool_outcome_key};
@@ -226,249 +227,13 @@ impl AppView {
     }
 
     fn render_chat_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let task_detail = self.render_expanded_task(cx);
         v_flex()
             .size_full()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
             .child(self.render_conversation(true, window, cx))
-            .children(task_detail)
             .child(self.render_composer(window, cx))
-    }
-
-    /// The collapsible task detail block shown in the conversation area when a tray item is
-    /// opened (K-213). Clicking the header again collapses it.
-    fn render_expanded_task(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let task = self.expanded_task.clone()?;
-        let theme = cx.theme().clone();
-        let kit = theme.kit();
-        let side = tokens::CONVERSATION_PAD_X;
-        let (icon, title, status, elapsed, can_stop, body): (
-            gpui_kit::assets::IconName,
-            String,
-            super::tasks::TaskStatus,
-            Option<u64>,
-            bool,
-            AnyElement,
-        ) = match &task {
-            super::tasks::TaskRef::Shell(id) => {
-                let Some(item) = self.transcript.shell_jobs.iter().find(|item| &item.job.id == id).cloned() else {
-                    self.expanded_task = None;
-                    return None;
-                };
-                let status = item.status();
-                let elapsed = status
-                    .is_running()
-                    .then(|| super::tasks::elapsed_secs(item.job.started_at, crate::time_fmt::now_ms()));
-                let body = v_flex()
-                    .gap(px(tokens::SPACE_1))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_code(&theme)
-                            .text_color(kit.text_muted)
-                            .whitespace_normal()
-                            .child(item.job.command.clone()),
-                    )
-                    .when(status.is_running(), |col| {
-                        col.child(div().text_ui_small().text_color(kit.text_muted).child(t("task-subagent-waiting")))
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("inline-task-output-{id}")))
-                            .w_full()
-                            .min_w_0()
-                            .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
-                            .overflow_y_scroll()
-                            .text_code(&theme)
-                            .text_color(kit.text_muted)
-                            .whitespace_normal()
-                            .child(if item.output.trim().is_empty() {
-                                t("task-no-output").to_string()
-                            } else {
-                                item.output.clone()
-                            }),
-                    )
-                    .into_any_element();
-                (
-                    gpui_kit::assets::IconName::SquareTerminal,
-                    item.job.command.split_whitespace().collect::<Vec<_>>().join(" "),
-                    status,
-                    elapsed,
-                    status.is_running(),
-                    body,
-                )
-            }
-            super::tasks::TaskRef::Subagent(child) => {
-                let Some(run) = self.transcript.subagents.iter().find(|run| &run.child == child).cloned() else {
-                    self.expanded_task = None;
-                    return None;
-                };
-                let status = run.status;
-                let elapsed =
-                    status.is_running().then(|| super::tasks::elapsed_secs(run.started_at, crate::time_fmt::now_ms()));
-                let detail = self.transcript.subagent_details.get(child).cloned();
-                let mut col = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1));
-                if !run.task.trim().is_empty() {
-                    col = col.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_ui_small()
-                            .text_color(kit.text_muted)
-                            .whitespace_normal()
-                            .child(run.task.clone()),
-                    );
-                }
-                if let Some(detail) = &detail {
-                    for message in &detail.messages {
-                        for block in &message.content {
-                            match block {
-                                kith_protocol::message::ContentBlock::Text { text } if !text.trim().is_empty() => {
-                                    col =
-                                        col.child(
-                                            div().w_full().min_w_0().text_ui_small().whitespace_normal().child(
-                                                super::error_ui::selectable("inline-subagent-text", text.clone()),
-                                            ),
-                                        );
-                                }
-                                kith_protocol::message::ContentBlock::ToolUse { name, input, .. } => {
-                                    let text: String = input.to_string().chars().take(80).collect();
-                                    col = col.child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_ui_small()
-                                            .text_color(kit.text_faint)
-                                            .child(format!("{name} {text}")),
-                                    );
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                } else if status.is_running() {
-                    col = col.child(div().text_ui_small().text_color(kit.text_muted).child(t("task-subagent-waiting")));
-                }
-                let summary = detail.as_ref().and_then(|d| d.summary.clone()).or(run.summary.clone());
-                if let Some(summary) = summary {
-                    col = col.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_ui_small()
-                            .whitespace_normal()
-                            .child(super::error_ui::selectable("inline-subagent-summary", summary)),
-                    );
-                }
-                let label = if run.task.trim().is_empty() { run.name.clone() } else { run.task.clone() };
-                let can_stop = status.is_running() && !child.as_str().starts_with("pending:");
-                (
-                    gpui_kit::assets::IconName::Bot,
-                    label.split_whitespace().collect::<Vec<_>>().join(" "),
-                    status,
-                    elapsed,
-                    can_stop,
-                    col.into_any_element(),
-                )
-            }
-            super::tasks::TaskRef::Todo(id) => {
-                let Some(item) = self.transcript.todos.iter().find(|item| &item.id == id).cloned() else {
-                    self.expanded_task = None;
-                    return None;
-                };
-                let status = match item.status {
-                    TodoStatus::Pending => super::tasks::TaskStatus::Running,
-                    TodoStatus::InProgress => super::tasks::TaskStatus::Running,
-                    TodoStatus::Completed => super::tasks::TaskStatus::Completed,
-                };
-                let status_key = match item.status {
-                    TodoStatus::Pending => "drawer-pending",
-                    TodoStatus::InProgress => "drawer-running",
-                    TodoStatus::Completed => "drawer-done",
-                };
-                (
-                    gpui_kit::assets::IconName::CircleCheck,
-                    item.content.clone(),
-                    status,
-                    None,
-                    false,
-                    div().text_ui_small().text_color(kit.text_muted).child(t(status_key)).into_any_element(),
-                )
-            }
-        };
-        let status_color = match status {
-            super::tasks::TaskStatus::Running => theme.primary,
-            super::tasks::TaskStatus::Completed => theme.success_foreground,
-            super::tasks::TaskStatus::Failed => theme.danger,
-            super::tasks::TaskStatus::Stopped => kit.text_muted,
-        };
-        let close_task = task.clone();
-        let stop_task = task.clone();
-        let header = h_flex()
-            .id("inline-task-header")
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .child(Icon::new(icon).size(px(14.)).text_color(kit.text_muted))
-            .child(div().flex_1().min_w_0().truncate().text_ui_small().text_color(theme.foreground).child(title))
-            .when_some(elapsed, |row, elapsed| {
-                row.child(super::prompt_cards::process_elapsed("inline-task-elapsed", elapsed, &theme))
-            })
-            .child(div().flex_none().text_ui_small().text_color(status_color).child(t(status.key())))
-            .when(can_stop, |row| {
-                row.child(
-                    Button::new("inline-task-stop")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Square)
-                        .caption_tooltip(t("task-stop"))
-                        .on_click(cx.listener(move |this, _, _, cx| match &stop_task {
-                            super::tasks::TaskRef::Shell(id) => this.stop_shell_job(id.clone(), cx),
-                            super::tasks::TaskRef::Subagent(child) => this.stop_subagent(child.clone(), cx),
-                            super::tasks::TaskRef::Todo(_) => {}
-                        })),
-                )
-            })
-            .child(
-                Button::new("inline-task-close")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ChevronDown)
-                    .caption_tooltip(t("tray-collapse"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_task_detail(close_task.clone(), cx))),
-            );
-        Some(
-            div()
-                .w_full()
-                .flex_none()
-                .px(px(side))
-                .pb(px(tokens::SPACE_1))
-                .child(
-                    div()
-                        .id("inline-task-detail")
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .when(!self.conversation_full(), |el| {
-                            el.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto()
-                        })
-                        .rounded(px(tokens::CARD_RADIUS))
-                        .border_1()
-                        .border_color(kit.border_muted)
-                        .bg(kit.layer_02)
-                        .p(px(tokens::SPACE_2))
-                        .gap(px(tokens::SPACE_1))
-                        .child(header)
-                        .child(body),
-                )
-                .into_any_element(),
-        )
     }
 
     pub(super) fn split_preview(&self) -> bool {
@@ -2727,16 +2492,9 @@ impl AppView {
                             .min_w_0()
                             .flex_none()
                             .cursor_pointer()
-                            .when(
-                                self.expanded_task.as_ref() == Some(&super::tasks::TaskRef::Todo(todo_id.clone())),
-                                |row| row.bg(kit.overlay_hover),
-                            )
-                            .on_click({
-                                let toggle_id = todo_id.clone();
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_task_detail(super::tasks::TaskRef::Todo(toggle_id.clone()), cx)
-                                })
-                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.preview_task(super::tasks::TaskRef::Todo(todo_id.clone()), cx);
+                            }))
                             .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
                             .items_center()
                             .gap(px(tokens::SPACE_2))
@@ -2744,24 +2502,17 @@ impl AppView {
                             .py(px(3.))
                             .child(indicator)
                             .child(label)
-                            .child(
-                                Button::new(("composer-todo-open", ix))
-                                    .small()
-                                    .when(compact, |button| {
-                                        button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
-                                    })
-                                    .ghost()
-                                    .icon(gpui_kit::assets::IconName::ArrowUpRight)
-                                    .caption_tooltip(t("tab-open-diff"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_content(super::tabs::TabKind::Todo(todo_id.clone()), cx);
-                                    })),
-                            ),
+                            .children(TaskItem::Todo(item).open_button(("composer-todo-open", ix), cx).map(|button| {
+                                button.when(compact, |button| {
+                                    button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                                })
+                            })),
                     ),
             );
         }
         div()
             .id("composer-tray-todos")
+            .track_scroll(&self.tray_todo_scroll)
             .test_support()
             .w_full()
             .max_h(px(tokens::COMPOSER_TRAY_MAX_HEIGHT))
@@ -2777,147 +2528,59 @@ impl AppView {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let mut rows = v_flex().w_full().min_w_0();
-        let mut index = 0usize;
-        for job in self.transcript.shell_jobs.iter().rev().filter(|item| item.job.status == ShellJobStatus::Running) {
-            let job_id = job.job.id.clone();
-            let label = job.job.command.split_whitespace().collect::<Vec<_>>().join(" ");
-            let elapsed = super::tasks::elapsed_secs(job.job.started_at, crate::time_fmt::now_ms());
-            let stop_id = job_id.clone();
+        let jobs = self.transcript.shell_jobs.iter().rev().map(TaskItem::Shell);
+        let agents = self.transcript.subagents.iter().rev().map(TaskItem::Subagent);
+        for (index, item) in jobs.chain(agents).filter(|item| item.running()).enumerate() {
+            let key = item.key();
+            let prefix =
+                if matches!(item, TaskItem::Shell(_)) { "composer-shell-task" } else { "composer-subagent-task" };
+            let size_button = |button: Button| {
+                button.when(compact, |button| {
+                    button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                })
+            };
             rows = rows.child(
-                self.tray_task_row(
-                    index,
-                    "composer-shell-task",
-                    gpui_kit::assets::IconName::SquareTerminal,
-                    label,
-                    elapsed,
-                    true,
-                    super::tasks::TaskRef::Shell(job_id.clone()),
-                    Button::new(("composer-task-stop", index))
-                        .small()
-                        .when(compact, |button| button.h(px(tokens::MOBILE_SMALL_BUTTON)))
-                        .ghost()
-                        .icon(IconName::Square)
-                        .caption_tooltip(t("task-stop"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.stop_shell_job(stop_id.clone(), cx);
-                        })),
-                    Button::new(("composer-task-open", index))
-                        .small()
-                        .when(compact, |button| button.h(px(tokens::MOBILE_SMALL_BUTTON)))
-                        .ghost()
-                        .icon(gpui_kit::assets::IconName::ArrowUpRight)
-                        .caption_tooltip(t("tab-open-diff"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_content(super::tabs::TabKind::ShellJob(job_id.clone()), cx);
-                        })),
-                    &theme,
-                    &kit,
-                    window,
-                    cx,
-                ),
+                h_flex()
+                    .id((prefix, index))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .flex_none()
+                    .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .px(px(tokens::SPACE_2))
+                    .py(px(3.))
+                    .when(index > 0, |row| row.border_t_1().border_color(kit.border_muted))
+                    .when(item.ready(), |row| {
+                        row.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.preview_task(key.clone(), cx)))
+                    })
+                    .child(item.icon(&theme))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ui_small()
+                            .text_color(theme.foreground)
+                            .child(item.label()),
+                    )
+                    .when_some(item.elapsed(), |row, secs| {
+                        row.child(process_elapsed(("tray-elapsed", index), secs, &theme))
+                    })
+                    .children(item.stop_button(("composer-task-stop", index), cx).map(size_button))
+                    .children(item.open_button(("composer-task-open", index), cx).map(size_button)),
             );
-            index += 1;
-        }
-        for run in self.transcript.subagents.iter().rev().filter(|run| run.status == TaskStatus::Running) {
-            let child = run.child.clone();
-            let label = if run.task.trim().is_empty() { run.name.clone() } else { run.task.clone() };
-            let elapsed = super::tasks::elapsed_secs(run.started_at, crate::time_fmt::now_ms());
-            let stop_child = child.clone();
-            let can_stop = !child.as_str().starts_with("pending:");
-            rows = rows.child(
-                self.tray_task_row(
-                    index,
-                    "composer-subagent-task",
-                    gpui_kit::assets::IconName::Bot,
-                    label,
-                    elapsed,
-                    true,
-                    super::tasks::TaskRef::Subagent(child.clone()),
-                    Button::new(("composer-task-stop", index))
-                        .small()
-                        .when(compact, |button| button.h(px(tokens::MOBILE_SMALL_BUTTON)))
-                        .ghost()
-                        .icon(IconName::Square)
-                        .caption_tooltip(t("task-stop"))
-                        .when(can_stop, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.stop_subagent(stop_child.clone(), cx);
-                            }))
-                        }),
-                    Button::new(("composer-task-open", index))
-                        .small()
-                        .when(compact, |button| button.h(px(tokens::MOBILE_SMALL_BUTTON)))
-                        .ghost()
-                        .icon(gpui_kit::assets::IconName::ArrowUpRight)
-                        .caption_tooltip(t("tab-open-diff"))
-                        .when(can_stop, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_content(super::tabs::TabKind::Subagent(child.clone()), cx);
-                            }))
-                        }),
-                    &theme,
-                    &kit,
-                    window,
-                    cx,
-                ),
-            );
-            index += 1;
         }
         div()
             .id("composer-tray-tasks")
+            .track_scroll(&self.tray_task_scroll)
             .test_support()
             .w_full()
             .max_h(px(tokens::COMPOSER_TRAY_MAX_HEIGHT))
             .overflow_y_scroll()
             .child(rows)
-            .into_any_element()
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "row layout shares theme, icons, and three actions")]
-    fn tray_task_row(
-        &self,
-        ix: usize,
-        row_prefix: &'static str,
-        icon: gpui_kit::assets::IconName,
-        title: String,
-        elapsed: u64,
-        running: bool,
-        task: super::tasks::TaskRef,
-        stop: Button,
-        open: Button,
-        theme: &Theme,
-        kit: &KithTokens,
-        _window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let expanded = self.expanded_task.as_ref() == Some(&task);
-        let click_task = task.clone();
-        h_flex()
-            .id((row_prefix, ix))
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_2))
-            .py(px(3.))
-            .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
-            .when(expanded, |row| row.bg(kit.overlay_hover))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_task_detail(click_task.clone(), cx)))
-            .child(Icon::new(icon).size(px(14.)).text_color(kit.text_muted))
-            .child(div().flex_1().min_w_0().truncate().text_ui_small().text_color(theme.foreground).child(title))
-            .when(running, |row| {
-                row.child(super::prompt_cards::process_elapsed(
-                    SharedString::from(format!("{row_prefix}-elapsed-{ix}")),
-                    elapsed,
-                    theme,
-                ))
-            })
-            .child(stop)
-            .child(open)
             .into_any_element()
     }
 
@@ -2933,6 +2596,7 @@ impl AppView {
             self.tray_tab,
             self.tray_expanded,
         ) else {
+            self.expanded_task = None;
             self.tray_tab = None;
             self.tray_expanded = None;
             return None;
@@ -2996,6 +2660,7 @@ impl AppView {
                             el.text_color(theme.kit().text_muted).hover(|style| style.text_color(theme.foreground))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.expanded_task = None;
                             this.tray_tab = Some(tab);
                             this.tray_expanded = Some(true);
                             cx.notify();
@@ -3012,19 +2677,12 @@ impl AppView {
                     .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
                     .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded_task = None;
                         this.tray_expanded = Some(!expanded);
                         cx.notify();
                     })),
             );
             tray = tray.child(bar);
-            if expanded {
-                let body = match view.active {
-                    TrayTab::Messages => self.render_queue_rows(window, cx),
-                    TrayTab::Todos => self.render_todo_rows(window, cx),
-                    TrayTab::Tasks => self.render_task_rows(window, cx),
-                };
-                tray = tray.child(div().w_full().border_t_1().border_color(kit.border_muted).child(body));
-            }
         } else if view.active == TrayTab::Todos {
             let current_text = self
                 .transcript
@@ -3073,6 +2731,7 @@ impl AppView {
                         .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
                         .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.expanded_task = None;
                             this.tray_expanded = Some(!expanded);
                             cx.notify();
                         }))
@@ -3085,18 +2744,22 @@ impl AppView {
                         }),
                 );
             tray = tray.child(div().w_full().flex_none().px(px(tokens::SPACE_1)).child(summary));
-            if expanded {
-                tray = tray.child(
-                    div().w_full().border_t_1().border_color(kit.border_muted).child(self.render_todo_rows(window, cx)),
-                );
-            }
-        } else {
-            let body = match view.active {
+        }
+
+        let has_header = view.tab_count > 1 || view.active == TrayTab::Todos;
+        if expanded || !has_header {
+            let body = self.render_task_preview(window, cx).unwrap_or_else(|| match view.active {
                 TrayTab::Messages => self.render_queue_rows(window, cx),
-                TrayTab::Tasks => self.render_task_rows(window, cx),
                 TrayTab::Todos => self.render_todo_rows(window, cx),
-            };
-            tray = tray.child(body);
+                TrayTab::Tasks => self.render_task_rows(window, cx),
+            });
+            tray = tray.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(has_header, |el| el.border_t_1().border_color(kit.border_muted))
+                    .child(body),
+            );
         }
 
         Some(tray.pb(px(tokens::SPACE_1)).into_any_element())
@@ -5767,6 +5430,11 @@ mod tests {
                     TodoItem { id: "1".into(), content: "Done step".into(), status: TodoStatus::Completed },
                     TodoItem { id: "2".into(), content: "Current step".into(), status: TodoStatus::InProgress },
                 ];
+                view.transcript.todos.extend((3..20).map(|n| TodoItem {
+                    id: n.to_string(),
+                    content: format!("Pending step {n}"),
+                    status: TodoStatus::Pending,
+                }));
                 cx.notify();
             });
             window.render_frame(cx);
@@ -5809,8 +5477,13 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("composer-tray-tasks").is_some());
             assert!(window.find(("composer-subagent-task", 0usize)).bounds().size.height >= message_height);
+            window.click(("composer-subagent-task", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("inline-task-detail").is_some());
+            assert!(window.try_find("composer-tray-tasks").is_none());
             window.click("composer-tray-collapse", cx);
             window.render_frame(cx);
+            assert!(window.try_find("inline-task-detail").is_none());
             assert!(window.try_find("composer-tray-tasks").is_none());
 
             // Clicking another tab expands the body again.
@@ -5818,11 +5491,29 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("composer-tray-todos").is_some());
             assert_eq!(window.find(("composer-todo-row", 0usize)).bounds().size.height, message_height);
+            let scroll = app.read(cx).tray_todo_scroll.clone();
+            scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), -message_height * 3.));
+            window.render_frame(cx);
+            let offset = scroll.offset();
+            assert!(offset.y < gpui_kit::px(0.));
+            window.click(("composer-todo-row", 4usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("inline-task-detail").is_some());
+            assert!(window.try_find("inline-task-stop").is_none());
+            window.click("inline-task-close", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).tray_todo_scroll.offset(), offset);
+            window.click(("composer-todo-row", 4usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("inline-task-detail").is_some());
+            window.click("composer-tray-tab-messages", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("pending-messages").is_some());
+            assert!(app.read(cx).expanded_task.is_none());
         });
     }
 
-    /// K-213: tray task rows open the collapsible detail block in the conversation area and
-    /// clicking again collapses it; the stop button sends the stop command.
+    /// Preview replaces the list. Returning to the list must not stop the job.
     #[gpui::test]
     fn tray_task_row_toggles_inline_detail_and_stops_the_job(cx: &mut TestAppContext) {
         use super::super::live::UiCmd;
@@ -5839,6 +5530,7 @@ mod tests {
         });
         let app = app.unwrap();
         let sid = SessionId::new("s-task-tray");
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
         let summary = SessionSummary {
             id: sid.clone(),
             project_id: None,
@@ -5892,14 +5584,14 @@ mod tests {
                 view.transcript.shell_jobs = vec![crate::tasks::ShellJobItem {
                     job: ShellJob {
                         id: "job-1".into(),
-                        command: "cargo watch -x check".into(),
+                        command: format!("cargo watch -x check -- {}", "a".repeat(500)),
                         status: ShellJobStatus::Running,
                         exit_code: None,
                         started_at: 1,
                         finished_at: None,
                         backgrounded: true,
                     },
-                    output: "watching\n".into(),
+                    output: "watching\n".repeat(500),
                 }];
                 cx.notify();
             });
@@ -5909,12 +5601,20 @@ mod tests {
             assert!(window.try_find(("composer-shell-task", 0usize)).is_some());
             assert!(window.try_find("inline-task-detail").is_none());
 
-            // Clicking the row opens the inline detail block; clicking it again collapses it.
+            // Long output stays inside the composer and scrolls below its header.
             window.click(("composer-shell-task", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find("inline-task-detail").is_some());
             assert!(app.read(cx).expanded_task.is_some());
-            window.click(("composer-shell-task", 0usize), cx);
+            assert!(window.try_find("composer-tray-tasks").is_none());
+            let detail = window.find("inline-task-detail").bounds();
+            let composer = window.find("mobile-composer-frame").bounds();
+            assert!(detail.size.height <= gpui_kit::px(crate::theme::tokens::TOOL_DETAIL_MAX_HEIGHT));
+            let workspace = f32::from(window.viewport_size().height) - crate::theme::tokens::MOBILE_HEADER_HEIGHT;
+            assert!(f32::from(detail.size.height) <= workspace * 0.35 + 1.);
+            assert!(detail.left() >= composer.left() && detail.right() <= composer.right());
+            assert!(detail.bottom() < composer.bottom());
+            window.click("inline-task-close", cx);
             window.render_frame(cx);
             assert!(window.try_find("inline-task-detail").is_none());
             assert!(app.read(cx).expanded_task.is_none());
@@ -5922,6 +5622,13 @@ mod tests {
             // The stop button asks the service to stop the job.
             window.click(("composer-task-stop", 0usize), cx);
             window.render_frame(cx);
+            assert!(app.read(cx).expanded_task.is_none());
+            window.click(("composer-shell-task", 0usize), cx);
+            window.render_frame(cx);
+            window.click("inline-task-open", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).expanded_task.is_none());
+            assert!(window.try_find("full-task-detail").is_some());
         });
         let stopped = loop {
             match commands.try_recv() {
@@ -6022,6 +5729,17 @@ mod tests {
             assert!(window.try_find("panel-group-shell").is_some(), "group header");
             assert!(window.try_find(("panel-task", 0usize)).is_some());
             assert!(window.try_find(("panel-task-stop", 0usize)).is_none());
+            assert_eq!(
+                window.find(("panel-task", 0usize)).bounds().size.height,
+                gpui_kit::px(crate::theme::tokens::DRAWER_FILE_ROW_HEIGHT)
+            );
+            for _ in 0..2 {
+                window.click(("panel-task", 0usize), cx);
+                window.render_frame(cx);
+                assert!(window.try_find("full-task-detail").is_some());
+                assert!(app.read(cx).expanded_task.is_none());
+                assert_eq!(app.read(cx).current_tabs().unwrap().tabs.len(), 1);
+            }
         });
     }
 

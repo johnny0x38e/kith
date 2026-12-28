@@ -235,7 +235,9 @@ pub struct AppView {
     pub(super) select_added_project_for_draft: bool,
     pub(super) tray_tab: Option<super::chat::TrayTab>,
     pub(super) tray_expanded: Option<bool>,
-    /// Task item opened as a collapsible block in the conversation area (K-213).
+    pub(super) tray_todo_scroll: ScrollHandle,
+    pub(super) tray_task_scroll: ScrollHandle,
+    /// The preview replaces the active tray list until dismissed.
     pub(super) expanded_task: Option<super::tasks::TaskRef>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -608,6 +610,8 @@ impl AppView {
             select_added_project_for_draft: false,
             tray_tab: None,
             tray_expanded: None,
+            tray_todo_scroll: ScrollHandle::new(),
+            tray_task_scroll: ScrollHandle::new(),
             expanded_task: None,
             transcript: Transcript::default(),
             snapshot_ready: false,
@@ -1735,6 +1739,8 @@ impl AppView {
         self.history = Default::default();
         self.queued.clear();
         self.queue_editor = None;
+        self.tray_todo_scroll = ScrollHandle::new();
+        self.tray_task_scroll = ScrollHandle::new();
         self.tray_tab = None;
         self.tray_expanded = None;
         self.expanded_task = None;
@@ -1759,20 +1765,16 @@ impl AppView {
         self.inline_diffs.remove(id);
     }
 
-    /// Open a task item as a collapsible block in the conversation area, or collapse it when the
-    /// same item is clicked again (K-213).
-    pub(super) fn toggle_task_detail(&mut self, task: super::tasks::TaskRef, cx: &mut Context<Self>) {
-        if self.expanded_task.as_ref() == Some(&task) {
-            self.expanded_task = None;
-        } else {
-            self.expanded_task = Some(task.clone());
-            if let super::tasks::TaskRef::Subagent(child) = task
-                && !self.transcript.subagent_details.contains_key(&child)
-                && let Some(session) = self.current.clone()
-            {
-                let _ = self.cmd_tx.unbounded_send(UiCmd::SubagentDetail { session, child });
-            }
+    pub(super) fn preview_task(&mut self, task: super::tasks::TaskRef, cx: &mut Context<Self>) {
+        if let super::tasks::TaskRef::Subagent(child) = &task {
+            self.request_tab_data(&super::tabs::TabKind::Subagent(child.clone()));
         }
+        self.tray_tab = Some(match &task {
+            super::tasks::TaskRef::Todo(_) => super::chat::TrayTab::Todos,
+            _ => super::chat::TrayTab::Tasks,
+        });
+        self.tray_expanded = Some(true);
+        self.expanded_task = Some(task);
         cx.notify();
     }
 

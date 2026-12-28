@@ -55,6 +55,8 @@ mod macos_cli;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod main_tabs;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod markdown_preview;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod model_picker;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod model_settings;
@@ -89,6 +91,8 @@ mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
 mod tabs;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod task_ui;
 mod tasks;
 mod time_fmt;
 #[cfg(feature = "gpui")]
