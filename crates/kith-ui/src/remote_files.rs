@@ -398,7 +398,9 @@ impl AppView {
                     self.file_preview_mode.remove(&key);
                     if let Ok(Contents::Text { text: Some(text) }) = result {
                         if is_markdown_path(&path) {
-                            let markdown = cx.new(|cx| TextViewState::markdown(&text, cx));
+                            let markdown = cx.new(|cx| {
+                                TextViewState::markdown(crate::markdown_preview::document_text(&text).as_ref(), cx)
+                            });
                             self.file_preview_markdown.insert(key.clone(), markdown);
                         }
                         let state = cx.new(|cx| {

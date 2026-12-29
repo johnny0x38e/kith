@@ -35,6 +35,8 @@ mod copy_cache;
 pub use connection::configure_desktop;
 mod diff;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod document_images;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod drawer;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod empty;

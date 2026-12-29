@@ -30,6 +30,7 @@ const STATUS_POLL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
+    DocumentImage(super::document_images::Request),
     /// Recursive workspace file-name search; `seq` discards stale replies.
     SearchFiles {
         session: SessionId,
@@ -798,6 +799,17 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 let result = client.artifact_content(&id, &name).await.map_err(|err| err.to_string());
                 reply.send(UiUpdate::ArtifactContent { id, result, download });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::DocumentImage(request) => {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let local = match request.browse() {
+                    Some(req) => client.browse(&req).await.ok(),
+                    None => None,
+                };
+                request.finish(local).await;
             });
             CmdEffect::Stay
         }

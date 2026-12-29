@@ -39,6 +39,7 @@ fn ends_with_element_id(before: &str) -> bool {
     let is_id_call = |s: &str| {
         s.ends_with("::new(")
             || s.ends_with(".id(")
+            || s.ends_with(".use_keyed_state(")
             || s.ends_with("h_resizable(")
             || s.ends_with("v_resizable(")
             || s.ends_with("segment_button(")
@@ -395,6 +396,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         tool_shimmer(("tool-shimmer", tool_ix), label, color, highlight);
         render_inline_diff_box(("turn-inline-diff-view", i), diff);
         render_memory_change_row(Some(("memory-change", i)), change);
+        window.use_keyed_state(("markdown-block-scroll", offset), cx, state);
         process_elapsed(("thinking-elapsed", key), secs, &theme);
         Some("mode-ask");
     "##;
@@ -417,6 +419,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             "tool-shimmer",
             "turn-inline-diff-view",
             "memory-change",
+            "markdown-block-scroll",
             "thinking-elapsed",
             "mode-ask"
         ]
@@ -437,6 +440,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             && lits[12].element_id
             && lits[13].element_id
             && lits[14].element_id
-            && !lits[15].element_id
+            && lits[15].element_id
+            && !lits[16].element_id
     );
 }

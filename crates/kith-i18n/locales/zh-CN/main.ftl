@@ -1137,6 +1137,7 @@ sidebar-show-more = 再显示 { $count } 项
 sidebar-show-less = 收起
 sidebar-tooltip-updated = 更新时间：{ $time }
 sidebar-tooltip-created = 创建时间：{ $time }
+markdown-load-image = 加载图片
 settings-markdown-preview = Markdown 预览
 settings-markdown-default-mode = 默认视图
 settings-markdown-width = 预览宽度

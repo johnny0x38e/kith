@@ -1194,6 +1194,7 @@ sidebar-show-more = Show { $count } more
 sidebar-show-less = Show less
 sidebar-tooltip-updated = Updated: { $time }
 sidebar-tooltip-created = Created: { $time }
+markdown-load-image = Load image
 settings-markdown-preview = Markdown preview
 settings-markdown-default-mode = Default view
 settings-markdown-width = Preview width

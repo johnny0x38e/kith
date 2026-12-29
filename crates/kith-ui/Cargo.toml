@@ -13,19 +13,23 @@ document-rendering = ["dep:merman", "dep:ratex-parser", "dep:ratex-layout", "dep
 ui-tests = ["gpui", "gpui-kit/test-support"]
 # Real views. Off by default so `cargo check --workspace` does not pull GPUI.
 gpui = [
-    "document-rendering",
+    "document-rendering", "dep:image", "dep:url", "dep:percent-encoding", "dep:resvg",
     "dep:regex", "dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "dep:base64",
     "kith-client/desktop", "gpui-kit/syntect", "gpui-kit/x11",
     "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation",
-    "dep:raw-window-handle", "dep:x11rb", "dep:resvg",
+    "dep:raw-window-handle", "dep:x11rb", "dep:reqwest",
 ]
 web = [
-    "document-rendering",
+    "document-rendering", "dep:image", "dep:url", "dep:percent-encoding", "dep:resvg",
     "dep:regex", "dep:gpui-kit", "gpui-kit/syntect", "dep:futures", "dep:serde", "dep:base64", "dep:gloo-timers",
     "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys",
 ]
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
+url = { version = "2", optional = true }
+percent-encoding = { version = "2", optional = true }
+resvg = { workspace = true, features = ["text"], optional = true }
 merman = { version = "0.14", default-features = false, features = ["diagram-flowchart", "diagram-state", "diagram-sequence", "layout-shoal", "native-compact", "parity-svg", "rough-svg"], optional = true }
 ratex-parser = { version = "0.1.16", default-features = false, optional = true }
 ratex-layout = { version = "0.1.16", default-features = false, optional = true }
@@ -56,6 +60,8 @@ js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen = { version = "0.2.130", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
 web-sys = { version = "0.3.107", features = [
+    "AbortController", "AbortSignal", "RequestInit", "RequestCredentials", "RequestRedirect", "Response",
+    "ReadableStream", "ReadableStreamDefaultReader",
     "AddEventListenerOptions", "Blob", "BlobPropertyBag", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem",
     "DataTransferItemList", "Document", "Element", "Event", "EventTarget", "File", "FileList",
     "CanvasRenderingContext2d", "HtmlCanvasElement", "HtmlImageElement", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "HtmlMetaElement", "Location", "MediaQueryList", "Navigator", "Node",
@@ -75,6 +81,7 @@ x11rb = { version = "0.13", optional = true }
 resvg = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest = { workspace = true, optional = true }
 open = "5"
 ignore.workspace = true
 sys-locale = "0.3"

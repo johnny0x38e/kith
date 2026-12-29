@@ -22,6 +22,7 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
+    DocumentImage(super::document_images::Request),
     /// Recursive workspace file-name search; `seq` discards stale replies.
     SearchFiles {
         session: SessionId,
@@ -956,6 +957,17 @@ async fn apply_cmd(
             wasm_bindgen_futures::spawn_local(async move {
                 let result = client.artifact_content(&id, &name).await.map_err(|err| err.to_string());
                 reply.send(UiUpdate::ArtifactContent { id, result, download });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::DocumentImage(request) => {
+            let client = client.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let local = match request.browse() {
+                    Some(req) => client.browse(&req).await.ok(),
+                    None => None,
+                };
+                request.finish(local).await;
             });
             CmdEffect::Stay
         }

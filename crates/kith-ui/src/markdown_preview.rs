@@ -1,7 +1,10 @@
 //! Document-only Markdown extensions. Keep literal source for copy and code fallback.
+mod alignment;
 mod formula;
 mod lightbox;
 mod mermaid;
+
+pub(crate) use alignment::document_text;
 
 #[cfg(test)]
 pub(crate) use mermaid::MermaidPrefs;

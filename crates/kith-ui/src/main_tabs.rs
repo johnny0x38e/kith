@@ -42,10 +42,10 @@ fn document_markdown_style(kit: &KithTokens) -> TextViewStyle {
     TextViewStyle::default()
         .paragraph_gap(rems(1.0))
         .heading_font_size(move |level, _| match level {
-            1 => px(24. * scale),
-            2 => px(19. * scale),
-            3 => px(16. * scale),
-            4 => px(14.5 * scale),
+            1 => px(28. * scale),
+            2 => px(22. * scale),
+            3 => px(18. * scale),
+            4 => px(16. * scale),
             _ => px(tokens::BODY_SIZE * scale),
         })
         .code_block(
@@ -64,6 +64,7 @@ fn document_markdown_style(kit: &KithTokens) -> TextViewStyle {
 fn render_markdown_document(
     id: &'static str,
     state: &Entity<TextViewState>,
+    images: std::sync::Arc<crate::document_images::Images>,
     max_width: Option<u16>,
     theme: &Theme,
 ) -> AnyElement {
@@ -84,8 +85,10 @@ fn render_markdown_document(
                     .w_full()
                     .min_w_0()
                     .when_some(max_width, |el, width| el.max_w(px(f32::from(width))).mx_auto())
+                    .children(images.controls())
                     .child(super::chat::reply_with_code_actions(
                         TextView::new(state)
+                            .image_source(images.resolver())
                             .text_body()
                             .line_height(relative(1.7))
                             .text_color(theme.foreground)
@@ -600,7 +603,10 @@ impl AppView {
                             && let Some(id) = artifact_id
                         {
                             let markdown_state = self.artifact_markdown.get(id).cloned().or_else(|| {
-                                let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+                                let state = cx.new(|cx| {
+                                    let source = crate::markdown_preview::document_text(&text);
+                                    TextViewState::markdown(source.as_ref(), cx)
+                                });
                                 self.artifact_markdown.insert(id.clone(), state.clone());
                                 Some(state)
                             });
@@ -608,6 +614,12 @@ impl AppView {
                                 Some(state) => render_markdown_document(
                                     "artifact-markdown-preview",
                                     &state,
+                                    self.images_for(
+                                        state.entity_id(),
+                                        art.as_ref().map(|a| a.session_id.clone()),
+                                        &target,
+                                        cx,
+                                    ),
                                     self.ui_prefs.markdown_preview_width,
                                     &theme,
                                 ),
@@ -794,6 +806,7 @@ impl AppView {
                     render_markdown_document(
                         "file-preview-markdown",
                         &markdown_state,
+                        self.images_for(markdown_state.entity_id(), self.current.clone(), rel_path, cx),
                         self.ui_prefs.markdown_preview_width,
                         &theme,
                     )
@@ -833,7 +846,10 @@ impl AppView {
         let text = super::diff::read_local_file(rel_path, Some(&root))?;
         let language = preview_language(rel_path);
         if is_markdown_path(rel_path) && !self.file_preview_markdown.contains_key(&key) {
-            let markdown = cx.new(|cx| TextViewState::markdown(&text, cx));
+            let markdown = cx.new(|cx| {
+                let source = crate::markdown_preview::document_text(&text);
+                TextViewState::markdown(source.as_ref(), cx)
+            });
             self.file_preview_markdown.insert(key.clone(), markdown);
         }
         let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).default_value(text));

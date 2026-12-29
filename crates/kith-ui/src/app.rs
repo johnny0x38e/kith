@@ -253,6 +253,7 @@ pub struct AppView {
     pub(super) file_previews: HashMap<(String, PathBuf), Entity<gpui_kit::component::input::EditorState>>,
     /// Rendered Markdown for previews, keyed like `file_previews`. Only `.md` files get one.
     pub(super) file_preview_markdown: HashMap<(String, PathBuf), Entity<TextViewState>>,
+    pub(super) document_images: Option<std::sync::Arc<super::document_images::Images>>,
     /// Explicit per-tab Markdown view mode overrides; absent entries follow `ui_prefs.markdown_default_mode`.
     pub(super) file_preview_mode: HashMap<(String, PathBuf), super::ui_prefs::MarkdownPreviewMode>,
     pub(super) queued: Vec<kith_protocol::command::QueuedMessage>,
@@ -645,6 +646,7 @@ impl AppView {
             tabs: HashMap::new(),
             file_previews: HashMap::new(),
             file_preview_markdown: HashMap::new(),
+            document_images: None,
             file_preview_mode: HashMap::new(),
             queued: Vec::new(),
             queue_editor: None,
