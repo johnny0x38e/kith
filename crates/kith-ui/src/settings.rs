@@ -872,6 +872,28 @@ impl AppView {
                 theme.kit().text_muted
             }))
             .child(t(key))
+            .when(
+                {
+                    #[cfg(feature = "gpui")]
+                    {
+                        tab == SettingsTab::About && self.visible_update().is_some()
+                    }
+                    #[cfg(not(feature = "gpui"))]
+                    {
+                        false
+                    }
+                },
+                |row| {
+                    row.child(
+                        div()
+                            .id("settings-about-update-dot")
+                            .test_support()
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(theme.primary),
+                    )
+                },
+            )
             .on_click(cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)));
         if tab == SettingsTab::About {
             return v_flex()
@@ -2336,15 +2358,306 @@ impl AppView {
                 ),
             ],
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(all(feature = "gpui", target_os = "macos"))]
         {
-            vec![about_card, self.macos_cli_card(page, theme, kit, cx)]
+            vec![about_card, self.updates_card(theme, kit, cx), self.macos_cli_card(page, theme, kit, cx)]
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(feature = "gpui", not(target_os = "macos")))]
+        {
+            let _ = page;
+            vec![about_card, self.updates_card(theme, kit, cx)]
+        }
+        #[cfg(not(feature = "gpui"))]
         {
             let _ = (page, cx);
             vec![about_card]
         }
+    }
+
+    #[cfg(feature = "gpui")]
+    fn updates_card(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> AnyElement {
+        use super::updater_ui::UpdateUiState;
+        use kith_client::update::{UpdateChannel, format_bytes};
+
+        let active_sessions = self.local_active_sessions_count();
+        let (status_text, status_controls): (SharedString, AnyElement) = match &self.update_state {
+            UpdateUiState::Idle => (
+                t("settings-update-idle"),
+                action_button(Button::new("update-check"))
+                    .label(t("settings-update-check"))
+                    .on_click(cx.listener(|this, _, _, cx| this.trigger_update_check(true, cx)))
+                    .into_any_element(),
+            ),
+            UpdateUiState::Checking => (
+                t("settings-update-checking"),
+                action_button(Button::new("update-check"))
+                    .disabled(true)
+                    .label(t("settings-update-checking"))
+                    .into_any_element(),
+            ),
+            UpdateUiState::UpToDate => (
+                t_args("settings-update-up-to-date", &[("version", env!("CARGO_PKG_VERSION").into())]),
+                action_button(Button::new("update-check"))
+                    .label(t("settings-update-check"))
+                    .on_click(cx.listener(|this, _, _, cx| this.trigger_update_check(true, cx)))
+                    .into_any_element(),
+            ),
+            UpdateUiState::Available(info) => {
+                let install_info = info.clone();
+                let skip_version = info.version.clone();
+                let release_url = info.release_url.clone();
+                let install_label = if cfg!(target_os = "linux") {
+                    t("settings-update-download")
+                } else {
+                    t("settings-update-install")
+                };
+                let install_disabled = info.asset.is_none() || (!cfg!(target_os = "linux") && active_sessions > 0);
+                let controls = h_flex()
+                    .gap(px(tokens::SPACE_1))
+                    .items_center()
+                    .child(
+                        action_button(Button::new("update-notes-link"))
+                            .ghost()
+                            .label(t("settings-update-notes-link"))
+                            .on_click(move |_, _, cx| cx.open_url(&release_url)),
+                    )
+                    .child(action_button(Button::new("update-skip")).ghost().label(t("settings-update-skip")).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.skip_update(skip_version.clone(), window, cx);
+                        }),
+                    ))
+                    .child(
+                        action_button(Button::new("update-install"))
+                            .primary()
+                            .disabled(install_disabled)
+                            .label(install_label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.trigger_update_install(install_info.clone(), window, cx);
+                            })),
+                    )
+                    .into_any_element();
+                let channel_name = match info.channel {
+                    UpdateChannel::Stable => t("settings-update-channel-stable"),
+                    UpdateChannel::Prerelease => t("settings-update-channel-prerelease"),
+                };
+                (
+                    t_args(
+                        "settings-update-available",
+                        &[("version", info.version.clone().into()), ("channel", channel_name.as_ref().into())],
+                    ),
+                    controls,
+                )
+            }
+            UpdateUiState::Downloading { info, downloaded, total } => {
+                let text = match total {
+                    Some(total) if *total > 0 => {
+                        let pct = (downloaded.saturating_mul(100) / total).min(100);
+                        t_args(
+                            "settings-update-downloading",
+                            &[
+                                ("version", info.version.clone().into()),
+                                ("percent", (pct as i64).into()),
+                                ("downloaded", format_bytes(*downloaded).into()),
+                                ("total", format_bytes(*total).into()),
+                            ],
+                        )
+                    }
+                    _ => t_args(
+                        "settings-update-downloading-unknown",
+                        &[("version", info.version.clone().into()), ("downloaded", format_bytes(*downloaded).into())],
+                    ),
+                };
+                (text, div().into_any_element())
+            }
+            UpdateUiState::Installing { info } => (
+                t_args("settings-update-installing", &[("version", info.version.clone().into())]),
+                div().into_any_element(),
+            ),
+            UpdateUiState::ManualReady { info, path, command } => {
+                let open_dir = path.parent().unwrap_or(path.as_path()).to_path_buf();
+                let mut controls = h_flex().gap(px(tokens::SPACE_1)).items_center();
+                if let Some(cmd) = command.clone() {
+                    controls = controls.child(crate::tooltip::clipboard_caption_tooltip(
+                        Clipboard::new("update-copy-command").small().value(cmd),
+                        "update-copy-command-tip",
+                        t("settings-update-copy-command"),
+                    ));
+                }
+                controls = controls.child(
+                    action_button(Button::new("update-open-folder")).label(t("settings-update-open-folder")).on_click(
+                        move |_, _, _| {
+                            let _ = open::that(&open_dir);
+                        },
+                    ),
+                );
+                let detail = match command {
+                    Some(cmd) => format!("{}\n{cmd}", path.display()),
+                    None => path.display().to_string(),
+                };
+                (
+                    t_args(
+                        "settings-update-manual-ready",
+                        &[("version", info.version.clone().into()), ("path", detail.into())],
+                    ),
+                    controls.into_any_element(),
+                )
+            }
+            UpdateUiState::Error { message, info } => {
+                let retry_info = info.clone();
+                let controls = if let Some(info) = retry_info {
+                    h_flex()
+                        .gap(px(tokens::SPACE_1))
+                        .items_center()
+                        .child(
+                            action_button(Button::new("update-check"))
+                                .ghost()
+                                .label(t("settings-update-check"))
+                                .on_click(cx.listener(|this, _, _, cx| this.trigger_update_check(true, cx))),
+                        )
+                        .child(
+                            action_button(Button::new("update-retry-install"))
+                                .primary()
+                                .label(if cfg!(target_os = "linux") {
+                                    t("settings-update-download")
+                                } else {
+                                    t("settings-update-install")
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.trigger_update_install(info.clone(), window, cx);
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    action_button(Button::new("update-check"))
+                        .label(t("settings-update-check"))
+                        .on_click(cx.listener(|this, _, _, cx| this.trigger_update_check(true, cx)))
+                        .into_any_element()
+                };
+                (message.clone().into(), controls)
+            }
+        };
+
+        let mut rows =
+            vec![settings_detail_row(theme, t("settings-update-status"), Some(status_text), status_controls)];
+
+        if let UpdateUiState::Available(info) = &self.update_state {
+            if info.breaking_schema {
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .py(px(tokens::SPACE_2))
+                        .gap(px(tokens::SPACE_2))
+                        .items_start()
+                        .child(
+                            Icon::new(IconName::CircleAlert)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.warning_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_caption()
+                                .text_color(theme.foreground)
+                                .whitespace_normal()
+                                .child(t("settings-update-breaking-warning")),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if !cfg!(target_os = "linux") && active_sessions > 0 {
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .py(px(tokens::SPACE_2))
+                        .gap(px(tokens::SPACE_2))
+                        .items_start()
+                        .child(
+                            Icon::new(IconName::Info)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.kit().text_muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_caption()
+                                .text_color(theme.kit().text_muted)
+                                .whitespace_normal()
+                                .child(t_args(
+                                    "settings-update-active-sessions-warning",
+                                    &[("count", (active_sessions as i64).into())],
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if !info.notes.trim().is_empty() {
+                rows.push(
+                    div()
+                        .id("update-notes-preview")
+                        .w_full()
+                        .py(px(tokens::SPACE_2))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_h(px(140.))
+                                .overflow_y_scrollbar()
+                                .p(px(tokens::SPACE_2))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(kit.border_muted)
+                                .text_caption()
+                                .text_color(theme.kit().text_muted)
+                                .whitespace_normal()
+                                .child(info.notes.clone()),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let current_channel = self.ui_prefs.effective_update_channel();
+        let channel_label = |channel: UpdateChannel| match channel {
+            UpdateChannel::Stable => t("settings-update-channel-stable"),
+            UpdateChannel::Prerelease => t("settings-update-channel-prerelease"),
+        };
+        let channel_choices = [UpdateChannel::Stable, UpdateChannel::Prerelease]
+            .into_iter()
+            .map(|channel| {
+                choice(
+                    channel_label(channel),
+                    current_channel == channel,
+                    cx.listener(move |this, _, window, cx| {
+                        this.ui_prefs.update_channel = Some(channel);
+                        this.ui_prefs.update_etag = None;
+                        this.ui_prefs.skipped_update_version = None;
+                        this.save_ui_prefs(window, cx);
+                        this.trigger_update_check(true, cx);
+                    }),
+                )
+            })
+            .collect();
+        rows.push(settings_row(
+            theme,
+            t("settings-update-channel"),
+            Some(t("settings-update-channel-hint")),
+            settings_choice_button("update-channel", channel_label(current_channel), channel_choices, kit),
+        ));
+
+        rows.push(settings_row(
+            theme,
+            t("settings-update-auto-check"),
+            Some(t("settings-update-auto-check-hint")),
+            settings_switch("update-auto-check", self.ui_prefs.auto_check_updates, cx, |this, value, window, cx| {
+                this.ui_prefs.auto_check_updates = value;
+                this.save_ui_prefs(window, cx);
+                cx.notify();
+            }),
+        ));
+
+        settings_card(theme, kit, t("settings-update-card"), rows)
     }
 
     #[cfg(target_os = "macos")]
@@ -5280,6 +5593,163 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("memory-sort").is_none());
+        });
+    }
+
+    fn sample_update(breaking_schema: bool) -> kith_client::update::UpdateInfo {
+        kith_client::update::UpdateInfo {
+            current_version: env!("CARGO_PKG_VERSION").into(),
+            version: "9.9.9".into(),
+            tag: "v9.9.9".into(),
+            channel: kith_client::update::UpdateChannel::Stable,
+            published_at: Some("2026-12-29T00:00:00Z".into()),
+            release_url: "https://github.com/johnny0x38e/kith/releases/tag/v9.9.9".into(),
+            notes: "Bug fixes and improvements.".into(),
+            breaking_schema,
+            asset: Some(kith_client::update::ReleaseAsset {
+                kind: kith_client::update::AssetKind::Desktop,
+                platform: "macos-arm64".into(),
+                format: kith_client::update::AssetFormat::Dmg,
+                name: "Kith-Desktop-9.9.9-macos-arm64.dmg".into(),
+                url: "https://github.com/johnny0x38e/kith/releases/download/v9.9.9/Kith-Desktop-9.9.9-macos-arm64.dmg"
+                    .into(),
+                sha256: "0".repeat(64),
+                size: 1024,
+            }),
+            allow_loopback_http: false,
+        }
+    }
+
+    #[gpui::test]
+    fn about_tab_shows_update_badges_skip_and_manual_ready(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use crate::updater_ui::UpdateUiEvent;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::About, None, window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("update-check").is_some());
+            assert!(window.try_find("update-channel").is_some());
+            assert!(window.try_find("settings-about-update-dot").is_none());
+
+            // Delivering an available update lights up the badge and install button.
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::Update(Box::new(UpdateUiEvent::Available {
+                        info: sample_update(true),
+                        checked_at: 1_000,
+                        etag: Some("\"v9\"".into()),
+                    })),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("settings-about-update-dot").is_some());
+            assert!(window.try_find("update-install").is_some());
+            assert!(app.read(cx).visible_update().is_some());
+
+            // Skipping hides the badge while leaving the About card populated.
+            app.update(cx, |view, cx| view.skip_update("9.9.9".into(), window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("settings-about-update-dot").is_none());
+            assert!(app.read(cx).visible_update().is_none());
+
+            // ManualReady renders folder action for Linux / non-bundle packages.
+            app.update(cx, |view, cx| {
+                view.ui_prefs.skipped_update_version = None;
+                view.apply_update(
+                    0,
+                    UiUpdate::Update(Box::new(UpdateUiEvent::ManualReady {
+                        info: sample_update(false),
+                        path: std::path::PathBuf::from("/tmp/Kith-Desktop-9.9.9-linux-x86_64.deb"),
+                        command: Some("sudo apt install '/tmp/Kith-Desktop-9.9.9-linux-x86_64.deb'".into()),
+                    })),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("update-open-folder").is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn active_local_session_blocks_install_trigger(cx: &mut TestAppContext) {
+        use crate::live::{UiCmd, UiUpdate};
+        use crate::updater_ui::{UpdateUiEvent, UpdateUiState};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sessions = vec![kith_client::SessionSummary {
+                    id: kith_protocol::ids::SessionId::new("s-run"),
+                    project_id: None,
+                    title: Some("Active".into()),
+                    title_generating: false,
+                    archived_at: None,
+                    pinned_at: None,
+                    cwd: None,
+                    model: Some("deepseek/deepseek-chat".into()),
+                    permission_mode: kith_protocol::permission::PermissionMode::Ask,
+                    status: "running".into(),
+                    pending_attention: false,
+                    last_event_seq: 1,
+                    created_at: 1,
+                    updated_at: 1,
+                }];
+                let info = sample_update(false);
+                view.apply_update(
+                    0,
+                    UiUpdate::Update(Box::new(UpdateUiEvent::Available {
+                        info: info.clone(),
+                        checked_at: 1_000,
+                        etag: None,
+                    })),
+                    window,
+                    cx,
+                );
+                assert_eq!(view.local_active_sessions_count(), 1);
+                view.trigger_update_install(info, window, cx);
+                if cfg!(target_os = "linux") {
+                    assert!(matches!(view.update_state, UpdateUiState::Downloading { .. }));
+                } else {
+                    assert!(matches!(view.update_state, UpdateUiState::Available(_)));
+                }
+            });
+            if cfg!(target_os = "linux") {
+                assert!(matches!(cmd_rx.try_recv(), Ok(UiCmd::InstallUpdate { .. })));
+            } else {
+                assert!(cmd_rx.try_recv().is_err());
+            }
         });
     }
 }

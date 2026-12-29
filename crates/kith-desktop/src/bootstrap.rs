@@ -649,17 +649,18 @@ pub fn ensure_daemon_running(config: &BootstrapConfig) -> BootstrapOutcome {
         return BootstrapOutcome::Skipped("remote endpoint");
     };
     let probe_timeout = Duration::from_millis(200);
+    let query_timeout = Duration::from_secs(2);
     if probe_healthz(&listen_addr, probe_timeout) {
         let Some(expected) = config.expected_version.as_deref() else {
             return BootstrapOutcome::AlreadyRunning;
         };
-        let Some(running) = probe_daemon_version(&listen_addr, probe_timeout) else {
+        let Some(running) = probe_daemon_version(&listen_addr, query_timeout) else {
             return BootstrapOutcome::AlreadyRunning;
         };
         if running == expected {
             return BootstrapOutcome::AlreadyRunning;
         }
-        match probe_running_sessions(&config.home, &listen_addr, probe_timeout) {
+        match probe_running_sessions(&config.home, &listen_addr, query_timeout) {
             Some(0) => {}
             Some(_) => {
                 return BootstrapOutcome::Skipped("local kithd has running sessions");

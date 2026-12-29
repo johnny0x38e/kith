@@ -468,10 +468,17 @@ fn run_test_mcp_server() {
     }
 }
 
+/// Disable the OS sandbox in non-sandbox integration tests so the test harness executable can
+/// spawn itself as a plugin/MCP child on Windows without a separate sandbox helper binary.
+fn disable_sandbox_for_test(home: &Path) {
+    std::fs::write(home.join("config.toml"), "[sandbox]\nenabled = false\n").unwrap();
+}
+
 async fn test_global_stdio_mcp_runs_per_project_with_project_cwd() {
     let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
+    disable_sandbox_for_test(tmp.path());
     let root_a = tmp.path().join("project-a");
     let root_b = tmp.path().join("project-b");
     std::fs::create_dir_all(&root_a).unwrap();
@@ -878,6 +885,7 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
         // Session 3 (after disable): plain answer; verify acme.echo is absent from tool specs.
         FakeOutcome::text("session 3 done"),
     ]));
+    disable_sandbox_for_test(tmp.path());
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;
@@ -1107,6 +1115,7 @@ async fn test_in_progress_turn_keeps_start_snapshot_and_next_turn_sees_reloaded_
         FakeOutcome::tool("c3", "acme.echo", json!({"text": "turn2"})),
         FakeOutcome::text("turn 2 done"),
     ]));
+    disable_sandbox_for_test(tmp.path());
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;
@@ -1336,6 +1345,7 @@ async fn test_turns_start_only_effective_plugins_per_project() {
         FakeOutcome::text("global"),
         FakeOutcome::text("project override"),
     ]));
+    disable_sandbox_for_test(tmp.path());
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;
@@ -1435,6 +1445,7 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
     let store = open_and_reconcile_store(tmp.path()).unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
     let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("on"), FakeOutcome::text("off")]));
+    disable_sandbox_for_test(tmp.path());
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;
@@ -1538,6 +1549,7 @@ async fn test_on_demand_plugin_is_listed_then_loaded_with_plugin_load() {
         FakeOutcome::text("done"),
         FakeOutcome::text("second turn"),
     ]));
+    disable_sandbox_for_test(tmp.path());
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;
@@ -1614,6 +1626,7 @@ async fn test_plugin_prompt_sections_follow_load_mode_and_toggles() {
         FakeOutcome::text("loaded"),
         FakeOutcome::text("after disable"),
     ]));
+    disable_sandbox_for_test(tmp.path());
     let mut cfg = SessionManagerConfig::new(provider.clone()).without_model_titles();
     cfg.data_layout = Some(layout.clone());
     cfg.plugin_config.watch_dir = false;

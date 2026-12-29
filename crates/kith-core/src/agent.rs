@@ -1771,7 +1771,12 @@ impl Agent {
                                     });
                                     let run_res = match ensure_persisted_child(&sub).await {
                                         Ok(()) => {
-                                            let guard = begin_child_turn(&sub.child, &sub.session.id, &cancel);
+                                            let guard = begin_child_turn(
+                                                &sub.child,
+                                                &sub.session.id,
+                                                Some(sub.id.clone()),
+                                                &cancel,
+                                            );
                                             let result = sub
                                                 .child
                                                 .run_turn(&mut sub.session, sub.prompt.clone(), guard.token())
@@ -2481,7 +2486,7 @@ impl Agent {
             });
             let result = match ensure_persisted_child(&sub).await {
                 Ok(()) => {
-                    let guard = begin_child_turn(&sub.child, &sub.session.id, cancel);
+                    let guard = begin_child_turn(&sub.child, &sub.session.id, None, cancel);
                     let result = sub.child.run_turn(&mut sub.session, sub.prompt.clone(), guard.token()).await;
                     drop(guard);
                     result
@@ -2527,14 +2532,22 @@ impl Agent {
 
 /// Registry of running child-session cancellation tokens (K-213). Stopping a subagent cancels
 /// its own token without touching other children or the parent turn.
+struct RunningSubagent {
+    token: CancellationToken,
+    tool_call_id: Option<ToolCallId>,
+}
+
 #[derive(Clone, Default)]
 pub struct SubagentCancels {
-    inner: Arc<Mutex<HashMap<SessionId, CancellationToken>>>,
+    inner: Arc<Mutex<HashMap<SessionId, RunningSubagent>>>,
 }
 
 impl SubagentCancels {
-    fn insert(&self, child: SessionId, token: CancellationToken) {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(child, token);
+    fn insert(&self, child: SessionId, tool_call_id: Option<ToolCallId>, token: CancellationToken) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(child, RunningSubagent { token, tool_call_id });
     }
 
     fn remove(&self, child: &SessionId) {
@@ -2545,8 +2558,8 @@ impl SubagentCancels {
     pub fn stop(&self, child: &SessionId) -> bool {
         let guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.get(child) {
-            Some(token) => {
-                token.cancel();
+            Some(entry) => {
+                entry.token.cancel();
                 true
             }
             None => false,
@@ -2556,6 +2569,16 @@ impl SubagentCancels {
     /// Running child ids.
     pub fn running(&self) -> Vec<SessionId> {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect()
+    }
+
+    /// Running child ids together with the parent `task` tool call id that launched each one.
+    pub fn running_with_tool_calls(&self) -> Vec<(SessionId, Option<ToolCallId>)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(child, entry)| (child.clone(), entry.tool_call_id.clone()))
+            .collect()
     }
 }
 
@@ -2584,10 +2607,15 @@ impl Drop for ChildTurnGuard {
     }
 }
 
-fn begin_child_turn(child: &Agent, child_id: &SessionId, parent: &CancellationToken) -> ChildTurnGuard {
+fn begin_child_turn(
+    child: &Agent,
+    child_id: &SessionId,
+    tool_call_id: Option<ToolCallId>,
+    parent: &CancellationToken,
+) -> ChildTurnGuard {
     let stop = CancellationToken::new();
     let linked = CancellationToken::new();
-    child.subagent_cancels.insert(child_id.clone(), stop.clone());
+    child.subagent_cancels.insert(child_id.clone(), tool_call_id, stop.clone());
     let forward_parent = linked.clone();
     let parent = parent.clone();
     let stop_watch = stop.clone();

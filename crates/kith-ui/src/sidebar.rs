@@ -632,16 +632,45 @@ impl AppView {
                                 .gap(px(tokens::SPACE_1))
                                 .items_center()
                                 .child(div().flex_1().min_w_0().child(status))
-                                .child(
-                                    Button::new("settings")
+                                .child({
+                                    #[cfg(feature = "gpui")]
+                                    let update_version = self.visible_update().map(|u| u.version.clone());
+                                    #[cfg(not(feature = "gpui"))]
+                                    let update_version: Option<String> = None;
+                                    let tooltip = match update_version.as_deref() {
+                                        Some(version) => {
+                                            t_args("sidebar-settings-update", &[("version", version.into())])
+                                        }
+                                        None => t("sidebar-settings"),
+                                    };
+                                    let button = Button::new("settings")
                                         .ghost()
                                         .rounded(px(tokens::CONTROL_RADIUS))
                                         .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                                         .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                                         .icon(IconName::Settings)
-                                        .caption_tooltip(t("sidebar-settings"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
-                                ),
+                                        .caption_tooltip(tooltip)
+                                        .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx)));
+                                    if update_version.is_some() {
+                                        div()
+                                            .relative()
+                                            .child(button)
+                                            .child(
+                                                div()
+                                                    .id("sidebar-update-dot")
+                                                    .test_support()
+                                                    .absolute()
+                                                    .top(px(3.))
+                                                    .right(px(3.))
+                                                    .size(px(5.))
+                                                    .rounded_full()
+                                                    .bg(theme.primary),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        button.into_any_element()
+                                    }
+                                }),
                         ),
                 ),
             )

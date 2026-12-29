@@ -25,7 +25,7 @@ Kith 只提供 Desktop（完整版）和 Server（服务端版）两类安装包
 - 用真实账号和模型验证主力服务商、ChatGPT OAuth 与 Auto 权限判断。
 - 连续至少一周用 Kith 完成大部分日常编码工作，没有已知的严重数据丢失、权限失控或频繁崩溃问题。
 
-`v0.1.0` 正式分发前完成代码签名、公证与自动更新验收（见 [`TASKS.md`](TASKS.md)）。预发布阶段数据兼容约定见 [`AGENTS.md`](../AGENTS.md) §3。
+`v0.1.0` 正式分发前完成代码签名与公证验收（见 [`TASKS.md`](TASKS.md)）。预发布阶段数据兼容约定见 [`AGENTS.md`](../AGENTS.md) §3。
 
 ## 构建
 
@@ -62,6 +62,24 @@ command -v nfpm wasm-bindgen wasm-opt
 ```sh
 just verify-dist
 ```
+
+## 更新清单与 Ed25519 签名
+
+发布时由 `packaging/generate-manifest.sh` 根据 `dist/SHA256SUMS` 生成 `dist/release-manifest.json`，记录版本号、更新通道（`stable` 或 `prerelease`）、更新日志、是否调整了数据库结构（`breaking_schema`）以及各平台产物的下载地址、大小与 SHA-256。`Prerelease` workflow 提供 `breaking_schema` 输入项，勾选后桌面端和 CLI 在安装前会提醒用户备份数据目录。
+
+客户端使用编译时嵌入的 `packaging/update-public-key.b64`（32 字节原始 Ed25519 公钥的 Base64 编码）校验 `release-manifest.json.sig`，不接受未签名或签名不匹配的清单。密钥配置步骤：
+
+1. 生成密钥对并导出原始公钥：
+
+    ```sh
+    openssl genpkey -algorithm ED25519 -out kith-update-signing.pem
+    openssl pkey -in kith-update-signing.pem -pubout -outform DER | tail -c 32 | base64
+    ```
+
+2. 将 `kith-update-signing.pem` 的完整内容写入 GitHub Actions Secret `KITH_UPDATE_SIGNING_KEY`。
+3. 将导出的 44 字符 Base64 公钥写入 `packaging/update-public-key.b64` 并提交。
+
+若 `packaging/update-public-key.b64` 已配置公钥而 CI 未提供 `KITH_UPDATE_SIGNING_KEY`，或私钥与该公钥不匹配，`generate-manifest.sh` 会直接失败并中止发布。
 
 ## 常见错误
 

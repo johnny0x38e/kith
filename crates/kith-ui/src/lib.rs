@@ -106,6 +106,8 @@ mod tooltip;
 mod transcript;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod ui_prefs;
+#[cfg(feature = "gpui")]
+mod updater_ui;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod wallpaper;
 #[cfg(feature = "gpui")]

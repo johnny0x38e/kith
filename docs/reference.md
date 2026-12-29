@@ -100,34 +100,35 @@
 
 全局选项（也可用对应环境变量）：`--url`（`KITH_URL`，默认 `http://127.0.0.1:9495`）、`--token`（`KITH_TOKEN`，默认读 `<KITH_HOME>/credentials/token`）、`--home`（`KITH_HOME`）、`--locale`（`KITH_LOCALE`，`en` 或 `zh-CN`）。
 
-| 命令                                                                             | 作用                                                                                                                   |
-| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `status [--json]`                                                                | 查询目标 kithd 的连接、版本、运行时长、模型与权限配置，以及本机存储。目标不可达时退出码为 1                            |
-| `version` / `--version`                                                          | 离线显示 CLI 版本                                                                                                      |
-| `run <提示词>`                                                                   | 单次运行：流式输出，审批在终端里问                                                                                     |
-| `chat`                                                                           | 终端里的交互式对话                                                                                                     |
-| `session list` / `rename` / `pin` / `unpin` / `archive` / `unarchive` / `delete` | 会话管理；`list` 可加 `--archived`、`--project`，置顶会话带 `[已置顶]` 标记；`delete` 要加 `--yes`                     |
-| `usage`                                                                          | token 与费用汇总，可加 `--session`、`--project`                                                                        |
-| `project list` / `pin` / `unpin` / `sandbox <项目 ID> [on\|off\|inherit]`        | 项目列表（置顶项目排在最前并带 `[已置顶]` 标记），置顶/取消置顶，查看或设置项目沙箱覆盖                                |
-| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled`        | 查看或修改全局 OS 沙箱。Windows 开启沙箱后若探测失败，命令返回非零退出码                                               |
-| `memory on\|off [--project]`                                                     | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                                                            |
-| `plugin list` / `enable` / `disable` / `reset` / `reload`                        | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目；`list` 行尾带 `[sandbox] …` 沙箱状态   |
-| `skill list` / `enable` / `disable` / `reset`                                    | 列出 skill 及全局 / 项目开关；`enable`、`disable` 设开关，`reset` 清除覆盖，加 `--project <项目 ID>` 只作用于该项目    |
-| `auth login [--no-browser]` / `logout` / `status`                                | 连接、断开或查询 ChatGPT 订阅登录                                                                                      |
-| `web [--no-browser]` / `web --share <地址> [--qr]`                               | 打开当前服务的 Web 并自动登录，或生成短效登录链接和二维码。                                                            |
-| `password set [--password-stdin]` / `password clear`                             | 设置或清除 Web 登录口令。清除后仍可用令牌登录                                                                          |
-| `device add <名称> [--expires-in 90d] [--quiet 或 --json]`                       | 签发令牌。有效期为正整数加 h、d 或 y，1 年按 365 天计算。默认 never。--quiet 只打印令牌，--json 同时返回令牌和设备信息 |
-| `device list [--active] [--json]`                                                | 列出设备及有效、过期、已撤销状态。别名 ls。--active 只列出仍有效的设备，列表不返回令牌                                 |
-| `device revoke <ID或名称>`                                                       | 优先匹配 ID，按名称匹配时重名须改用 ID                                                                                 |
-| `service run`                                                                    | 前台运行，Ctrl-C 退出                                                                                                  |
-| `service install [--enable] [--now]`                                             | 写入或更新本机用户服务定义。--enable 开启登录自启，--now 立即启动或重启                                                |
-| `service start` / `stop` / `restart`                                             | 控制已安装服务的运行状态，保留登录自启设置                                                                             |
-| `service enable` / `disable`                                                     | 开启或关闭登录自启，保留当前运行状态                                                                                   |
-| `service status [--json]`                                                        | 查询本机系统服务管理器，未运行时退出码为 1。Linux 对应 systemctl --user status kithd                                   |
-| `service logs [-n 行数] [-f]`                                                    | 默认打印本机 kithd.log 末尾 50 行，最多 10000 行。-f 持续跟踪，Ctrl-C 退出                                             |
-| `service uninstall`                                                              | 停止并删除用户级系统服务                                                                                               |
-| `paths [--json]`                                                                 | 离线显示用户、数据、凭据、数据库、状态、缓存、日志和运行路径                                                           |
-| `doctor [--json]`                                                                | 检查 kithd、端口、令牌、API key 和数据库                                                                               |
+| 命令                                                                                 | 作用                                                                                                                   |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `status [--json]`                                                                    | 查询目标 kithd 的连接、版本、运行时长、模型与权限配置，以及本机存储。目标不可达时退出码为 1                            |
+| `version` / `--version`                                                              | 离线显示 CLI 版本                                                                                                      |
+| `run <提示词>`                                                                       | 单次运行：流式输出，审批在终端里问                                                                                     |
+| `chat`                                                                               | 终端里的交互式对话                                                                                                     |
+| `session list` / `rename` / `pin` / `unpin` / `archive` / `unarchive` / `delete`     | 会话管理；`list` 可加 `--archived`、`--project`，置顶会话带 `[已置顶]` 标记；`delete` 要加 `--yes`                     |
+| `usage`                                                                              | token 与费用汇总，可加 `--session`、`--project`                                                                        |
+| `project list` / `pin` / `unpin` / `sandbox <项目 ID> [on\|off\|inherit]`            | 项目列表（置顶项目排在最前并带 `[已置顶]` 标记），置顶/取消置顶，查看或设置项目沙箱覆盖                                |
+| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled`            | 查看或修改全局 OS 沙箱。Windows 开启沙箱后若探测失败，命令返回非零退出码                                               |
+| `memory on\|off [--project]`                                                         | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                                                            |
+| `plugin list` / `enable` / `disable` / `reset` / `reload`                            | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目；`list` 行尾带 `[sandbox] …` 沙箱状态   |
+| `skill list` / `enable` / `disable` / `reset`                                        | 列出 skill 及全局 / 项目开关；`enable`、`disable` 设开关，`reset` 清除覆盖，加 `--project <项目 ID>` 只作用于该项目    |
+| `auth login [--no-browser]` / `logout` / `status`                                    | 连接、断开或查询 ChatGPT 订阅登录                                                                                      |
+| `web [--no-browser]` / `web --share <地址> [--qr]`                                   | 打开当前服务的 Web 并自动登录，或生成短效登录链接和二维码。                                                            |
+| `password set [--password-stdin]` / `password clear`                                 | 设置或清除 Web 登录口令。清除后仍可用令牌登录                                                                          |
+| `device add <名称> [--expires-in 90d] [--quiet 或 --json]`                           | 签发令牌。有效期为正整数加 h、d 或 y，1 年按 365 天计算。默认 never。--quiet 只打印令牌，--json 同时返回令牌和设备信息 |
+| `device list [--active] [--json]`                                                    | 列出设备及有效、过期、已撤销状态。别名 ls。--active 只列出仍有效的设备，列表不返回令牌                                 |
+| `device revoke <ID或名称>`                                                           | 优先匹配 ID，按名称匹配时重名须改用 ID                                                                                 |
+| `service run`                                                                        | 前台运行，Ctrl-C 退出                                                                                                  |
+| `service install [--enable] [--now]`                                                 | 写入或更新本机用户服务定义。--enable 开启登录自启，--now 立即启动或重启                                                |
+| `service start` / `stop` / `restart`                                                 | 控制已安装服务的运行状态，保留登录自启设置                                                                             |
+| `service enable` / `disable`                                                         | 开启或关闭登录自启，保留当前运行状态                                                                                   |
+| `service status [--json]`                                                            | 查询本机系统服务管理器，未运行时退出码为 1。Linux 对应 systemctl --user status kithd                                   |
+| `service logs [-n 行数] [-f]`                                                        | 默认打印本机 kithd.log 末尾 50 行，最多 10000 行。-f 持续跟踪，Ctrl-C 退出                                             |
+| `service uninstall`                                                                  | 停止并删除用户级系统服务                                                                                               |
+| `paths [--json]`                                                                     | 离线显示用户、数据、凭据、数据库、状态、缓存、日志和运行路径                                                           |
+| `doctor [--json]`                                                                    | 检查 kithd、端口、令牌、API key 和数据库                                                                               |
+| `upgrade [--check] [--channel stable\|prerelease] [-y\|--yes] [--json] [--dest DIR]` | 检查经 Ed25519 签名的更新清单，校验 SHA-256 后原地升级 Kith Server 安装目录。`--check` 只检查，`--json` 输出检查结果   |
 
 `service run` 和 `service install` 接受 `kithd` 的远程与 Web 选项：`--listen <host:port>`（默认取全局 `--url` 的主机和端口；加 `--allow-remote` 且 `--url` 为回环地址时默认 `0.0.0.0:<端口>`）、`--allow-remote`、`--allow-insecure-http`、`--tls-cert <PEM>`、`--tls-key <PEM>`、`--allowed-hosts <a,b>`、`--web-dir <目录>`，以及选择可执行文件的 `--bin <kithd>`。这些参数直接传给 `kithd`，含义见 §2；`--home` 使用全局选项。
 
@@ -157,6 +158,10 @@ Server 安装脚本 `packaging/install.sh`（POSIX `sh`）与 `packaging/install
 | `KITH_TOKEN`                                 | kith、桌面端        | Bearer 令牌。桌面端通过 `KITH_URL` 指定远程服务时须同时提供。远程服务不会使用本机的 `token` 文件 |
 | `KITH_LOCALE`                                | kith、桌面端        | 显式指定界面语言（`en` 或 `zh-CN`），优先于 `config.toml` 和系统语言                             |
 | `KITH_NO_AUTOSTART`                          | 桌面端              | 设为 `1` 时，桌面端找不到 kithd 也不自动启动它                                                   |
+| `KITH_NO_UPDATE_CHECK`                       | 桌面端              | 设为 `1` 时关闭启动时的自动更新检查                                                              |
+| `KITH_UPDATE_REPO`                           | kith、桌面端        | 覆盖检查更新所用的 GitHub 仓库（默认 `johnny0x38e/kith`）                                        |
+| `KITH_UPDATE_MANIFEST_URL`                   | kith、桌面端        | 直接指定 `release-manifest.json` 地址（测试与自托管用，同时拉取同名 `.sig`）                     |
+| `KITH_UPDATE_PUBLIC_KEY`                     | kith、桌面端        | 覆盖用于校验更新清单签名的 Ed25519 公钥（Base64 编码的 32 字节原始公钥）                         |
 | `KITHD_BIN`                                  | 桌面端              | 自动启动时用的 `kithd` 可执行文件路径                                                            |
 | `KITH_PROTO_THEME`                           | 桌面端              | `dark` 或 `light`：启动时钉住颜色，直到用户改颜色模式                                            |
 | `KITH_SPIKE`                                 | 桌面端              | 非 `0` / `false` 时显示渲染 spike 而不是正式界面                                                 |

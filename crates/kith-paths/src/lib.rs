@@ -19,6 +19,7 @@ pub const DATABASE: &str = "database/kith.db";
 pub const PID: &str = "run/kithd.pid";
 pub const BOOTSTRAP_LOG: &str = "logs/bootstrap.log";
 pub const MODELS: &str = "cache/models";
+pub const UPDATES_CACHE: &str = "cache/updates";
 
 #[derive(Clone, Debug)]
 pub struct Paths {

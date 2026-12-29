@@ -126,7 +126,7 @@ pub async fn daemon_start(
     timeout: Duration,
 ) -> anyhow::Result<StartOutcome> {
     let client = HttpSseTransport::new(endpoint.clone());
-    if client.healthz().await.is_ok() {
+    if tokio::time::timeout(Duration::from_secs(1), client.healthz()).await.is_ok_and(|res| res.is_ok()) {
         return Ok(StartOutcome::AlreadyRunning { url: endpoint.base_url.clone() });
     }
 
@@ -151,7 +151,7 @@ pub async fn daemon_start(
     let spawned_pid = child.id();
     let deadline = Instant::now() + timeout;
     loop {
-        if client.healthz().await.is_ok() {
+        if tokio::time::timeout(Duration::from_secs(1), client.healthz()).await.is_ok_and(|res| res.is_ok()) {
             let pid = read_pid(home).unwrap_or(spawned_pid);
             // Reap the child when it eventually exits so callers that stay alive (e.g. desktop
             // apps or integration tests) never leave a zombie process behind.
@@ -166,11 +166,25 @@ pub async fn daemon_start(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(anyhow::anyhow!(
-                "timed out waiting for kithd at {} (log: {})",
-                endpoint.base_url,
-                log_path.display()
-            ));
+            let tail = std::fs::read(&log_path)
+                .ok()
+                .map(|bytes| {
+                    let start = bytes.len().saturating_sub(2048);
+                    String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
+                })
+                .filter(|s| !s.is_empty());
+            return match tail {
+                Some(output) => Err(anyhow::anyhow!(
+                    "timed out waiting for kithd at {} (log: {}):\n{output}",
+                    endpoint.base_url,
+                    log_path.display()
+                )),
+                None => Err(anyhow::anyhow!(
+                    "timed out waiting for kithd at {} (log: {})",
+                    endpoint.base_url,
+                    log_path.display()
+                )),
+            };
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

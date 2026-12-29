@@ -8,7 +8,7 @@
 //! This module stays outside the `gpui` feature so `just test` covers the pure state logic.
 #![cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 
-use kith_protocol::event::{ShellJob, ShellJobStatus, ShellJobView, StopReason, SubagentTask};
+use kith_protocol::event::{ShellJob, ShellJobStatus, ShellJobView, StopReason};
 use kith_protocol::ids::SessionId;
 
 /// Identifies one task item across the tray, the drawer and tabs.
@@ -104,18 +104,6 @@ pub(super) struct SubagentRun {
 }
 
 impl SubagentRun {
-    pub(super) fn running(task: &SubagentTask, now_ms: i64) -> Self {
-        Self {
-            child: task.child.clone(),
-            tool_call_id: task.tool_call_id.clone(),
-            name: task.name.clone(),
-            task: task.task.clone(),
-            started_at: if task.started_at > 0 { task.started_at } else { now_ms },
-            status: TaskStatus::Running,
-            summary: None,
-        }
-    }
-
     /// A finished subagent's status from its turn stop reason and whether it errored.
     pub(super) fn finished_status(stop_reason: Option<StopReason>, is_error: bool) -> TaskStatus {
         match stop_reason {

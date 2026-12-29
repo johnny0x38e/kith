@@ -7,6 +7,7 @@
 //! missing or invalid store falls back to the defaults. The reply language stays in the service's
 //! `config.locale`.
 
+use kith_client::update::UpdateChannel;
 use kith_protocol::command::BusyMode;
 use kith_protocol::config::{AccentColor, AppIcon, ColorMode, ConversationWidth, DisplayPrefs, ThinkingDisplay};
 use serde::{Deserialize, Serialize};
@@ -126,6 +127,10 @@ fn default_background_overlay_opacity() -> u8 {
     DEFAULT_BACKGROUND_OVERLAY_OPACITY
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 /// Last known event marker of an errored session whose sidebar alert was dismissed or viewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SessionErrorStamp {
@@ -184,10 +189,25 @@ pub(super) struct UiPrefs {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(super) dismissed_session_errors:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, SessionErrorStamp>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) update_channel: Option<UpdateChannel>,
+    #[serde(default = "default_auto_check_updates")]
+    pub(super) auto_check_updates: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_update_check_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) update_etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) skipped_update_version: Option<String>,
     pub(super) display: DisplayPrefs,
 }
 
 impl UiPrefs {
+    #[cfg(feature = "gpui")]
+    pub(super) fn effective_update_channel(&self) -> UpdateChannel {
+        self.update_channel.unwrap_or_else(|| UpdateChannel::default_for_version(env!("CARGO_PKG_VERSION")))
+    }
+
     pub(super) fn sidebar_view_is_default(&self) -> bool {
         self.sidebar_group_by == SidebarGroupBy::Project
             && self.sidebar_sort_by == SidebarSortBy::Updated
@@ -271,6 +291,11 @@ impl Default for UiPrefs {
             background_image: None,
             background_overlay_opacity: DEFAULT_BACKGROUND_OVERLAY_OPACITY,
             dismissed_session_errors: std::collections::BTreeMap::new(),
+            update_channel: None,
+            auto_check_updates: true,
+            last_update_check_at: None,
+            update_etag: None,
+            skipped_update_version: None,
             display: DisplayPrefs::default(),
         }
     }

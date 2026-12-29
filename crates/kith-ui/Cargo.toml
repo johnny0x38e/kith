@@ -15,7 +15,7 @@ ui-tests = ["gpui", "gpui-kit/test-support"]
 gpui = [
     "document-rendering", "dep:image", "dep:url", "dep:percent-encoding", "dep:resvg",
     "dep:regex", "dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "dep:base64",
-    "kith-client/desktop", "gpui-kit/syntect", "gpui-kit/x11",
+    "kith-client/desktop", "kith-client/updater", "gpui-kit/syntect", "gpui-kit/x11",
     "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation",
     "dep:raw-window-handle", "dep:x11rb", "dep:reqwest",
 ]

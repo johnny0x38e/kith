@@ -8,6 +8,7 @@ pub mod plugin;
 pub mod run;
 pub mod service;
 pub mod skill;
+pub mod upgrade;
 
 use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};
 use std::path::{Path, PathBuf};

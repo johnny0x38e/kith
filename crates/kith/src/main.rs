@@ -191,6 +191,39 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Check for updates and upgrade a Kith Server installation.
+    Upgrade {
+        /// Only check for updates without installing.
+        #[arg(long)]
+        check: bool,
+        /// Release channel (`stable` or `prerelease`).
+        #[arg(long, value_enum)]
+        channel: Option<CliUpdateChannel>,
+        /// Skip the confirmation prompt.
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Print machine-readable JSON output for the update check.
+        #[arg(long)]
+        json: bool,
+        /// Override the Kith Server installation directory.
+        #[arg(long)]
+        dest: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliUpdateChannel {
+    Stable,
+    Prerelease,
+}
+
+impl From<CliUpdateChannel> for kith_client::update::UpdateChannel {
+    fn from(channel: CliUpdateChannel) -> Self {
+        match channel {
+            CliUpdateChannel::Stable => Self::Stable,
+            CliUpdateChannel::Prerelease => Self::Prerelease,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -508,9 +541,9 @@ async fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    let locale = resolve_cli_locale(cli.locale.as_deref());
     let token = resolve_token(cli.token, &home);
     let ep = Endpoint { base_url: cli.url, token };
-    let locale = resolve_cli_locale(cli.locale.as_deref());
     match cli.cmd {
         Cmd::Run { prompt, session, project, model, cwd, no_project, mode } => {
             let client = HttpSseTransport::new(ep);
@@ -1060,6 +1093,14 @@ async fn main() -> ExitCode {
                 print!("{}", report.format_text());
             }
             if report.has_failures() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Cmd::Upgrade { check, channel, yes, json, dest } => {
+            kith::upgrade::run_upgrade(
+                &home,
+                kith::upgrade::UpgradeOptions { check, channel: channel.map(Into::into), yes, json, dest },
+                locale,
+            )
+            .await
         }
     }
 }

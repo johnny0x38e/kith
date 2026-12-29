@@ -195,6 +195,8 @@ pub struct AppView {
     pub(super) recent_log_error: Option<String>,
     pub(super) listed_memories: Vec<MemoryRecord>,
     pub(super) daemon_version: Option<String>,
+    #[cfg(feature = "gpui")]
+    pub(super) update_state: super::updater_ui::UpdateUiState,
     #[cfg(not(feature = "gpui"))]
     pub(super) daemon_os_id: String,
     #[cfg(not(feature = "gpui"))]
@@ -395,6 +397,13 @@ impl AppView {
             }
         });
         let mut view = Self::init_view((cmd_tx, updates), true, window, cx);
+        if super::updater_ui::should_auto_check(&view.ui_prefs, super::updater_ui::now_unix_secs()) {
+            let _ = pool.send(UiCmd::CheckForUpdates {
+                channel: view.ui_prefs.effective_update_channel(),
+                etag: view.ui_prefs.update_etag.clone(),
+                manual: false,
+            });
+        }
         view.pool = Some(pool);
         view
     }
@@ -596,6 +605,8 @@ impl AppView {
             recent_log_error: None,
             listed_memories: Vec::new(),
             daemon_version: None,
+            #[cfg(feature = "gpui")]
+            update_state: super::updater_ui::UpdateUiState::Idle,
             #[cfg(not(feature = "gpui"))]
             daemon_os_id: String::new(),
             #[cfg(not(feature = "gpui"))]
@@ -2276,7 +2287,7 @@ impl AppView {
             self.apply_update(epoch, update, window, cx);
             return;
         }
-        if matches!(update, UiUpdate::RemoteAccess(_)) {
+        if matches!(update, UiUpdate::RemoteAccess(_) | UiUpdate::Update(_)) {
             self.apply_update(epoch, update, window, cx);
             return;
         }
@@ -2365,6 +2376,8 @@ impl AppView {
                     | UiUpdate::MentionFiles { .. }
                     | UiUpdate::Browsed(kith_protocol::files::Browse::Folders { .. }, ..)
             );
+        #[cfg(feature = "gpui")]
+        let service_update = service_update || matches!(update, UiUpdate::Update(_));
         #[cfg(not(feature = "gpui"))]
         let service_update = service_update
             || matches!(
@@ -2574,14 +2587,13 @@ impl AppView {
                 if self.current.as_ref() == Some(&id) {
                     // Merge running tasks reported by the server without dropping local history.
                     for task in tasks {
-                        if let Some(run) = self.transcript.subagents.iter_mut().find(|run| run.child == task.child) {
-                            if run.status == super::tasks::TaskStatus::Running {
-                                continue;
-                            }
-                            *run = super::tasks::SubagentRun::running(&task, 0);
-                        } else {
-                            self.transcript.subagents.push(super::tasks::SubagentRun::running(&task, 0));
-                        }
+                        self.transcript.upsert_running_subagent(
+                            task.child,
+                            task.tool_call_id,
+                            task.name,
+                            task.task,
+                            task.started_at,
+                        );
                     }
                     cx.notify();
                 }
@@ -3124,6 +3136,10 @@ impl AppView {
                 if let Ok(version) = result {
                     self.daemon_version = Some(version);
                 }
+            }
+            #[cfg(feature = "gpui")]
+            UiUpdate::Update(event) => {
+                self.apply_update_event(*event, window, cx);
             }
             UiUpdate::HostInfo { version, os_id, os } => {
                 #[cfg(feature = "gpui")]

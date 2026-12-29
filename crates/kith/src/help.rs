@@ -82,6 +82,7 @@ fn command(mut cmd: Command, path: &str, locale: &str) -> Command {
         "sandbox" => &["kith sandbox", "kith sandbox set on", "kith sandbox network restricted"],
         "paths" => &["kith paths", "kith --home ./kith-dev paths --json"],
         "doctor" => &["kith doctor", "kith doctor --json"],
+        "upgrade" => &["kith upgrade --check", "kith upgrade --yes", "kith upgrade --channel stable --json"],
         "chat" => &["kith chat", "kith chat --session SESSION_ID"],
         "run" => &["kith run \"Explain this project\"", "kith run --mode ask \"Review the changes\""],
         "usage" => &["kith usage", "kith usage --project PROJECT_ID"],

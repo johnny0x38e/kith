@@ -127,6 +127,14 @@ pub(super) enum UiCmd {
         project: Option<kith_protocol::ids::ProjectId>,
     },
     RefreshVersion,
+    CheckForUpdates {
+        channel: kith_client::update::UpdateChannel,
+        etag: Option<String>,
+        manual: bool,
+    },
+    InstallUpdate {
+        info: Box<kith_client::update::UpdateInfo>,
+    },
     RefreshWebSearch,
     SaveWebSearch(SaveWebSearchRequest),
     RefreshPlugins {
@@ -377,6 +385,7 @@ pub(super) enum UiUpdate {
     },
     ScopedMemories(Vec<MemoryRecord>),
     Version(Result<String, String>),
+    Update(Box<super::updater_ui::UpdateUiEvent>),
     /// Version and OS reported by one service's `GET /v1/version`.
     HostInfo {
         version: String,
@@ -883,6 +892,7 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
+        UiCmd::CheckForUpdates { .. } | UiCmd::InstallUpdate { .. } => CmdEffect::Stay,
         UiCmd::RefreshWebSearch => {
             if let Ok(settings) = client.web_search_settings().await {
                 out.send(UiUpdate::WebSearchSettings(settings));
@@ -1993,6 +2003,7 @@ async fn pool_loop(
     saved: Vec<super::connection::SavedService>,
 ) {
     let mut links: std::collections::HashMap<String, UnboundedSender<LinkCmd>> = std::collections::HashMap::new();
+    let update_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let active_key = service_key(&startup);
     let mut active = active_key.clone();
     links.insert(active_key, start_link(startup, true, 0, ui_tx.clone()));
@@ -2005,6 +2016,12 @@ async fn pool_loop(
     }
     while let Some(cmd) = cmds.next().await {
         match cmd {
+            PoolCmd::Ui(UiCmd::CheckForUpdates { channel, etag, manual }) => {
+                spawn_update_check(channel, etag, manual, update_busy.clone(), ui_tx.clone());
+            }
+            PoolCmd::Ui(UiCmd::InstallUpdate { info }) => {
+                spawn_update_install(*info, update_busy.clone(), ui_tx.clone());
+            }
             PoolCmd::Ui(cmd) => {
                 let key = if matches!(cmd, UiCmd::RefreshRemote | UiCmd::UpdateRemote(_)) {
                     LOCAL_SERVICE
@@ -2233,6 +2250,176 @@ async fn background_loop(tx: UnboundedSender<(u64, UiUpdate)>, server: Server) {
         out.send(UiUpdate::Link(String::new()));
         watch_lists(client, tx.clone(), 0).await;
     }
+}
+
+#[cfg(feature = "gpui")]
+struct UpdateBusyGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(feature = "gpui")]
+impl Drop for UpdateBusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "gpui")]
+fn send_update_event(tx: &UnboundedSender<(String, u64, UiUpdate)>, event: super::updater_ui::UpdateUiEvent) {
+    let _ = tx.unbounded_send((LOCAL_SERVICE.to_owned(), 0, UiUpdate::Update(Box::new(event))));
+}
+
+#[cfg(feature = "gpui")]
+fn spawn_update_check(
+    channel: kith_client::update::UpdateChannel,
+    etag: Option<String>,
+    manual: bool,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ui_tx: UnboundedSender<(String, u64, UiUpdate)>,
+) {
+    if busy
+        .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let guard = UpdateBusyGuard(busy);
+    tokio::spawn(async move {
+        let _guard = guard;
+        if manual {
+            send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::Checking);
+        }
+        let mut cfg = kith_client::update::CheckConfig::new(
+            env!("CARGO_PKG_VERSION"),
+            channel,
+            kith_client::update::AssetKind::Desktop,
+        );
+        cfg.etag = etag;
+        let checked_at = super::updater_ui::now_unix_secs();
+        match kith_client::update::check_for_updates(&cfg).await {
+            Ok(kith_client::update::UpdateCheckOutcome::UpToDate { etag, .. }) => {
+                send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::UpToDate { checked_at, etag });
+            }
+            Ok(kith_client::update::UpdateCheckOutcome::NotModified { etag }) => {
+                send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::NotModified { checked_at, etag });
+            }
+            Ok(kith_client::update::UpdateCheckOutcome::Available { info, etag }) => {
+                send_update_event(
+                    &ui_tx,
+                    super::updater_ui::UpdateUiEvent::Available { info: *info, checked_at, etag },
+                );
+            }
+            Err(err) => {
+                let message = match err {
+                    kith_client::update::UpdateError::SigningKeyUnconfigured => {
+                        super::i18n::t("settings-update-error-unconfigured").to_string()
+                    }
+                    other => other.to_string(),
+                };
+                send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::Failed { message, info: None, manual });
+            }
+        }
+    });
+}
+
+#[cfg(feature = "gpui")]
+fn spawn_update_install(
+    info: kith_client::update::UpdateInfo,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ui_tx: UnboundedSender<(String, u64, UiUpdate)>,
+) {
+    if busy
+        .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let guard = UpdateBusyGuard(busy);
+    tokio::spawn(async move {
+        let _guard = guard;
+        let Some(asset) = info.asset.clone() else {
+            send_update_event(
+                &ui_tx,
+                super::updater_ui::UpdateUiEvent::Failed {
+                    message: super::i18n::t("settings-update-no-asset").to_string(),
+                    info: Some(info),
+                    manual: true,
+                },
+            );
+            return;
+        };
+        let cache_dir = kith_paths::data(&kith_home()).join(kith_paths::UPDATES_CACHE);
+        let progress_tx = ui_tx.clone();
+        let progress_info = info.clone();
+        let downloaded_path = match kith_client::update::download_and_verify_asset(
+            &asset,
+            &cache_dir,
+            info.allow_loopback_http,
+            move |progress| {
+                send_update_event(
+                    &progress_tx,
+                    super::updater_ui::UpdateUiEvent::DownloadProgress {
+                        info: progress_info.clone(),
+                        downloaded: progress.downloaded,
+                        total: progress.total,
+                    },
+                );
+            },
+        )
+        .await
+        {
+            Ok(path) => path,
+            Err(err) => {
+                send_update_event(
+                    &ui_tx,
+                    super::updater_ui::UpdateUiEvent::Failed {
+                        message: err.to_string(),
+                        info: Some(info),
+                        manual: true,
+                    },
+                );
+                return;
+            }
+        };
+
+        send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::Installing { info: info.clone() });
+        let install_res =
+            tokio::task::spawn_blocking(move || kith_client::update::install_desktop_update(&downloaded_path, &asset))
+                .await;
+        match install_res {
+            Ok(Ok(kith_client::update::InstallOutcome::Relaunching)) => {
+                send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::Relaunching);
+            }
+            Ok(Ok(kith_client::update::InstallOutcome::ManualInstall { downloaded_path, command })) => {
+                send_update_event(
+                    &ui_tx,
+                    super::updater_ui::UpdateUiEvent::ManualReady { info, path: downloaded_path, command },
+                );
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(kith_client::update::UpdateError::Cancelled)) => {
+                send_update_event(&ui_tx, super::updater_ui::UpdateUiEvent::Cancelled { info });
+            }
+            Ok(Err(err)) => {
+                send_update_event(
+                    &ui_tx,
+                    super::updater_ui::UpdateUiEvent::Failed {
+                        message: err.to_string(),
+                        info: Some(info),
+                        manual: true,
+                    },
+                );
+            }
+            Err(err) => {
+                send_update_event(
+                    &ui_tx,
+                    super::updater_ui::UpdateUiEvent::Failed {
+                        message: err.to_string(),
+                        info: Some(info),
+                        manual: true,
+                    },
+                );
+            }
+        }
+    });
 }
 
 #[cfg(all(test, feature = "gpui"))]

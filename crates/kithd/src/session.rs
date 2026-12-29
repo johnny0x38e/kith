@@ -2473,7 +2473,7 @@ impl SessionManager {
         let Some(live) = self.resident(session_id) else {
             return Ok(Vec::new());
         };
-        let running = live.subagents.running();
+        let running = live.subagents.running_with_tool_calls();
         if running.is_empty() {
             return Ok(Vec::new());
         }
@@ -2484,27 +2484,26 @@ impl SessionManager {
             .call(move |store| {
                 let repo = SessionRepository::new(&store.conn);
                 let mut out = Vec::new();
-                for child in &running {
+                for (child, tool_call_id) in &running {
                     let Some(row) = repo.get(child)? else { continue };
                     if row.parent_session_id.as_ref() != Some(&sid) {
                         continue;
                     }
-                    out.push((child.clone(), row.subagent.unwrap_or_else(|| "general".into()), row.created_at));
+                    out.push((
+                        child.clone(),
+                        tool_call_id.clone(),
+                        row.subagent.unwrap_or_else(|| "general".into()),
+                        row.created_at,
+                    ));
                 }
                 Ok(out)
             })
             .await?;
         let mut tasks = Vec::new();
-        for (child, name, created_at) in rows {
+        for (child, tool_call_id, name, created_at) in rows {
             // The delegation prompt is the child's first user message.
             let task = self.child_first_prompt(&child).await;
-            tasks.push(kith_protocol::event::SubagentTask {
-                child,
-                name,
-                task,
-                tool_call_id: None,
-                started_at: created_at,
-            });
+            tasks.push(kith_protocol::event::SubagentTask { child, name, task, tool_call_id, started_at: created_at });
         }
         Ok(tasks)
     }

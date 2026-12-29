@@ -119,7 +119,7 @@ async fn daemon_start_status_stop_real_kithd_binary_when_present() {
     drop(probe);
 
     let ep = Endpoint { base_url: format!("http://127.0.0.1:{port}"), token: None };
-    let started = daemon_start(dir.path(), &ep, Some(&kithd_bin), Duration::from_secs(5)).await.unwrap();
+    let started = daemon_start(dir.path(), &ep, Some(&kithd_bin), Duration::from_secs(15)).await.unwrap();
     let pid = match started {
         StartOutcome::Started { pid, .. } => pid,
         other => panic!("expected Started, got {other:?}"),

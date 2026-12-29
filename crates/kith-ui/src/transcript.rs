@@ -486,17 +486,7 @@ impl Transcript {
                 }
             }
             AgentEvent::ItemStarted { item: ItemStart::Subagent { child, name, task, tool_call_id }, .. } => {
-                if !self.subagents.iter().any(|run| &run.child == child) {
-                    self.subagents.push(SubagentRun {
-                        child: child.clone(),
-                        tool_call_id: tool_call_id.clone(),
-                        name: name.clone(),
-                        task: task.clone(),
-                        started_at: env.ts,
-                        status: TaskStatus::Running,
-                        summary: None,
-                    });
-                }
+                self.upsert_running_subagent(child.clone(), tool_call_id.clone(), name.clone(), task.clone(), env.ts);
             }
             AgentEvent::ItemCompleted { item: ItemDone::Subagent { child, summary, stop_reason, .. }, .. } => {
                 if let Some(run) = self.subagents.iter_mut().find(|run| &run.child == child) {
@@ -557,14 +547,109 @@ impl Transcript {
             classifier,
         });
         if name == "task" && !self.subagents.iter().any(|run| run.tool_call_id.as_ref() == Some(id)) {
+            let agent_name = input.get("agent").and_then(serde_json::Value::as_str).unwrap_or("general");
+            let prompt = input.get("prompt").and_then(serde_json::Value::as_str).unwrap_or_default();
+            // Reuse a real running subagent that arrived without tool_call_id instead of adding a duplicate row.
+            if let Some(existing) = self.subagents.iter_mut().find(|run| {
+                !run.child.as_str().starts_with("pending:")
+                    && run.status == TaskStatus::Running
+                    && run.tool_call_id.is_none()
+                    && run.task == prompt
+                    && (run.name == agent_name || agent_name == "general")
+            }) {
+                existing.tool_call_id = Some(id.clone());
+                if existing.name == "general" && !agent_name.is_empty() {
+                    existing.name = agent_name.to_owned();
+                }
+            } else {
+                self.subagents.push(SubagentRun {
+                    child: kith_protocol::ids::SessionId::new(format!("pending:{id}")),
+                    tool_call_id: Some(id.clone()),
+                    name: agent_name.to_owned(),
+                    task: prompt.to_owned(),
+                    started_at: 0,
+                    status: TaskStatus::Running,
+                    summary: None,
+                });
+            }
+        }
+    }
+
+    /// Insert or upgrade a running subagent row, replacing any matching `pending:` placeholder in place.
+    pub(super) fn upsert_running_subagent(
+        &mut self,
+        child: kith_protocol::ids::SessionId,
+        tool_call_id: Option<ToolCallId>,
+        name: String,
+        task: String,
+        started_at: i64,
+    ) {
+        let matched = self
+            .subagents
+            .iter()
+            .position(|run| run.child == child)
+            .or_else(|| {
+                let id = tool_call_id.as_ref()?;
+                let placeholder = format!("pending:{id}");
+                self.subagents
+                    .iter()
+                    .position(|run| run.tool_call_id.as_ref() == Some(id) || run.child.as_str() == placeholder)
+            })
+            .or_else(|| {
+                if tool_call_id.is_some() {
+                    return None;
+                }
+                self.subagents.iter().position(|run| {
+                    run.child.as_str().starts_with("pending:")
+                        && run.status == TaskStatus::Running
+                        && run.task == task
+                        && (run.name == name || run.name == "general")
+                })
+            });
+
+        let Some(index) = matched else {
             self.subagents.push(SubagentRun {
-                child: kith_protocol::ids::SessionId::new(format!("pending:{id}")),
-                tool_call_id: Some(id.clone()),
-                name: input.get("agent").and_then(serde_json::Value::as_str).unwrap_or("general").to_owned(),
-                task: input.get("prompt").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
-                started_at: 0,
+                child,
+                tool_call_id,
+                name,
+                task,
+                started_at,
                 status: TaskStatus::Running,
                 summary: None,
+            });
+            return;
+        };
+
+        let run = &mut self.subagents[index];
+        let was_pending = run.child.as_str().starts_with("pending:");
+        let was_finished = run.status != TaskStatus::Running;
+        run.child = child;
+        if run.tool_call_id.is_none() && tool_call_id.is_some() {
+            run.tool_call_id.clone_from(&tool_call_id);
+        }
+        if started_at > 0 && (was_pending || run.started_at == 0 || was_finished) {
+            run.started_at = started_at;
+        }
+        if !name.is_empty() && (was_pending || run.name.is_empty() || run.name == "general") {
+            run.name = name;
+        }
+        if !task.is_empty() && (was_pending || run.task.is_empty()) {
+            run.task = task;
+        }
+        if was_pending || was_finished {
+            run.status = TaskStatus::Running;
+            run.summary = None;
+        }
+
+        if let Some(id) = tool_call_id {
+            let placeholder = format!("pending:{id}");
+            let mut cursor = 0usize;
+            self.subagents.retain(|entry| {
+                let keep = cursor == index
+                    || !entry.child.as_str().starts_with("pending:")
+                    || (entry.tool_call_id.as_ref() != Some(&id) && entry.child.as_str() != placeholder);
+                cursor += 1;
+                keep
             });
         }
     }
@@ -1902,5 +1987,107 @@ mod tests {
         assert_eq!(glob_item_count("a.rs\nb.rs\n... (showing 2 of 9 matching files)"), 2);
         assert_eq!(shell_output_body("hello\n[exit 0]"), "hello");
         assert!(is_consult_tool("read") && is_consult_tool("grep") && !is_consult_tool("shell"));
+    }
+
+    #[test]
+    fn subagent_item_started_upgrades_pending_placeholder_in_place() {
+        let mut transcript = Transcript::default();
+        let tc = ToolCallId::new("tc-1");
+        let child = kith_protocol::ids::SessionId::new("sub-1");
+        transcript.start_tool(
+            &tc,
+            "task",
+            &serde_json::json!({"agent": "explore", "prompt": "Find onboarding wizard"}),
+        );
+        assert_eq!(transcript.subagents.len(), 1);
+        assert!(transcript.subagents[0].child.as_str().starts_with("pending:"));
+
+        let mut started = env(
+            1,
+            AgentEvent::ItemStarted {
+                item_id: ItemId::new("item-1"),
+                item: ItemStart::Subagent {
+                    child: child.clone(),
+                    name: "explore".into(),
+                    task: "Find onboarding wizard".into(),
+                    tool_call_id: Some(tc.clone()),
+                },
+            },
+        );
+        started.ts = 1_700_000_000_000;
+        transcript.apply_event(&started);
+        assert_eq!(transcript.subagents.len(), 1);
+        assert_eq!(transcript.subagents[0].child, child);
+        assert_eq!(transcript.subagents[0].tool_call_id.as_ref(), Some(&tc));
+        assert_eq!(transcript.subagents[0].started_at, 1_700_000_000_000);
+        assert_eq!(transcript.subagents[0].status, TaskStatus::Running);
+    }
+
+    #[test]
+    fn snapshot_placeholder_merges_with_server_subagents_with_or_without_tool_call_id() {
+        let tc = ToolCallId::new("tc-2");
+        let child = kith_protocol::ids::SessionId::new("sub-2");
+        let snap = SessionSnapshot {
+            id: kith_protocol::ids::SessionId::new("parent"),
+            project_id: None,
+            title: None,
+            title_generating: false,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Auto,
+            status: "running".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            generation: None,
+            message_timestamps: vec![],
+            truncated: false,
+            history_cursor: None,
+            history_outline: vec![],
+            todo_items: None,
+            messages: vec![Message::assistant(vec![ContentBlock::ToolUse {
+                id: tc.clone(),
+                name: "task".into(),
+                input: serde_json::json!({"agent": "explore", "prompt": "Check routes"}),
+            }])],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: BTreeMap::new(),
+            process_timings: Default::default(),
+            shell_jobs: vec![],
+        };
+
+        let mut with_id = Transcript::default();
+        with_id.apply_snapshot(&snap);
+        with_id.upsert_running_subagent(child.clone(), Some(tc.clone()), "explore".into(), "Check routes".into(), 5000);
+        assert_eq!(with_id.subagents.len(), 1);
+        assert_eq!(with_id.subagents[0].child, child);
+        assert_eq!(with_id.subagents[0].tool_call_id.as_ref(), Some(&tc));
+        assert_eq!(with_id.subagents[0].started_at, 5000);
+
+        let mut without_id = Transcript::default();
+        without_id.apply_snapshot(&snap);
+        without_id.upsert_running_subagent(child.clone(), None, "explore".into(), "Check routes".into(), 6000);
+        assert_eq!(without_id.subagents.len(), 1);
+        assert_eq!(without_id.subagents[0].child, child);
+        assert_eq!(without_id.subagents[0].tool_call_id.as_ref(), Some(&tc));
+        assert_eq!(without_id.subagents[0].started_at, 6000);
+    }
+
+    #[test]
+    fn start_tool_binds_existing_running_subagent_missing_tool_call_id() {
+        let mut transcript = Transcript::default();
+        let child = kith_protocol::ids::SessionId::new("sub-3");
+        let tc = ToolCallId::new("tc-3");
+        transcript.upsert_running_subagent(child.clone(), None, "explore".into(), "Scan repo".into(), 7000);
+        transcript.start_tool(&tc, "task", &serde_json::json!({"agent": "explore", "prompt": "Scan repo"}));
+        assert_eq!(transcript.subagents.len(), 1);
+        assert_eq!(transcript.subagents[0].child, child);
+        assert_eq!(transcript.subagents[0].tool_call_id.as_ref(), Some(&tc));
+        assert_eq!(transcript.subagents[0].started_at, 7000);
     }
 }

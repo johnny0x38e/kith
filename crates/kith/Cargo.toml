@@ -18,13 +18,14 @@ kith-paths.workspace = true
 open = "5"
 kith-protocol.workspace = true
 kith-sandbox.workspace = true
-kith-client = { workspace = true, features = ["native"] }
+kith-client = { workspace = true, features = ["native", "updater"] }
 kith-i18n.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 toml.workspace = true
 sys-locale = "0.3"
 tokio = { workspace = true, features = ["io-std"] }

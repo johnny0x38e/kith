@@ -13,6 +13,7 @@ mod http_command;
 #[cfg(feature = "native")]
 pub mod http_sse;
 pub mod sse;
+pub mod update;
 
 #[cfg(target_arch = "wasm32")]
 pub use fetch_sse::FetchSse;

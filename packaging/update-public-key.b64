@@ -1,0 +1,7 @@
+# Base64-encoded 32-byte raw Ed25519 public key used to verify release-manifest.json.sig.
+# Generate a keypair with:
+#   openssl genpkey -algorithm ED25519 -out kith-update-signing.pem
+#   openssl pkey -in kith-update-signing.pem -pubout -outform DER | tail -c 32 | base64
+# Store the PEM private key in GitHub Actions secret KITH_UPDATE_SIGNING_KEY,
+# and replace the blank line below with the single-line 44-character base64 public key.
+PiV92q7T95GAZbYbMDGrnQSqIm8qq0JVQS2t7oTaukA=

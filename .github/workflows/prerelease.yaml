@@ -8,6 +8,11 @@ on:
         description: New prerelease tag matching the workspace version
         required: true
         type: string
+      breaking_schema:
+        description: Mark this prerelease as requiring a fresh database schema
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -172,6 +177,8 @@ jobs:
       - name: Publish all packages as one prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY_PEM: ${{ secrets.KITH_UPDATE_SIGNING_KEY }}
+          BREAKING_SCHEMA: ${{ inputs.breaking_schema }}
         run: |
           expected=(
             "Kith-Desktop-${TAG#v}-macos-arm64.dmg"
@@ -191,5 +198,7 @@ jobs:
           cp packaging/VERIFY.md dist/VERIFY.md
           awk -v tag="[$TAG]" '$1=="##" { if (found) exit; found=($2==tag); next } found' CHANGELOG.md > notes.md
           test -s notes.md
+          TAG="$TAG" REPO="$GITHUB_REPOSITORY" NOTES_FILE=notes.md BREAKING_SCHEMA="$BREAKING_SCHEMA" bash packaging/generate-manifest.sh
+          test -s dist/release-manifest.json
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq -e --arg tag "refs/tags/$TAG" 'all(.[]; .ref != $tag)'
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --title "Kith $TAG" --notes-file notes.md

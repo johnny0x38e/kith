@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Add online update checking and installation with Ed25519 manifest signature verification and SHA-256 asset verification (`kith-client::update`, `packaging/generate-manifest.sh`, `packaging/update-public-key.b64`, and `Prerelease` workflow integration). Desktop checks once per day on startup (configurable in Settings → About, supporting `stable` and `prerelease` channels, skip-version, `breaking_schema` confirmation, and active local-session checks), replaces `Kith.app` in place on macOS, launches the Inno Setup installer silently on Windows, and downloads `.deb`/`.rpm` packages with guided install commands on Linux. Server installations gain `kith upgrade` (`--check`, `--channel`, `--yes`, `--json`, `--dest`).
 - Preserve the sandbox home mask when the workspace path uses a filesystem alias. Fix cross-platform CI line endings and process cleanup tests.
 - Add server-persisted session and project pinning (`pinned_at` in SQLite, `pinned` on `PATCH /v1/sessions/{id}` and `PATCH /v1/projects/{id}`): pinning does not alter `updated_at` or `last_used_at`, archiving clears `pinned_at`, and archived or subagent sessions cannot be pinned. Show pinned sessions in a collapsible top Pinned sidebar section ordered by `pinned_at DESC` (removed from other groups to avoid duplicates), keep pinned projects at the top of Projects ordered by `pinned_at DESC`, surface pinned sessions first in the command palette with a pin icon, bundle Lucide `Pin` on desktop and Web, and add `kith session pin|unpin` and `kith project pin|unpin`.
 - Add structured hover cards (`detail_tooltip`) for sidebar sessions (full title plus status-dot, folder, and clock metadata rows) and service cards (globe address, OS, server-icon `kithd` version, and optional status-dot rows without repeating the service name); add a matching clock icon to the conversation history preview timestamp.
@@ -179,6 +180,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 新增基于 Ed25519 清单签名与 SHA-256 校验的在线更新检查与安装（`kith-client::update`、`packaging/generate-manifest.sh`、`packaging/update-public-key.b64` 及 `Prerelease` workflow 集成）。桌面端默认每天启动时静默检查一次（在「设置 → 关于」管理通道、自动检查、跳过版本、`breaking_schema` 确认及本机运行中会话拦截）：macOS 支持原地替换 `Kith.app` 并重启，Windows 支持静默拉起安装程序并自动重启，Linux 下载 `.deb`/`.rpm` 并提供安装命令与打开目录入口。CLI 新增 `kith upgrade`（支持 `--check`、`--channel`、`--yes`、`--json`、`--dest`）用于升级 Kith Server。
 - 修复工作区路径使用文件系统别名时沙箱未保留主目录掩码的问题，并修复跨平台 CI 换行符和进程清理测试。
 - 新增服务端持久化的会话与项目置顶功能（SQLite `pinned_at` 列、`PATCH /v1/sessions/{id}` 与 `PATCH /v1/projects/{id}` 支持 `pinned` 字段）：置顶与取消置顶不修改 `updated_at` / `last_used_at`，归档会话自动清除 `pinned_at`，禁止置顶已归档或子会话。侧栏顶部新增可折叠的「置顶」分组（按置顶时间倒序跨项目聚合，不再在原分组重复显示），置顶项目按置顶时间倒序排在项目列表最前，命令面板将置顶会话排在前面并显示图钉图标，桌面端和 Web 打包 Lucide `Pin` 图标，CLI 新增 `kith session pin|unpin` 和 `kith project pin|unpin`。
 - 在「设置 → 外观与布局 → Markdown 预览」新增 Mermaid 图表主题（默认 `Kith` 跟随当前配色与透明底，另含 `Studio`、`Tokyo`、`Aurora`、`Prism`、`Gruvbox`、`Paper`、手绘风 `Sketch`、`Monograph`）和连线样式（平滑曲线、圆角折线、直角折线）设置，补齐跨平台中文字体栈并按 Web `devicePixelRatio` 光栅化。

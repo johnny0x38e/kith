@@ -65,6 +65,7 @@ Name: "{autodesktop}\Kith"; Filename: "{app}\kith-desktop.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\kith-desktop.exe"; Description: "{cm:LaunchProgram,Kith}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\kith-desktop.exe"; Flags: nowait postinstall; Check: ShouldLaunchAfterUpdate
 
 [Code]
 var
@@ -200,6 +201,11 @@ begin
       'if ($procs.Count -gt 0) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; try { Wait-Process -Id ($procs | ForEach-Object { $_.Id }) -Timeout 5 -ErrorAction SilentlyContinue } catch {} }"';
     Exec('powershell.exe', PsArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
+end;
+
+function ShouldLaunchAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LAUNCHAFTERUPDATE|0}') = '1');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
