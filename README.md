@@ -1,14 +1,48 @@
-# Kith
+<div align="center">
+  <img src="assets/icons/flying.svg" alt="Kith logo" width="112" height="112" />
 
-以编程为核心的 agent，办公通过可开关的插件兼顾。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。
+  <h1>Kith</h1>
 
-- **编程优先**：会话在项目目录里跑，标题旁显示分支和未提交改动，工具调用可审批、可沙箱。
-- **插件按需加载**：扩展能力通过可选插件开关控制，默认关闭，关闭时不向模型上下文注入工具、提示词或 skills。
-- **多端共用同一服务**：桌面端、Web 和 CLI 连同一个 `kithd`，也可以从另一台电脑连过来。
+  <p>A personal coding agent built with Rust and <a href="https://github.com/longbridge/gpui-kit">GPUI Kit</a>, with desktop, Web, and command-line clients.</p>
 
-## 安装
+  <p>English | <a href="README.zh-CN.md">简体中文</a></p>
 
-从 [GitHub Releases](https://github.com/johnny0x38e/kith/releases) 下载对应平台和架构的文件，连同同一版本的 `SHA256SUMS`，先核对：
+  <p>
+    <a href="https://github.com/johnny0x38e/kith/actions/workflows/ci.yaml"><img src="https://github.com/johnny0x38e/kith/actions/workflows/ci.yaml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/johnny0x38e/kith/releases"><img src="https://img.shields.io/github/v/release/johnny0x38e/kith?include_prereleases" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
+    <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100.1%2B-orange.svg" alt="Rust 1.100.1+" /></a>
+    <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20%7C%20Web-lightgrey.svg" alt="Platforms: macOS | Linux | Windows | Web" />
+  </p>
+
+  <p><a href="#features">Features</a> · <a href="#installation">Installation</a> · <a href="#quick-start">Quick Start</a> · <a href="#remote-access-and-web-ui">Remote Access</a> · <a href="#command-line-kith">CLI</a> · <a href="#building-from-source-and-packaging">Build from Source</a> · <a href="#documentation">Documentation</a></p>
+</div>
+
+Kith reads and edits code, runs commands, and shows you the resulting changes in your project directory. The whole stack — agent loop, model providers, permission engine, MCP and plugin runtime, daemon, CLI, and clients — is built in pure Rust, with no external agent framework and no Python or Node runtime. The agent core runs as a separate service, `kithd`, so a session keeps running when you close a client and you can resume it from another one. The interface is available in English and Simplified Chinese.
+
+> [!WARNING]
+> Kith is in pre-release alpha. Release builds are not code-signed or notarized by Apple, and Kith does not migrate data between alpha versions. Back up your data before upgrading. If the database schema differs from the one `kithd` expects, `kithd` refuses to start. To start fresh, set `KITH_DATA_HOME` to a new, separate directory. The database is stored in `<KITH_DATA_HOME>/database/`. If you use an installed background service, reinstall it after changing directories so it saves the new path.
+
+## Features
+
+| Feature                      | What Kith does                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One service, several clients | The desktop app for macOS, Windows, and Linux and the WebAssembly client share one [GPUI Kit](https://github.com/longbridge/gpui-kit) UI. Both clients and the `kith` CLI connect to the same `kithd` and use the same projects and sessions.                                                                                                                                                                 |
+| Git workspace                | Add a project directory and start a session in it. Inside a Git repository, the title bar shows the current branch and the number of uncommitted files, and the **Changes** panel lists changes with added and deleted line counts.                                                                                                                                                                           |
+| OS sandbox                   | Shell commands, plugins, and MCP processes run in an operating-system sandbox that limits where they can write: Seatbelt on macOS, Landlock and seccomp (plus bubblewrap when available) on Linux, and restricted tokens on Windows. See [Sandbox](docs/sandbox.md) for the limits of each platform.                                                                                                          |
+| Permissions                  | **Ask** requests approval for actions other than read-only ones. **Auto** (the default) allows routine work and asks about high-risk actions. **Beast** skips approval and turns off the command sandbox for that session; use it only when you trust both the session content and the environment. Global and per-project rules can allow, ask about, or deny specific commands, files, websites, and tools. |
+| MCP servers and plugins      | Configure MCP servers once using stdio, Streamable HTTP, or SSE, then enable or disable each server per project. Optional plugins are disabled by default and start only when a session uses them. A disabled plugin adds no tools, prompts, or skills to the model's context. Skills and global and project memory are also supported.                                                                       |
+| Remote access                | Run `kithd` on your development machine and connect from another desktop client or a browser, including a phone browser or installed PWA. Commands always run on the machine hosting `kithd`.                                                                                                                                                                                                                 |
+
+## Installation
+
+Download the package for your platform and architecture from [GitHub Releases](https://github.com/johnny0x38e/kith/releases), together with the `SHA256SUMS` file from the same release. Choose `macos-arm64` for Apple Silicon and `macos-x86_64` for Intel Macs. Linux and Windows packages are available for x86_64.
+
+**Desktop** packages include the desktop app, `kithd`, the `kith` CLI, and the Web UI. **Server** packages include everything except the desktop app.
+
+### Verify the download
+
+Put the downloaded files and `SHA256SUMS` in the same directory and run:
 
 ```sh
 # Linux
@@ -18,114 +52,255 @@ sha256sum -c SHA256SUMS --ignore-missing
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-`--ignore-missing` 允许只下载部分文件；Windows 用 `Get-FileHash <文件> -Algorithm SHA256` 和 `SHA256SUMS` 里的值比对。Apple 芯片选 `macos-arm64`，Intel Mac 选 `macos-x86_64`。
+`--ignore-missing` skips files you did not download. Do not install a file reported as `FAILED`. On Windows, compare the output of the following PowerShell command with the corresponding line in `SHA256SUMS`:
 
-- **macOS 桌面端**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`，可在桌面端「设置 → 关于 → 命令行工具」中一键软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`。
-- **Windows 桌面端**：运行 `Kith-Desktop-<版本>-windows-x86_64-setup.exe`，默认安装到当前用户目录，可选把 `kith` 加入 `PATH`。SmartScreen 提示时核对来源后选择「仍要运行」。
-- **Linux 桌面端**：Debian / Ubuntu 安装 `.deb`（`sudo apt install ./Kith-Desktop-<版本>-linux-x86_64.deb`），Fedora / RHEL 安装 `.rpm`（`sudo dnf install ./Kith-Desktop-<版本>-linux-x86_64.rpm`）；安装后提供 `kith-desktop`、`kithd`、`kith` 和桌面入口。
-- **无图形环境**：下载 `.tar.gz` 或 `.zip`，解压后直接运行 `kithd`，同目录的 `kith` 用来管理服务；也可以执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。交互终端下会先确认安装，首次安装完成后询问是否立即执行 `kith service install --enable --now` 注册并启动后台服务；覆盖升级时若旧服务正在运行会自动重启。无 TTY 或传入 `--yes` / `--start` / `--no-start`（Windows `-Yes` / `-Start` / `-NoStart`）时静默安装。`install.sh` 从 `/dev/tty` 读取输入以兼容 `curl ... | sh`。Unix 脚本把 `kith`、`kithd` 链接到 `~/.local/bin` 并按需写入 shell 配置的 PATH，Windows 会加入用户 PATH，都需要开新终端生效（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"`）。卸载用 `sh uninstall.sh` 或 `./uninstall.ps1`，用户目录和应用数据目录默认保留，加 `--purge` / `-Purge` 一并删除。浏览器访问 `http://127.0.0.1:9495`，跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+```powershell
+Get-FileHash .\Kith-Desktop-<version>-windows-x86_64-setup.exe -Algorithm SHA256
+```
 
-**覆盖安装**：表结构未变化时，各平台安装包和 Server 脚本都支持原地覆盖；替换文件前会先停止该目录里正在运行的 `kithd`。桌面端启动时若发现本机 `kithd` 版本与自身不一致且当前没有运行中的会话，会自动重启本机 `kithd`；有运行中会话或连着远程服务时保持原进程不变。
+More details are in [packaging/VERIFY.md](packaging/VERIFY.md).
 
-**预发布版**不含发行者签名和 macOS 公证，也不迁移旧数据。已有旧版数据时先备份，再用 `KITH_DATA_HOME` 指向新的应用数据目录——数据库在 `<KITH_DATA_HOME>/database/` 下，只改 `KITH_HOME` 移不走它。
+### Desktop
 
-## 快速上手
-
-点侧栏顶部的「新建会话」直接开始；要处理已有目录，先「添加项目」，再点项目旁的「新建会话」。会话目录在 Git 仓库内时，标题旁显示当前分支和未提交的文件数，右侧「变更」列出具体文件。
-
-模型工作时可以继续发消息：默认在下一步开始前插入当前回合，也可以在「设置 → 通用」改为排队或立即发送，输入框上方能看到待处理的消息。新会话默认使用 Auto 权限模式，在「设置 → 权限」里管理规则；**Beast 跳过审批并关闭命令沙箱**，仅在信任会话内容和执行环境时使用。
-
-界面各区域、模型与思考选项、外观和内容预览的完整说明见 [`docs/usage.md`](docs/usage.md)。
-
-## 从源码运行
-
-### 先决条件
-
-- **Rust 工具链**：版本固定在 `rust-toolchain.toml`（含 rustfmt、clippy 和 `wasm32-unknown-unknown` 目标）。装好 [rustup](https://rustup.rs) 后，在仓库里第一次运行 cargo 会自动安装。
-- **[just](https://github.com/casey/just)**：所有命令都走 `just`，在仓库根目录运行 `just` 可列出全部命令。
-- **C 编译器**：SQLite 随 `rusqlite` 一起编译（macOS 装 Xcode 命令行工具，Windows 装 Visual Studio Build Tools，Linux 装 `clang`）。
-- **桌面端的系统库（GPUI）**：Linux（Debian / Ubuntu）需要
-  `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libssl-dev libegl1-mesa-dev libgbm-dev clang cmake`。
-  macOS 和 Windows 不需要额外的系统包。
-- **Web 端才需要**：与 `Cargo.lock` 里 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`（目前是 0.2.130）：`cargo install wasm-bindgen-cli --version 0.2.130`。release Web 构建还需要 Binaryen 的 `wasm-opt`，安装步骤见 [Web 构建](docs/web.md#本地运行)。
-
-打安装包还要 `nfpm`、`7z`、Inno Setup 等平台工具，见 [`docs/packaging.md`](docs/packaging.md)。
-
-### 启动
+- **macOS**: Open the `.dmg` and drag `Kith.app` to **Applications**. If macOS blocks the app, check where the file came from, then choose **Open Anyway** in **System Settings → Privacy & Security**. The CLI is bundled in `Kith.app/Contents/MacOS/`. To add it to your shell, open **Settings → About → Command Line Tool** in the desktop app and create a symlink at `/usr/local/bin/kith` or `~/.local/bin/kith`.
+- **Windows**: Run `Kith-Desktop-<version>-windows-x86_64-setup.exe`. It installs for the current user and can add `kith` to `PATH`. If SmartScreen shows a warning, check the source of the file before choosing **Run anyway**.
+- **Linux**: Install the `.deb` on Debian or Ubuntu, or the `.rpm` on Fedora or RHEL. Both install `kith-desktop`, `kithd`, `kith`, and a desktop launcher.
 
 ```sh
-# 终端 1：启动 kithd（默认监听 127.0.0.1:9495）
-just kithd
+# Debian / Ubuntu
+sudo apt install ./Kith-Desktop-<version>-linux-x86_64.deb
 
-# 终端 2：启动桌面端（开 gpui feature，首次编译较慢）
+# Fedora / RHEL
+sudo dnf install ./Kith-Desktop-<version>-linux-x86_64.rpm
+```
+
+### Headless server
+
+Extract a `Kith-Server-…` archive (`.tar.gz` on Linux, `.zip` on macOS and Windows). You can run `kithd` directly from the extracted directory and manage it with the `kith` binary beside it. To install it for your user, run the included script from that directory:
+
+```sh
+# macOS / Linux
+sh install.sh
+```
+
+```powershell
+# Windows
+.\install.ps1
+```
+
+In an interactive terminal, the script asks you to confirm the installation. After the first installation, it also asks whether to run `kith service install --enable --now` to register and start a background service. Upgrades restart the service automatically if it was running. The script skips prompts when there is no terminal or when you pass `--yes`, `--start`, or `--no-start` (`-Yes`, `-Start`, or `-NoStart` on Windows).
+
+The macOS and Linux installer links `kith` and `kithd` into `~/.local/bin` and adds that directory to your shell configuration if needed. The Windows installer adds the installation directory to your user `PATH`. Open a new terminal afterward, or on macOS and Linux run `export PATH="$HOME/.local/bin:$PATH"` in the current one.
+
+Once `kithd` is running, open `http://127.0.0.1:9495` in a browser, or see [Remote Access and Web UI](#remote-access-and-web-ui).
+
+To uninstall the server installation, run `sh uninstall.sh` or `.\uninstall.ps1`. Your user and application data directories are kept unless you add `--purge` (`-Purge` on Windows).
+
+### In-place upgrades
+
+If the database schema has not changed, install the new package over the existing one. Desktop packages and the Server installer stop the `kithd` running from that installation directory before replacing files.
+
+When the desktop app starts and finds a local `kithd` of a different version, it restarts that service if no session is running. It leaves the process alone if a session is running or if it is connected to a remote service.
+
+## Quick Start
+
+### Configure a model provider
+
+In the desktop app or Web UI, open **Settings → Models**, choose a provider and a model, enter your API key, and click **Save**. You can also click **Test connection**. Saved changes take effect immediately without restarting `kithd`.
+
+| Provider     | Environment variable |
+| ------------ | -------------------- |
+| DeepSeek     | `DEEPSEEK_API_KEY`   |
+| Anthropic    | `ANTHROPIC_API_KEY`  |
+| OpenAI       | `OPENAI_API_KEY`     |
+| Command Code | `CMD_API_KEY`        |
+
+For Command Code, refresh the model list in settings and enable the models you want to use. For OpenAI, you can instead sign in with a ChatGPT account using **Continue with ChatGPT** or `kith auth login`. To use a local model server such as Ollama or vLLM, or another compatible endpoint, choose **Add custom provider**. Custom providers can use the OpenAI-compatible Chat Completions API or the Anthropic Messages API. See [Model settings](docs/data-model.md#模型设置) for configuration file details.
+
+The UI saves keys to `<KITH_HOME>/credentials/api-keys.toml`. Keys are not stored in the database or in `config.toml`. Alternatively, pass a key as an environment variable when starting `kithd`:
+
+```sh
+DEEPSEEK_API_KEY=... kithd
+```
+
+If `providers.toml` does not exist, `kithd` automatically detects DeepSeek, Anthropic, and OpenAI from their API keys. Configure Command Code in the settings page. Base URL variables and other options are listed in [Environment variables](docs/reference.md#4-环境变量).
+
+Run `kith doctor` to check `kithd`, its port, tokens, API keys, the database, and the sandbox.
+
+### Start a session
+
+Click **Add project** in the sidebar to choose a directory, then click **New session** beside that project. To start a session without a project, click **New session** at the top of the sidebar from the drafts page.
+
+You can send more messages while the model is working. By default, Kith inserts them into the current turn before the next step. In **Settings → General**, you can change this to queue messages or send them immediately. Pending messages appear above the input box.
+
+From a terminal in your project directory:
+
+```sh
+kith chat
+```
+
+See the [Usage guide](docs/usage.md) for details on the interface, models, reasoning options, appearance, and previews.
+
+### Where Kith stores data
+
+Run `kith paths` to print the current directories. Configuration, credentials, extensions, and the global `mcp.json` are in `<KITH_HOME>` (default `~/.kith`). The database and logs are in the application data directory, `<KITH_DATA_HOME>`. See [Directory layout](docs/data-model.md#目录布局). If you change either directory for an installed background service, [reinstall the service](docs/reference.md#3-命令行-kith) to save the new paths.
+
+## Remote Access and Web UI
+
+`kithd` listens on `127.0.0.1:9495` by default. Replace the user and address in the examples below with those of the machine running `kithd`.
+
+### Connect from another computer
+
+1. On the machine running `kithd` (machine A), create a device token in **Settings → Remote access**, or run:
+
+    ```sh
+    kith device add MacBook --expires-in 90d
+    ```
+
+    Save the token; it is shown only once.
+
+2. Make A reachable from the other computer (machine B). If A is managed by its local desktop app, open **Settings → Remote access**, turn on **Allow LAN and direct access**, and copy one of the candidate addresses. This switch is off by default. To keep remote access enabled after a restart, also turn on **Restore LAN and direct access on start**. SSH tunnels and reverse proxies work independently of this switch.
+
+    If A has [HTTPS configured](docs/web.md#远程部署), use the server address that matches its certificate. If A listens only on loopback, open an SSH tunnel on B and keep it connected:
+
+    ```sh
+    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19495:127.0.0.1:9495 user@192.168.1.167
+    ```
+
+3. On B, open the desktop app and go to **Settings → Services → Add remote service**. Enter the address and device token. For the tunnel above, the address is `http://127.0.0.1:19495`. Test the connection, then save it.
+
+On B, **Add project** browses directories on A. The desktop app can save and stay connected to several remote services.
+
+To connect the CLI on B:
+
+```sh
+kith --url http://127.0.0.1:19495 --token kith_dev_... chat
+```
+
+### Web UI
+
+Release packages already include the Web UI. On the machine running `kithd`:
+
+```sh
+kith web
+```
+
+This opens the local Web UI and signs you in. You can also open `http://127.0.0.1:9495/` manually and sign in with the token in `<KITH_HOME>/credentials/token`. Run `kith password set` to sign in with a password instead.
+
+To access Kith over a private Tailscale network, install Tailscale, sign in, and enable [Tailscale Serve](docs/web.md#tailscale-访问) in **Settings → Remote access → Tailscale**. Generate a short-lived login link and QR code with:
+
+```sh
+kith web --share https://<your-device>.ts.net --qr
+```
+
+See [Web client](docs/web.md) for building the Web UI, TLS, reverse proxies, and mobile layouts, and [Authentication](docs/auth.md) for credential and access details.
+
+## Command Line `kith`
+
+Installed packages provide the `kith` command directly. When working from source, prefix commands with `just`, for example `just kith chat`.
+
+```sh
+kith run "Explain the structure of this repository"   # Run once, streaming output and asking for approvals
+kith chat                                             # Interactive conversation in the terminal
+kith project list                                     # List registered projects
+kith session list                                     # List sessions
+kith status                                           # Show connection, model, and local storage status
+kith paths                                            # Print configuration and data directories
+kith sandbox                                          # Show sandbox configuration and detection status
+kith doctor                                           # Diagnose the installation
+```
+
+The CLI reads its token from `<KITH_HOME>/credentials/token`; override it with `KITH_TOKEN` or `--token`. New sessions register the current working directory as a project by default.
+
+To keep `kithd` running in the background, stop any existing `kithd` instance and run:
+
+```sh
+kith service install --enable --now
+```
+
+This registers a user service through launchd on macOS, systemd user services on Linux, or Task Scheduler on Windows. Use `kith service status` and `kith service logs -f` to inspect it. A process started directly by the desktop app may not appear in the system service list; check it with `kith status`.
+
+`kith --help` and `kith service --help` work without a running service. Add `--locale zh-CN` or `--locale en` before the command, such as `kith --locale zh-CN --help`, to choose the language. The [CLI reference](docs/reference.md#3-命令行-kith) lists all commands and options.
+
+## Building from Source and Packaging
+
+### Prerequisites
+
+- **Rust 1.100.1**: The toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml), including rustfmt, clippy, and the `wasm32-unknown-unknown` target. With [rustup](https://rustup.rs) installed, running Cargo in the repository for the first time installs it automatically.
+- **[just](https://github.com/casey/just)**: Runs the commands below from the repository root. Run `just` with no arguments to list all recipes.
+- **C compiler**: SQLite is compiled with `rusqlite`. Install the Xcode Command Line Tools on macOS, Visual Studio Build Tools on Windows, or `clang` on Linux. Build on Windows from Git Bash.
+- **Linux libraries for the desktop app**: On Debian or Ubuntu:
+
+    ```sh
+    sudo apt-get install pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+      libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+      libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers \
+      libasound2-dev libssl-dev libegl1-mesa-dev libgbm-dev clang cmake
+    ```
+
+    macOS and Windows need no additional system libraries.
+
+- **Web build tools**: Install `wasm-bindgen-cli` matching the `wasm-bindgen` version in `Cargo.lock` (currently 0.2.130):
+
+    ```sh
+    cargo install wasm-bindgen-cli --version 0.2.130 --locked
+    ```
+
+    Release Web builds also need `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen). See [Running the Web client locally](docs/web.md#本地运行).
+
+### Run from source
+
+```sh
+git clone https://github.com/johnny0x38e/kith.git
+cd kith
+
+# Terminal 1: start kithd (listens on 127.0.0.1:9495)
+just kithd
+```
+
+```sh
+# Terminal 2: start the desktop app (the first build takes longer)
 just desktop
 ```
 
-桌面端连 `http://127.0.0.1:9495`；没有先启动 `kithd` 时它会尝试自动启动同目录或 `PATH` 里的 `kithd`。地址、自动启动和令牌的变量见 [`docs/reference.md`](docs/reference.md) §4；从源码运行时先自己 `just kithd` 最省事。
-
-用 `kith paths` 查看用户目录和应用数据目录：配置、凭据、扩展和全局 `mcp.json` 在 `<KITH_HOME>`（默认 `~/.kith`），数据库和日志在应用数据目录，见[目录布局](docs/data-model.md#目录布局)。已安装后台服务的用户升级时请[重新安装服务](docs/reference.md#3-命令行-kith)，以便保存新的目录参数。
-
-表结构和当前 `kithd` 不一致时，`kithd` 会拒绝启动并给出提示。
-
-### 从另一台电脑连接
-
-在运行 `kithd` 的 A 机上签发设备令牌：可在「设置 → 远程设备」创建，或执行 `kith device add MacBook --expires-in 90d`（从源码运行时给命令加 `just` 前缀）。保存只显示一次的设备令牌。
-
-若 A 机由本机 Desktop 管理，在「设置 → 远程设备」打开远程入口，并复制候选地址。这个开关默认关闭，重启后默认不恢复。SSH 隧道和反向代理不受它控制。A 机已按[远程部署](docs/web.md#远程部署)启用 HTTPS 时，填写证书对应的服务器地址；A 机只监听回环地址时，在 B 机打开 SSH 隧道并保持连接（用户名和地址换成 A 机的实际值）：
-
-```sh
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19495:127.0.0.1:9495 user@192.168.1.167
-```
-
-B 机启动桌面端，进入「设置 → 服务器连接」，在「添加远程服务」填写地址和设备令牌。使用隧道时地址填 `http://127.0.0.1:19495`。点「测试连接」，成功后保存。侧栏的「添加项目」可以浏览 A 机目录，命令也在 A 机上运行。Desktop 可以同时保存多台远程服务。
-
-### Web 端
+The desktop app connects to `http://127.0.0.1:9495`. If `kithd` is not running, it tries to start `kithd` from the same directory or from `PATH`. To use the Web client in a browser:
 
 ```sh
 just web-build
 just kithd
 ```
 
-执行 `kith web` 直接打开本机 Web 并自动登录，也可以在浏览器手动打开 `http://127.0.0.1:9495/` 并用 `<KITH_HOME>/credentials/token` 里的令牌登录。跨网络访问及扫码登录见 [Web 部署](docs/web.md#tailscale-访问)。源码运行时 `kithd` 会自动找到 `crates/kith-web/www`，不需要传 `--web-dir`。构建细节、TLS、口令、设备令牌和跨域见 [`docs/web.md`](docs/web.md)。
+For a faster debug build of the Web client, `just web-dev` builds it and starts `kithd`. When running from source, `kithd` finds the Web files in `crates/kith-web/www` without `--web-dir`.
 
-## 配置模型服务的 API key
-
-桌面端或 Web 端打开「设置 → 模型」，选服务提供方（DeepSeek、Anthropic、OpenAI、Command Code）和模型，填入 API key，点「保存」，还可以「测试连接」；用 Command Code 时要先刷新列表并启用要用的模型。保存后立即生效，不用重启 `kithd`。key 写进 `<KITH_HOME>/credentials/api-keys.toml`，不进数据库，也不写进 `config.toml`。
-
-也可以在启动 `kithd` 时用环境变量提供，例如 `DEEPSEEK_API_KEY=... just kithd`；变量名见 [`docs/reference.md`](docs/reference.md) §4。`kith doctor` 可检查 kithd、令牌、API key 和数据库是否正常。
-
-## 命令行 `kith`
-
-安装包用户直接运行 `kith`，从源码运行时在命令前加 `just`。`kith --help` 看入口，`kith service --help` 看服务操作，`kith service install --help` 看安装选项；帮助无需连接后台服务，`kith --locale zh-CN --help` 可切到中文。
+### Package
 
 ```sh
-kith run "解释一下这个仓库的结构"   # 单次运行：流式输出，遇到审批在终端里问
-kith chat                           # 交互式对话
-kith project list                   # 已登记的项目
-kith status                         # 当前地址能否连接、默认模型和本机目录
+just dist          # Build Web assets and native binaries; write installers and SHA256SUMS to dist/
+just verify-dist   # Verify the generated packages
 ```
 
-需要后台常驻时，在未启动其他 `kithd` 实例时执行 `kith service install --enable --now`。Linux 使用用户服务，登录同一账号后通过 `systemctl --user status kithd` 查询；桌面端直接启动的进程可以用 `kith status` 查询，系统服务列表中可能没有记录。
+Run these commands on the platform you are packaging for. Packaging needs additional tools depending on the platform: `nfpm` on Linux, and Git Bash, `7z`, and Inno Setup 6 on Windows. See [Packaging](docs/packaging.md) for setup, cross-compilation, smoke tests, and troubleshooting.
 
-`kith` 从 `<KITH_HOME>/credentials/token` 读取令牌，也可用 `KITH_TOKEN` 或 `--token` 指定。新会话默认按当前工作目录登记项目。全部子命令和选项见 [`docs/reference.md`](docs/reference.md) §3。
+## Documentation
 
-## 打包
+The detailed documentation under `docs/` is currently written in Chinese.
 
-在对应平台上执行 `just dist` 会构建 Web 资源和三个原生程序，在 `dist/` 生成安装包和 `SHA256SUMS`；`just verify-dist` 校验产物。平台工具、交叉编译、冒烟测试和常见错误见 [`docs/packaging.md`](docs/packaging.md)。
+| Document                                       | Contents                                   |
+| ---------------------------------------------- | ------------------------------------------ |
+| [`docs/usage.md`](docs/usage.md)               | Desktop and Web usage                      |
+| [`docs/architecture.md`](docs/architecture.md) | Architecture and implementation            |
+| [`docs/data-model.md`](docs/data-model.md)     | Data model, directories, and configuration |
+| [`docs/reference.md`](docs/reference.md)       | CLI, HTTP API, and environment variables   |
+| [`docs/web.md`](docs/web.md)                   | Web client and remote deployment           |
+| [`docs/auth.md`](docs/auth.md)                 | Authentication                             |
+| [`docs/sandbox.md`](docs/sandbox.md)           | Operating-system sandbox                   |
+| [`docs/design.md`](docs/design.md)             | UI design guidelines                       |
+| [`docs/packaging.md`](docs/packaging.md)       | Building and packaging                     |
+| [`docs/TASKS.md`](docs/TASKS.md)               | Outstanding tasks                          |
+| [`CHANGELOG.md`](CHANGELOG.md)                 | Release notes (English and Chinese)        |
 
-## 开发
+Build instructions, tests, coding conventions, and the crate map are in [`AGENTS.md`](AGENTS.md), also in Chinese.
 
-构建、测试、代码约定和文档地图见 [`AGENTS.md`](AGENTS.md)。
+## License
 
-## 文档
-
-- 待办任务：[`docs/TASKS.md`](docs/TASKS.md)。
-- 界面设计规范与 OS 沙箱：[`docs/design.md`](docs/design.md)、[`docs/sandbox.md`](docs/sandbox.md)。
-- 架构与实现：[`docs/architecture.md`](docs/architecture.md)；数据与配置：[`docs/data-model.md`](docs/data-model.md)；鉴权机制：[`docs/auth.md`](docs/auth.md)。
-- 界面操作：[`docs/usage.md`](docs/usage.md)；本地打包：[`docs/packaging.md`](docs/packaging.md)。
-- 命令行、HTTP API 和环境变量：[`docs/reference.md`](docs/reference.md)。
-- 版本变更：[`CHANGELOG.md`](CHANGELOG.md)。
-
-## 许可证
-
-Apache-2.0，全文见 [`LICENSE`](LICENSE)。
+Kith is licensed under the [Apache License 2.0](LICENSE). Third-party attributions are listed in [`NOTICE`](NOTICE).

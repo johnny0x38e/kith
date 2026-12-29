@@ -45,7 +45,7 @@ kith --url https://kith.example.com:9495 device add "MacBook" --expires-in 90d
 也可以用 `--tls-cert /path/to/fullchain.pem --tls-key /path/to/privkey.pem`（或 `KITHD_TLS_CERT` / `KITHD_TLS_KEY`）覆盖默认证书路径，用 `--listen <host:port>` 指定监听地址或端口。
 
 - 打开 `https://kith.example.com:9495/`（或 `https://<服务器 IP>:9495/`），用 owner 口令或设备令牌登录；会话 Cookie 自动带 `HttpOnly; SameSite=Strict; Secure`。
-- 远程 CLI 用 `kith --url https://kith.example.com:9495 --token kith_dev_... chat`。桌面端见[从另一台电脑连接](../README.md#从另一台电脑连接)。
+- 远程 CLI 用 `kith --url https://kith.example.com:9495 --token kith_dev_... chat`。桌面端见[从另一台电脑连接](../README.zh-CN.md#从另一台电脑连接)。
 
 ### 方式二：反向代理终止 TLS（Caddy / Nginx）
 
