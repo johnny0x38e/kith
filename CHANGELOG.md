@@ -13,6 +13,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+### 简体中文
+
+## [v0.1.0-beta.1] - 2026-12-29
+
+### English
+
 - Add online update checking and installation with Ed25519 manifest signature verification and SHA-256 asset verification (`kith-client::update`, `packaging/generate-manifest.sh`, `packaging/update-public-key.b64`, and `Prerelease` workflow integration). Desktop checks once per day on startup (configurable in Settings → About, supporting `stable` and `prerelease` channels, skip-version, `breaking_schema` confirmation, and active local-session checks), replaces `Kith.app` in place on macOS, launches the Inno Setup installer silently on Windows, and downloads `.deb`/`.rpm` packages with guided install commands on Linux. Server installations gain `kith upgrade` (`--check`, `--channel`, `--yes`, `--json`, `--dest`).
 - Preserve the sandbox home mask when the workspace path uses a filesystem alias. Fix cross-platform CI line endings and process cleanup tests.
 - Add server-persisted session and project pinning (`pinned_at` in SQLite, `pinned` on `PATCH /v1/sessions/{id}` and `PATCH /v1/projects/{id}`): pinning does not alter `updated_at` or `last_used_at`, archiving clears `pinned_at`, and archived or subagent sessions cannot be pinned. Show pinned sessions in a collapsible top Pinned sidebar section ordered by `pinned_at DESC` (removed from other groups to avoid duplicates), keep pinned projects at the top of Projects ordered by `pinned_at DESC`, surface pinned sessions first in the command palette with a pin icon, bundle Lucide `Pin` on desktop and Web, and add `kith session pin|unpin` and `kith project pin|unpin`.

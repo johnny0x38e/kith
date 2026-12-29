@@ -21,7 +21,7 @@
 Kith reads and edits code, runs commands, and shows you the resulting changes in your project directory. The whole stack — agent loop, model providers, permission engine, MCP and plugin runtime, daemon, CLI, and clients — is built in pure Rust, with no external agent framework and no Python or Node runtime. The agent core runs as a separate service, `kithd`, so a session keeps running when you close a client and you can resume it from another one. The interface is available in English and Simplified Chinese.
 
 > [!WARNING]
-> Kith is in pre-release alpha. Release builds are not code-signed or notarized by Apple, and Kith does not migrate data between alpha versions. Back up your data before upgrading. If the database schema differs from the one `kithd` expects, `kithd` refuses to start. To start fresh, set `KITH_DATA_HOME` to a new, separate directory. The database is stored in `<KITH_DATA_HOME>/database/`. If you use an installed background service, reinstall it after changing directories so it saves the new path.
+> Kith is in pre-release beta. Release builds are not code-signed or notarized by Apple, and Kith does not migrate data between pre-release versions. Back up your data before upgrading. If the database schema differs from the one `kithd` expects, `kithd` refuses to start. To start fresh, set `KITH_DATA_HOME` to a new, separate directory. The database is stored in `<KITH_DATA_HOME>/database/`. If you use an installed background service, reinstall it after changing directories so it saves the new path.
 
 ## Features
 
