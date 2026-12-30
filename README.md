@@ -270,7 +270,7 @@ just web-build
 just kithd
 ```
 
-For a faster debug build of the Web client, `just web-dev` builds it and starts `kithd`. When running from source, `kithd` finds the Web files in `crates/kith-web/www` without `--web-dir`.
+For a faster debug build of the Web client, `just web-dev` builds it and starts `kithd`. When running from source, build the Web client with `just web-build` (or `just web-dev`) first; `kithd` picks it up automatically.
 
 ### Package
 

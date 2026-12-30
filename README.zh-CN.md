@@ -270,7 +270,7 @@ just web-build
 just kithd
 ```
 
-`just web-dev` 构建 Web 端的 debug 版本并启动 `kithd`，编译更快。从源码运行时，`kithd` 会自动读取 `crates/kith-web/www` 中的 Web 文件，不需要传 `--web-dir`。
+`just web-dev` 构建 Web 端的 debug 版本并启动 `kithd`，编译更快。从源码运行时，先用 `just web-build`（或 `just web-dev`）构建 Web 端，`kithd` 会自动使用构建结果。
 
 ### 打包
 
