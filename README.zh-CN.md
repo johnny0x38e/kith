@@ -21,7 +21,15 @@
 Kith 在你的项目目录里读取和修改代码、执行命令，并显示改动。从 Agent 循环、模型适配、权限引擎、MCP 与插件运行时，到服务端、命令行和客户端，整套栈均用纯 Rust 构建，不依赖外部 Agent 框架，也无需 Python 或 Node 运行时。Agent 核心作为独立服务 `kithd` 运行，关闭客户端后会话仍会继续，你可以从另一个客户端接着工作。界面支持简体中文和英文。
 
 > [!WARNING]
-> Kith 目前处于 Beta 预发布阶段。发行包没有代码签名和 macOS 公证，Kith 也不迁移 预发布版本之间的数据。升级前请备份数据。如果数据库表结构与当前 `kithd` 不一致，`kithd` 会拒绝启动。需要重新开始时，把 `KITH_DATA_HOME` 设为一个新的独立目录。数据库存放在 `<KITH_DATA_HOME>/database/`。如果安装过后台服务，更改目录后需要重新安装服务，以保存新路径。
+> Kith 目前处于 Beta 预发布阶段。发行包没有代码签名和公证。预发布版本之间不迁移数据，如需保留数据，请在升级前备份。如果数据库表结构与当前 `kithd` 不一致，`kithd` 会拒绝启动。此时删除数据目录下的 `database/` 文件夹，再重新启动 Kith 即可。删除后，数据库中的数据无法恢复。
+>
+> 默认数据目录：
+>
+> - macOS：`~/Library/Application Support/Kith`
+> - Linux：`~/.local/share/kith`（或 `$XDG_DATA_HOME/kith`）
+> - Windows：`%LOCALAPPDATA%\Kith`
+>
+> 运行 `kith paths` 可查看当前使用的目录。如果只指定了用户目录（通过 `--home` 或 `KITH_HOME`），数据会存放在该目录下的 `data/` 文件夹中。
 
 ## 功能
 

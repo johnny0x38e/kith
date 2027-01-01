@@ -13,7 +13,19 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Update the composer placeholder to mention `/` commands and `@` file references, and keep it visible when the composer is not focused.
+- Show a faint shield icon with a tooltip on tool rows that the Auto-mode safety check allowed; denied calls keep the red badge.
+- Add localized `kithd --help` and `kithd -h` output by parsing daemon options with clap.
+- When the database schema differs, tell users to back up as needed, delete the `database/` folder in the data directory, and restart; the startup error shows the full database path.
+- Show a greeting on the draft page that changes with the local time of day and includes the current project's name, if one is selected.
+
 ### 简体中文
+
+- 输入框占位文字改为提示可用 `/` 调用命令、`@` 引用文件，未获得焦点时也保持显示。
+- Auto 模式下，经安全检查放行的工具行末尾重新显示浅色盾牌图标，悬停提示「安全检查已允许」；拒绝时仍显示红色徽章。
+- `kithd` 改用 clap 解析启动参数，新增本地化的 `kithd --help` 和 `kithd -h` 帮助输出。
+- 数据库表结构不一致时，提示用户按需备份，然后删除数据目录下的 `database/` 文件夹并重新启动；启动错误中会显示数据库文件的完整路径。
+- 草稿页的欢迎语随本地时间变化，选择了项目时会显示项目名称。
 
 ## [v0.1.0-beta.1] - 2026-12-29
 

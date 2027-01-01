@@ -59,85 +59,110 @@ fn source_web_dir() -> Option<PathBuf> {
         .or_else(|| cwd.as_deref().and_then(source_web_dir_from))
 }
 
-#[derive(Default)]
+#[derive(Default, clap::Parser)]
+#[command(name = "kithd", about = "Run the Kith service", disable_version_flag = true, args_override_self = true)]
 struct CliOverrides {
+    /// Print version.
+    #[arg(short = 'V', long)]
     version: bool,
+    /// User configuration and credentials directory (defaults to `~/.kith`).
+    #[arg(long, allow_hyphen_values = true, value_parser = path_value_parser())]
     home: Option<PathBuf>,
+    /// Application data directory (takes precedence over KITH_DATA_HOME).
+    #[arg(long, allow_hyphen_values = true, value_parser = path_value_parser())]
     data_home: Option<PathBuf>,
+    /// Address to listen on (defaults to 0.0.0.0:9495 with --allow-remote, otherwise 127.0.0.1:9495).
+    #[arg(long, allow_hyphen_values = true)]
     listen: Option<String>,
+    /// Directory containing the Web client assets.
+    #[arg(long, allow_hyphen_values = true, value_parser = path_value_parser())]
     web_dir: Option<PathBuf>,
+    /// Allow binding a non-loopback address (defaults --listen to 0.0.0.0:9495 and loads
+    /// <home>/tls/cert.pem + key.pem when present).
+    #[arg(long)]
     allow_remote: bool,
+    /// Allow plaintext HTTP on a non-loopback address.
+    #[arg(long)]
     allow_insecure_http: bool,
+    /// PEM certificate chain for built-in TLS (default: <home>/tls/cert.pem in remote mode).
+    #[arg(long, allow_hyphen_values = true, value_parser = path_value_parser())]
     tls_cert: Option<PathBuf>,
+    /// PEM private key for built-in TLS (default: <home>/tls/key.pem in remote mode).
+    #[arg(long, allow_hyphen_values = true, value_parser = path_value_parser())]
     tls_key: Option<PathBuf>,
+    /// Extra server hostnames accepted in the HTTP Host header (comma-separated, repeatable;
+    /// IP access is allowed automatically with --allow-remote).
+    #[arg(long, action = clap::ArgAction::Append, allow_hyphen_values = true)]
     allowed_hosts: Vec<String>,
 }
 
-fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<CliOverrides> {
-    let mut out = CliOverrides::default();
-    let mut iter = args.into_iter().skip(1);
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--version" | "-V" => {
-                out.version = true;
-            }
-            "--home" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--home requires a directory path"))?;
-                out.home = Some(PathBuf::from(val));
-            }
-            "--data-home" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--data-home requires a directory path"))?;
-                out.data_home = Some(PathBuf::from(val));
-            }
-            "--web-dir" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--web-dir requires a directory path"))?;
-                out.web_dir = Some(PathBuf::from(val));
-            }
-            "--listen" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--listen requires a host:port address"))?;
-                out.listen = Some(val);
-            }
-            "--allow-remote" => {
-                out.allow_remote = true;
-            }
-            "--allow-insecure-http" => {
-                out.allow_insecure_http = true;
-            }
-            "--tls-cert" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--tls-cert requires a PEM file path"))?;
-                out.tls_cert = Some(PathBuf::from(val));
-            }
-            "--tls-key" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--tls-key requires a PEM file path"))?;
-                out.tls_key = Some(PathBuf::from(val));
-            }
-            "--allowed-hosts" => {
-                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--allowed-hosts requires hostnames"))?;
-                out.allowed_hosts.extend(val.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
-            }
-            other => {
-                if let Some(val) = other.strip_prefix("--home=") {
-                    out.home = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("--data-home=") {
-                    out.data_home = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("--web-dir=") {
-                    out.web_dir = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("--listen=") {
-                    out.listen = Some(val.to_owned());
-                } else if let Some(val) = other.strip_prefix("--tls-cert=") {
-                    out.tls_cert = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("--tls-key=") {
-                    out.tls_key = Some(PathBuf::from(val));
-                } else if let Some(val) = other.strip_prefix("--allowed-hosts=") {
-                    out.allowed_hosts
-                        .extend(val.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
-                } else {
-                    return Err(anyhow::anyhow!("unknown argument `{other}`"));
-                }
+/// Parse path options like `OsString`, so `--web-dir=` keeps the old meaning of an empty path
+/// instead of being rejected as a missing value.
+fn path_value_parser() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::OsStringValueParser::new().map(PathBuf::from)
+}
+
+fn cli_locale() -> &'static str {
+    use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};
+    for var in ["KITH_LOCALE", "LC_ALL", "LANG"] {
+        if let Ok(raw) = std::env::var(var) {
+            let tag = raw.split('.').next().unwrap_or(&raw).replace('_', "-");
+            if let Some(loc) = normalize_locale(&tag) {
+                return loc;
             }
         }
     }
-    Ok(out)
+    if let Some(tag) = sys_locale::get_locale()
+        && let Some(loc) = normalize_locale(&tag)
+    {
+        return loc;
+    }
+    DEFAULT_LOCALE
+}
+
+fn cli_command(locale: &str) -> clap::Command {
+    use clap::CommandFactory as _;
+    let t = |key: &str| kith_i18n::I18n::global().t(locale, key);
+    let mut cmd = CliOverrides::command().about(t("cli-help-kithd"));
+    if locale == "zh-CN" {
+        cmd = cmd.help_template("{about-with-newline}\n用法  {usage}\n\n{all-args}{after-help}").mut_args(|arg| {
+            let label = match arg.get_id().as_str() {
+                "home" => t("cli-opt-home"),
+                "data_home" => t("cli-opt-data-home"),
+                "listen" => t("cli-opt-listen"),
+                "web_dir" => t("cli-opt-web-dir"),
+                "allow_remote" => t("cli-opt-allow-remote"),
+                "allow_insecure_http" => t("cli-opt-allow-insecure-http"),
+                "tls_cert" => t("cli-opt-tls-cert"),
+                "tls_key" => t("cli-opt-tls-key"),
+                "allowed_hosts" => t("cli-opt-allowed-hosts"),
+                _ => return arg.help_heading("选项"),
+            };
+            arg.help_heading("选项").help(label)
+        });
+    }
+    cmd
+}
+
+fn try_parse_cli_args<I: IntoIterator<Item = String>>(args: I, locale: &str) -> Result<CliOverrides, clap::Error> {
+    use clap::FromArgMatches as _;
+    let mut matches = cli_command(locale).try_get_matches_from(args)?;
+    let mut cli = CliOverrides::from_arg_matches_mut(&mut matches)?;
+    cli.allowed_hosts = cli
+        .allowed_hosts
+        .iter()
+        .flat_map(|val| val.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(cli)
+}
+
+#[cfg(test)]
+fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<CliOverrides> {
+    Ok(try_parse_cli_args(args, "en")?)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -152,7 +177,11 @@ fn main() -> anyhow::Result<()> {
             .build()?
             .block_on(kithd::plugins::run_mcp_http_bridge());
     }
-    let cli = parse_cli_args(std::env::args())?;
+    let cli = match try_parse_cli_args(std::env::args(), cli_locale()) {
+        Ok(cli) => cli,
+        Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => err.exit(),
+        Err(err) => return Err(err.into()),
+    };
     if cli.version {
         println!("kithd {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -387,6 +416,78 @@ mod tests {
         assert!(parse_cli_args(["kithd".into(), "--bogus".into()]).is_err());
         assert!(parse_cli_args(["kithd".into(), "--home".into()]).is_err());
         assert!(parse_cli_args(["kithd".into(), "--web-dir".into()]).is_err());
+    }
+
+    #[test]
+    fn parse_cli_args_normalizes_repeated_and_empty_values() {
+        let parse =
+            |args: &[&str]| parse_cli_args(std::iter::once("kithd").chain(args.iter().copied()).map(str::to_owned));
+        let parsed = parse(&[
+            "--home",
+            "/tmp/first",
+            "--home=/tmp/second",
+            "--allowed-hosts",
+            " a.example.com, ,b.example.com ",
+            "--allowed-hosts=c.example.com,, d.example.com",
+            "--allowed-hosts=",
+            "--allow-remote",
+            "--allow-remote",
+        ])
+        .unwrap();
+        assert_eq!(parsed.home, Some(PathBuf::from("/tmp/second")));
+        assert_eq!(parsed.allowed_hosts, vec!["a.example.com", "b.example.com", "c.example.com", "d.example.com"]);
+        assert!(parsed.allow_remote);
+        assert_eq!(parse(&["--web-dir="]).unwrap().web_dir, Some(PathBuf::new()));
+        assert_eq!(parse(&["--home", "-relative"]).unwrap().home, Some(PathBuf::from("-relative")));
+
+        for option in ["--home", "--data-home", "--web-dir", "--listen", "--tls-cert", "--tls-key", "--allowed-hosts"] {
+            assert!(parse(&[option]).is_err(), "{option}");
+        }
+        for arg in ["--bogus", "--bogus=value", "positional", "--allow-remote=true", "--version=true"] {
+            assert!(parse(&[arg]).is_err(), "{arg}");
+        }
+        assert!(parse(&["--version", "--bogus"]).is_err());
+    }
+
+    #[test]
+    fn help_is_localized_and_unknown_arguments_fail() {
+        use clap::Parser as _;
+        use clap::error::ErrorKind;
+
+        for flag in ["--help", "-h"] {
+            let err = CliOverrides::try_parse_from(["kithd", flag]).err().unwrap();
+            assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+            for (locale, heading, description) in [
+                ("en", "Options", "Directory containing the Web client assets"),
+                ("zh-CN", "选项", "Web 静态资源目录。"),
+            ] {
+                let err = try_parse_cli_args(["kithd", flag].map(str::to_owned), locale).err().unwrap();
+                assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+                let help = err.to_string();
+                assert!(help.contains(heading), "{help}");
+                assert!(help.contains(description), "{help}");
+                for option in [
+                    "--home",
+                    "--data-home",
+                    "--listen",
+                    "--web-dir",
+                    "--allow-remote",
+                    "--allow-insecure-http",
+                    "--tls-cert",
+                    "--tls-key",
+                    "--allowed-hosts",
+                    "--version",
+                    "--help",
+                ] {
+                    assert!(help.contains(option), "{option}: {help}");
+                }
+                assert!(!help.contains("cli-help-") && !help.contains("cli-opt-"), "{help}");
+            }
+        }
+        let err = CliOverrides::try_parse_from(["kithd", "--bogus"]).err().unwrap();
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+        cli_command("en").debug_assert();
+        cli_command("zh-CN").debug_assert();
     }
 
     #[tokio::test]

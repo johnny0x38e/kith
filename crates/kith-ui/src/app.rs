@@ -414,7 +414,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder(t("chat-placeholder"))
+        });
         let memory_edit =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(6, 16).placeholder(t("memory-edit-placeholder")));
         let settings_focus = cx.focus_handle();
@@ -1125,12 +1127,11 @@ impl AppView {
         .detach();
     }
 
-    /// Show the composer placeholder only while the input is focused.
+    /// Keep the composer placeholder visible and report focus to the Web shell.
     pub(super) fn sync_composer_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.composer.focus_handle(cx).is_focused(window);
         #[cfg(target_family = "wasm")]
-        super::attachments::set_web_composer_focused(focused);
-        let placeholder: SharedString = if focused { t("chat-placeholder") } else { SharedString::default() };
+        super::attachments::set_web_composer_focused(self.composer.focus_handle(cx).is_focused(window));
+        let placeholder: SharedString = t("chat-placeholder");
         self.composer.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         cx.notify();
     }

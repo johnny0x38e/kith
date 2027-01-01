@@ -311,7 +311,7 @@ impl AppView {
                 .px(px(tokens::SPACE_4))
                 .gap(px(tokens::SPACE_3))
                 .child(crate::app_icon::mark(self.ui_prefs.app_icon, cx.theme().is_dark(), 44.))
-                .child(div().text_heading_1().child(t("workspace-welcome")))
+                .child(div().text_heading_1().child(self.welcome_text()))
                 .when(self.link_is_error(), |welcome| {
                     welcome.child(
                         Button::new("mobile-workspace-model-settings")

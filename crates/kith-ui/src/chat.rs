@@ -95,7 +95,54 @@ pub(super) fn composer_trigger_height(window: &Window) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GreetingPeriod {
+    Morning,
+    Noon,
+    Afternoon,
+    Evening,
+    Late,
+}
+
+fn greeting_period(hour: u8) -> GreetingPeriod {
+    match hour {
+        5..11 => GreetingPeriod::Morning,
+        11..13 => GreetingPeriod::Noon,
+        13..18 => GreetingPeriod::Afternoon,
+        18..23 => GreetingPeriod::Evening,
+        _ => GreetingPeriod::Late,
+    }
+}
+
+fn welcome_message(hour: u8, project: Option<&str>) -> SharedString {
+    let (with_project, without_project) = match greeting_period(hour) {
+        GreetingPeriod::Morning => ("workspace-welcome-morning-project", "workspace-welcome-morning"),
+        GreetingPeriod::Noon => ("workspace-welcome-noon-project", "workspace-welcome-noon"),
+        GreetingPeriod::Afternoon => ("workspace-welcome-afternoon-project", "workspace-welcome-afternoon"),
+        GreetingPeriod::Evening => ("workspace-welcome-evening-project", "workspace-welcome-evening"),
+        GreetingPeriod::Late => ("workspace-welcome-late-project", "workspace-welcome-late"),
+    };
+    match project {
+        Some(project) => t_args(with_project, &[("project", project.into())]),
+        None => t(without_project),
+    }
+}
+
 impl AppView {
+    pub(crate) fn welcome_text(&self) -> SharedString {
+        // Match the project shown in the session header.
+        let project = match self.current_session() {
+            Some(session) => {
+                session.project_id.as_ref().and_then(|id| self.projects.iter().find(|project| &project.id == id))
+            }
+            None if self.current.is_none() => self.draft_project.as_ref(),
+            None => None,
+        };
+        let hour = crate::time_fmt::to_local_any(crate::time_fmt::now_ms(), crate::time_fmt::local_offset())
+            .map_or(0, |now| now.hour());
+        welcome_message(hour, project.map(|project| project.name.as_str()))
+    }
+
     pub(super) fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.link.is_empty() {
             return None;
@@ -137,7 +184,7 @@ impl AppView {
                 .items_center()
                 .gap(px(tokens::SPACE_3))
                 .child(super::app_icon::mark(self.ui_prefs.app_icon, cx.theme().is_dark(), 48.))
-                .child(div().text_heading_1().child(t("workspace-welcome")))
+                .child(div().text_heading_1().child(self.welcome_text()))
                 .when(self.link_is_error(), |welcome| {
                     welcome.child(
                         Button::new("workspace-model-settings").outline().label(t("settings-default-model")).on_click(
@@ -338,7 +385,7 @@ impl AppView {
                         .child(status),
                 )
             })
-            .when(line.classifier == Some(false), |row| row.child(classifier_badge(tool_ix, &theme)))
+            .when_some(line.classifier, |row, allowed| row.child(classifier_badge(tool_ix, allowed, &theme)))
             .when_some(self.tool_row_elapsed_secs(tool_ix), |row, secs| {
                 row.child(process_elapsed(("tool-elapsed", tool_ix), secs, &theme))
             })
@@ -1855,7 +1902,7 @@ impl AppView {
                 .pb(px(tokens::SPACE_8))
                 .gap(px(tokens::SPACE_3))
                 .child(super::app_icon::mark(self.ui_prefs.app_icon, theme.is_dark(), 48.))
-                .child(div().text_heading_1().child(t("workspace-welcome")));
+                .child(div().text_heading_1().child(self.welcome_text()));
         }
         let turns = self.turn_files.as_ref().and_then(|result| result.as_ref().ok()).map_or(&[][..], Vec::as_slice);
         let notice = self.conversation_notice().is_some();
@@ -3944,8 +3991,23 @@ fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed
     if parts.is_empty() { t("thinking-done-short").to_string() } else { parts.join(" · ") }
 }
 
-fn classifier_badge(tool_ix: usize, theme: &Theme) -> AnyElement {
+/// Classifier outcome on a tool row. Allowed calls get a faint shield with a tooltip so
+/// the row stays compact; denied calls keep the labelled danger badge.
+fn classifier_badge(tool_ix: usize, allowed: bool, theme: &Theme) -> AnyElement {
     let kit = theme.kit();
+    if allowed {
+        return div()
+            .id(("tool-classifier", tool_ix))
+            .test_support()
+            .flex_none()
+            .child(
+                Icon::new(gpui_kit::assets::IconName::ShieldCheck)
+                    .size(px(tokens::UI_CAPTION_SIZE))
+                    .text_color(kit.text_faint),
+            )
+            .tooltip(|window, cx| crate::tooltip::caption_tooltip(t("prompt-allowed-classifier"), window, cx))
+            .into_any_element();
+    }
     h_flex()
         .id(("tool-classifier", tool_ix))
         .test_support()
@@ -4417,7 +4479,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn composer_placeholder_shows_only_while_focused_and_outside_click_blurs(cx: &mut TestAppContext) {
+    fn composer_placeholder_stays_visible_and_outside_click_blurs(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (cmd_tx, _cmd_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();
@@ -4479,7 +4541,10 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            assert!(app.read(cx).composer.read(cx).presentation().placeholder().is_empty());
+            assert_eq!(
+                app.read(cx).composer.read(cx).presentation().placeholder().as_ref(),
+                crate::i18n::t("chat-placeholder").as_ref()
+            );
             app.update(cx, |view, cx| view.composer.focus_handle(cx).focus(window, cx));
             window.render_frame(cx);
         });
@@ -4498,7 +4563,10 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(!app.read(cx).composer.focus_handle(cx).is_focused(window));
-            assert!(app.read(cx).composer.read(cx).presentation().placeholder().is_empty());
+            assert_eq!(
+                app.read(cx).composer.read(cx).presentation().placeholder().as_ref(),
+                crate::i18n::t("chat-placeholder").as_ref()
+            );
         });
     }
 
@@ -5165,7 +5233,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(window.try_find(("tool-row", 1usize)).is_some());
-            assert!(window.try_find(("tool-classifier", 0usize)).is_none());
+            assert!(window.try_find(("tool-classifier", 0usize)).is_some());
             assert!(window.try_find(("tool-classifier", 1usize)).is_none());
         });
 
@@ -7373,5 +7441,49 @@ mod tests {
                     if *checkpoint == CheckpointId::new("cp-1")
             ));
         });
+    }
+}
+
+#[cfg(test)]
+mod welcome_tests {
+    // Import explicitly: the parent's gpui_kit glob exports GPUI's `test` attribute, which would shadow `#[test]`.
+    use super::{GreetingPeriod, greeting_period, welcome_message};
+    use crate::i18n::{t, t_args};
+
+    #[test]
+    fn greeting_period_respects_hour_boundaries() {
+        use GreetingPeriod::*;
+        for (hour, expected) in [
+            (4, Late),
+            (5, Morning),
+            (10, Morning),
+            (11, Noon),
+            (12, Noon),
+            (13, Afternoon),
+            (17, Afternoon),
+            (18, Evening),
+            (22, Evening),
+            (23, Late),
+            (0, Late),
+        ] {
+            assert_eq!(greeting_period(hour), expected, "hour {hour}");
+        }
+    }
+
+    #[test]
+    fn welcome_translations_include_project_only_when_selected() {
+        assert_eq!(
+            welcome_message(5, Some("demo")),
+            t_args("workspace-welcome-morning-project", &[("project", "demo".into())])
+        );
+        assert!(welcome_message(5, Some("demo")).contains("demo"));
+        assert_eq!(welcome_message(5, None), t("workspace-welcome-morning"));
+        for hour in [5, 11, 13, 18, 23] {
+            for project in [Some("demo"), None] {
+                let message = welcome_message(hour, project);
+                assert!(!message.starts_with("workspace-welcome"), "{message}");
+                assert_eq!(message.contains("demo"), project.is_some(), "{message}");
+            }
+        }
     }
 }

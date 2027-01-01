@@ -244,9 +244,11 @@ pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     kith_paths::ensure_parent(&db_path)?;
     let store = Store::open(&db_path)?;
     if let Some(mismatch) = store.schema_mismatch()? {
+        let db_dir = db_path.parent().unwrap_or(&db_path);
         anyhow::bail!(
-            "数据库版本与当前 kithd 不一致（预发布版本的表结构已变更），无法启动。\nThe database does not match this kithd (the pre-release table layout has changed), so kithd cannot start.\nDatabase: {}\nDetail: {mismatch}",
-            db_path.display()
+            "数据库版本与当前 kithd 不一致，无法启动。预发布版本之间不迁移数据，请删除数据库文件夹 `{dir}` 后重新启动。\nThe database does not match this kithd, so kithd cannot start. Pre-release versions do not migrate data. Delete the database folder `{dir}` and restart.\nDatabase: {}\nDetail: {mismatch}",
+            db_path.display(),
+            dir = db_dir.display()
         );
     }
     let now = now_ms();
@@ -362,8 +364,11 @@ mod stale_schema_tests {
         assert!(err.contains("数据库版本与当前 kithd 不一致"), "{err}");
         assert!(err.contains("does not match this kithd"), "{err}");
         assert!(err.contains("Detail: table ") && err.contains(" is missing"), "{err}");
-        let without_path = err.replace(&db.display().to_string(), "");
-        assert!(!without_path.to_lowercase().contains("delete") && !without_path.contains("删除"), "{err}");
+        let db_dir = db.parent().unwrap();
+        assert!(err.contains(&format!("请删除数据库文件夹 `{}` 后重新启动", db_dir.display())), "{err}");
+        assert!(err.contains(&format!("Delete the database folder `{}` and restart", db_dir.display())), "{err}");
+        assert!(err.contains("预发布版本之间不迁移数据"), "{err}");
+        assert!(err.contains("Pre-release versions do not migrate data"), "{err}");
         assert!(err.contains(&db.display().to_string()), "{err}");
 
         // A fresh home and a current database both start normally.
